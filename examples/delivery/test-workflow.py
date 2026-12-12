@@ -328,7 +328,7 @@ esac
 
     def test_responses(self):
         for status, outcome, expected in [
-            ("200", "ok", True), ("200", "up_to_date", True), ("200", "failed", False),
+            ("200", "ok", False), ("200", "up_to_date", True), ("200", "failed", False),
             ("202", "accepted", False), ("302", "updated", False),
             ("409", "rolled_back", False), ("409", "failed", False), ("503", "busy", False),
         ]:

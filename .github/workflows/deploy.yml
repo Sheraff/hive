@@ -179,7 +179,7 @@ jobs:
             sleep "$delay"
           done
           case "$status/$outcome" in
-            200/updated|200/up_to_date|200/ok)
+            200/updated|200/up_to_date)
               echo "Hive reported $outcome for $APP. Use the summary command to verify the running build." ;;
             202/accepted)
               if [[ "$SELF_UPDATE" != true ]]; then

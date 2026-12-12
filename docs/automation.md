@@ -94,9 +94,11 @@ See [enrollment](recovery.md#enable-it) before migrating legacy
 `AutoUpdate=registry` declarations. They no longer schedule Hive checks.
 
 **Receivers.** [The installed right](reference.md#a-right-on-hive-for-an-app)
-permits one named automatic check per signal. The text and structured
-receiver routes retain their paths. Owner commands use separate routes.
-A new client never retries a refused request with a broader scope.
+permits one named automatic check per signal. Before upgrading Hive,
+verify that both the current receiver and any build retained for rollback
+use the v2 routes. Send a bodyless `POST /v2/update/signal?app=APP` for text
+or `POST /v2/update/signal/result?app=APP` for JSON over the Hive socket.
+Owner commands use separate routes. Keep the same scope on retry.
 
 ## Recovering an interrupted apply
 
