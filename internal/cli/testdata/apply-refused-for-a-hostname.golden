@@ -1,0 +1,7 @@
+--- stdout
+--- stderr
+REFUSED   HOST   Nothing was changed.
+The new hostname sso.example.com does not resolve (no such name). Caddy would ask for its certificate at once, and Let's Encrypt limits failed attempts per hostname. Create its DNS record first. To give it to Caddy all the same: hive apply --no-dns-check
+
+Review the plan with the same safeguards before trying again.
+  hive apply --all --dry-run

@@ -1,0 +1,35 @@
+dir   0755 0:0 /etc/hive/zone-units
+dir   0755 0:0 /var/lib/hive/zones
+dir   0755 0:0 /etc/caddy/sites
+dir   0700 2000:2000 /var/lib/hive/zones/shared
+dir   0755 0:0 /etc/systemd/system/user@2000.service.d
+dir   0755 0:0 /etc/containers/systemd/users/2000
+dir   0700 2001:2001 /var/lib/hive/zones/sso
+dir   0755 0:0 /etc/systemd/system/user@2001.service.d
+dir   0755 0:0 /etc/containers/systemd/users/2001
+file  0644 0:0 /etc/hive/zone-rights
+file  0644 0:0 /etc/hive/zones.nft
+file  0644 0:0 /etc/systemd/system/hive-zones-firewall.service
+file  0644 0:0 /etc/hive/zone-hosts
+file  0644 0:0 /etc/hive/zone-containers.conf
+file  0644 0:0 /etc/systemd/system/user@2000.service.d/hive-zone.conf
+file  0644 0:0 /etc/containers/systemd/users/2000/demo-clock.container
+file  0644 0:0 /etc/containers/systemd/users/2000/demo-graph.container
+file  0644 0:0 /etc/systemd/system/user@2001.service.d/hive-zone.conf
+file  0644 0:0 /etc/containers/systemd/users/2001/sso.container
+file  0644 0:0 /etc/containers/systemd/users/2001/worker.container
+file  0644 0:0 /etc/caddy/Caddyfile
+file  0644 0:0 /etc/caddy/sites/demo-clock.caddy
+file  0644 0:0 /etc/caddy/sites/demo-graph.caddy
+file  0644 0:0 /etc/caddy/sites/sso.caddy
+link  /etc/hive/zone-units/mpris-proxy.service -> /dev/null
+link  /etc/hive/zone-units/podman-user-wait-network-online.service -> /dev/null
+firewall ids 2000-2999, 131072000-196607999
+zone  shared user=hive-shared uid=2000 comment="hive zone shared" subids=131072000-131137535 ports=20000-20099 manager=user@2000.service linger=/var/lib/systemd/linger/hive-shared registry=/etc/hive/registry/shared.json login=/var/lib/hive/zones/shared/.config/containers/auth.json
+app   shared/demo-clock unit=demo-clock.service source=zones/shared/demo-clock/demo-clock.container port=20001->3000
+app   shared/demo-graph unit=demo-graph.service source=zones/shared/demo-graph/demo-graph.container port=20000->6000
+zone  sso user=hive-sso uid=2001 comment="hive zone sso" subids=131137536-131203071 ports=20100-20199 manager=user@2001.service linger=/var/lib/systemd/linger/hive-sso registry=/etc/hive/registry/sso.json login=/var/lib/hive/zones/sso/.config/containers/auth.json
+app   sso/sso unit=sso.service source=zones/sso/sso/sso.container port=20100->4000
+secret sso:.env /etc/hive/secrets/sso/.env
+secret sso:signing.key /etc/hive/secrets/sso/signing.key
+app   sso/worker unit=worker.service source=zones/sso/worker/worker.container

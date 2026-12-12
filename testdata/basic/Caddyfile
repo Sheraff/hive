@@ -1,0 +1,13 @@
+# A small Caddyfile for tests: shared settings, the apps' blocks, and the
+# block that refuses every other hostname.
+(site) {
+	encode gzip
+	log
+}
+
+import sites/*.caddy
+
+http://, https:// {
+	log
+	respond 403
+}

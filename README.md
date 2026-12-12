@@ -1,0 +1,93 @@
+# Hive
+
+Hive runs web apps and background services on one Debian server. Keep each app’s Podman Quadlet and Caddy route in a Git checkout. Preview the changes, apply them as the owner, and check the result.
+
+A **zone** is a Linux user with a rootless Podman store, a memory budget and a block of ports. Put apps together when they can share trust, resources and an update window. Use a separate zone for an app with special rights. Containers can opt into a [named network](docs/reference.md#zone-networks) within their zone.
+
+## Get started
+
+On a configured host, run Hive as the owner. Start with `hive` for common
+tasks or `hive --help` for the [command list](docs/cli.md).
+
+```sh
+hive list                        # Apps and routes in the configuration
+hive status                      # Running apps, health and resource use
+hive check                       # Host, zone and route checks
+```
+
+For a new host, see [first installation](docs/reference.md#first-installation).
+To try Hive locally, [build it and check a sample configuration](docs/development.md#draft-a-config-offline)
+or run the [delivery example](examples/delivery/README.md) in a disposable Debian guest.
+
+## Add an app on a configured host
+
+1. Publish an image. The [example caller](examples/delivery/image.yml) runs a startup test through the [reusable workflow](examples/delivery/README.md) before publishing. The default scaffold expects UID and GID 1000, a read-only root, `wget`, and an HTTP health endpoint at `/internal/health`. Change the path with `--health`.
+2. Choose a zone and an ingress policy. Omit `--host` for no published port. A public hostname exposes a site. For a tailnet-only site, [configure private routing](docs/reference.md#private-hostnames) and pass `--private`.
+3. As the configured owner, choose an existing zone and substitute your image, port and hostname.
+
+```sh
+hive new --app notes --zone shared --image ghcr.io/team/notes:main \
+  --port 3100 --host notes.example.com
+hive validate
+hive apply --app notes --dry-run
+```
+
+Review the generated app and **all pending changes**. The [app guard](docs/automation.md#restrict-a-change-to-an-app) refuses actions outside this app and its associated reloads. When ready, run `hive apply --app notes`, check `hive diagnose --app notes`, request the site as a client and commit your config. The owner’s config is privileged input. Give write access only to people you trust to administer the machine.
+
+Every apply, including a preview, requires one target. Use `--share reader/books`
+for a [new read-only view](docs/storage.md#share-an-existing-owner-folder).
+Reserve `--all` for a reviewed change to the whole host, such as a new zone.
+
+For a worker without an HTTP listener, give a command that exits successfully only when ready. This preview adds a named volume and publishes no port.
+
+```sh
+hive new --app indexer --zone shared --image ghcr.io/team/indexer:main \
+  --health-command 'node cli.mjs health' --volume /state --dry-run
+```
+
+## Operate
+
+| Question | Command |
+|---|---|
+| What did I declare? | `hive list`, `hive ports --zone shared` |
+| How do two services work together? | [Deploy a feed and an indexer](examples/catalog/README.md) |
+| What is running? | `hive status`, `hive status --app notes --watch` |
+| Why did it fail? | `hive diagnose --app notes`, `hive logs --app notes -n 50` |
+| Is the expected build running? | [`hive wait --app notes --revision "$APP_SHA"`](docs/automation.md#confirm-a-release) |
+| What did the last updates do? | `hive history --app notes` |
+| Does a safe local HTTPS request return 200? | `hive diagnose --app notes --path /ready` |
+| Which apps use this data? | [`hive storage --app notes`, `hive storage --app notes --live`](docs/storage.md) |
+| How can an app read a folder? | [`hive share --app reader /home/ada/Library --at /books --config ./draft --dry-run`](docs/storage.md#share-an-existing-owner-folder) |
+| How do I deploy just this app? | `hive release update --app notes --dry-run` then `hive release update --app notes` |
+| Which apps opt into timer checks? | `hive release update --all --dry-run` shows declarations. Check `hive status` for holds. |
+| How can I recover an app? | [`hive release status --app notes`](docs/recovery.md) |
+| How do I restart only this app? | `hive restart --app notes` |
+| How do I run a command inside it? | `hive shell --app notes -- id` |
+
+**Choose an [update policy](docs/recovery.md).** New tagged apps default to
+`automatic`. The timer checks them every half hour. A deployment signal
+can check one immediately. On a confirmed startup failure, Hive tries
+to restore the verified image. Later checks skip the rejected build.
+Use `--updates manual` when migrations need operator control.
+
+An owner can run `hive release update --app notes` under either policy,
+even when automatic checks are on hold.
+If it fails at startup or a deployment is interrupted, review
+`hive release status --app notes` before deciding which build to start. An image rollback
+cannot undo writes. Plan [data recovery](test/recovery/README.md) separately.
+
+**Upgrading an existing host?** [Update calling scripts](docs/cli.md#upgrading-scripts)
+and [enroll each tagged app](docs/recovery.md#enable-it).
+An old `AutoUpdate=registry` declaration alone no longer enables Hive's
+automatic checks.
+
+See `hive apply --help` for change guards, `hive release --help` for image
+operations and `hive help rollout` for a deployment walkthrough.
+
+## Further reading
+
+- [Operator reference](docs/reference.md) and [command output for automation](docs/automation.md)
+- [Build, tests and source map](docs/development.md)
+- [Inngest with Redis](examples/inngest/README.md), [dashboard monitoring](examples/dashboard/README.md), [delegated actions](examples/control/README.md) and [sign-in feasibility](examples/auth/README.md)
+- [Hive skill](skills/hive/SKILL.md) and [agent exercises](test/skill/README.md)
+- [Open design questions](docs/roadmap.md)

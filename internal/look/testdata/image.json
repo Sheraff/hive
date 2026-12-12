@@ -1,0 +1,70 @@
+[
+     {
+          "Id": "ce5c482be367dacc6ddcc7eacc7b09a2aeb5f1aaf8517f3032667446e096d97b",
+          "Digest": "sha256:0925585e262ddf091472e8c6b16463d9e551e8b6419a7e233328ebeecd235430",
+          "RepoTags": [
+               "quay.io/prometheus/busybox:latest"
+          ],
+          "RepoDigests": [
+               "quay.io/prometheus/busybox@sha256:0925585e262ddf091472e8c6b16463d9e551e8b6419a7e233328ebeecd235430",
+               "quay.io/prometheus/busybox@sha256:d3412f772be30402dfdb73aa851df04685c3212a64145f4fc3efed8ed6b060e2"
+          ],
+          "Parent": "",
+          "Comment": "",
+          "Created": "2026-12-09T19:04:25.030094636Z",
+          "Config": {
+               "Env": [
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+               ],
+               "Cmd": [
+                    "sh"
+               ]
+          },
+          "Version": "",
+          "Author": "The Prometheus Authors <prometheus-developers@googlegroups.com>",
+          "Architecture": "amd64",
+          "Os": "linux",
+          "Size": 2755801,
+          "VirtualSize": 2755801,
+          "GraphDriver": {
+               "Name": "overlay",
+               "Data": {
+                    "LowerDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/e62977696f38c8b7ab25317ff9319f14aa069f9c0fedcf80fcc2871dc22d1267/diff",
+                    "UpperDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/9a7a6cfac6b91d4fdc6ebff79a53e4507b864084964091ef2f51041e275a0d97/diff",
+                    "WorkDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/9a7a6cfac6b91d4fdc6ebff79a53e4507b864084964091ef2f51041e275a0d97/work"
+               }
+          },
+          "RootFS": {
+               "Type": "layers",
+               "Layers": [
+                    "sha256:e62977696f38c8b7ab25317ff9319f14aa069f9c0fedcf80fcc2871dc22d1267",
+                    "sha256:8e70c2db034fc848a13bae6edeb6863edfa101190a52a33b985d9eb324dade7a"
+               ]
+          },
+          "Labels": null,
+          "Annotations": {},
+          "ManifestType": "application/vnd.oci.image.manifest.v1+json",
+          "User": "",
+          "History": [
+               {
+                    "created": "2026-05-13T02:21:49Z",
+                    "created_by": "BusyBox 1.38.0 (uclibc), Buildroot 2026.08.1, Debian 13"
+               },
+               {
+                    "created": "2026-12-09T19:04:25.030094636Z",
+                    "created_by": "MAINTAINER The Prometheus Authors <prometheus-developers@googlegroups.com>",
+                    "comment": "buildkit.dockerfile.v0",
+                    "empty_layer": true
+               },
+               {
+                    "created": "2026-12-09T19:04:25.030094636Z",
+                    "created_by": "COPY /rootfs / # buildkit",
+                    "comment": "buildkit.dockerfile.v0"
+               }
+          ],
+          "NamesHistory": [
+               "quay.io/prometheus/busybox:latest",
+               "localhost/upd:latest"
+          ]
+     }
+]

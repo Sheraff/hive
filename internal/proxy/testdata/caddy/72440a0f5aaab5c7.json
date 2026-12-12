@@ -1,0 +1,3 @@
+{
+	"refused": "zones/main/bad/proxy.caddy:2: unrecognized directive: no_such_directive"
+}

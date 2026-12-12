@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hive · Job receipts</title>
+<style>
+  body{max-width:48rem;margin:10vh auto;padding:0 1rem;font:1rem/1.5 system-ui;color:#182f2f;background:#f5f6ef}
+  h1{letter-spacing:-.04em;margin-bottom:0}form,div{display:flex;gap:.8rem;flex-wrap:wrap;align-items:center;margin:1.5rem 0}
+  input,button{padding:.55rem .7rem;border:1px solid #c1ccc4;border-radius:.4rem;font:inherit}
+  button{color:white;background:#166351;cursor:pointer}div{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}
+  th,td{text-align:left;padding:.6rem;border-bottom:1px solid #c6d1c8}td{font: .9rem monospace}output{color:#993a28}
+</style>
+<h1>Job receipts</h1>
+<p>Each job retries once, sleeps, then writes a single receipt. Interrupt mode pauses for 30 seconds after the write so you can test replay.</p>
+<form>
+  <label>Sleep (s) <input name="seconds" type="number" min="1" max="86400" value="10" required></label>
+  <label><input name="interrupt" type="checkbox"> Interrupt mode</label>
+  <button>Submit job</button>
+</form>
+<output></output>
+<div><table>
+  <thead><tr><th>Job ID<th>State<th>Sleep (s)<th>Attempts<th>Writes tried<th>Receipts</tr></thead>
+  <tbody></tbody>
+</table></div>
+<script>
+  const form = document.querySelector('form')
+  const message = document.querySelector('output')
+  const tbody = document.querySelector('tbody')
+  form.onsubmit = async e => {
+    e.preventDefault()
+    const {seconds, interrupt} = form.elements
+    const id = Math.random().toString(36).slice(2, 12)
+    try {
+      const res = await fetch('/jobs', {method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({id, seconds:Number(seconds.value), mode:interrupt.checked?'interrupt':'normal'})})
+      message.value = res.ok ? '' : id + ' · ' + (await res.json()).error
+    } catch { message.value = id + ' · Delivery unconfirmed' }
+  }
+  async function refresh() {
+    try {
+      const jobs = await (await fetch('/jobs')).json()
+      if (message.value === 'Cannot reach the worker') message.value = ''
+      tbody.replaceChildren(...jobs.map(job => {
+        const row = document.createElement('tr')
+        for (const key of ['id','status','seconds','attempts','applications','effects']) row.insertCell().textContent = job[key]
+        return row
+      }))
+    } catch { message.value = 'Cannot reach the worker' }
+    setTimeout(refresh, 1000)
+  }
+  refresh()
+</script>
+</html>

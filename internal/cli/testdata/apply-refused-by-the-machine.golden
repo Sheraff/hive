@@ -1,0 +1,7 @@
+--- stdout
+--- stderr
+REFUSED   HOST   Nothing was changed.
+zones/sso/sso/sso.container: Secret=sso:.env needs the file /etc/hive/secrets/sso/.env, which is missing. Place it there as root, or remove the line.
+
+Review the plan with the same safeguards before trying again.
+  hive apply --all --dry-run

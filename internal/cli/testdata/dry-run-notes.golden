@@ -1,0 +1,12 @@
+--- stdout
+PREVIEW   HOST   No changes made.
+Comparison only. Native checks require the installed configuration and service.
+Config folder: <config>
+Nothing to change.
+Notes
+  /etc/hive/secrets/sso/unused: no Secret= line of sso uses this file. It reaches no container.
+  shared: the zone user has placed these files itself. They are left alone:
+      /var/spool/cron/crontabs/hive-shared
+      If nothing you did explains them, treat the zone as broken into: delete it and create it again.
+  hive-old (ID 2005) has no folder zones/old any more. Its containers and ports can remain active. Review hive storage --live and backups. Pruning deletes the entire zone home.
+--- stderr

@@ -1,0 +1,13 @@
+[Unit]
+Description=sso
+
+[Container]
+ContainerName=sso
+Image=registry.example/sso:main
+PublishPort=127.0.0.1:20100:4000
+# The app reads its settings from a file that the owner placed for root only.
+Secret=sso:.env,target=/app/.env
+Secret=sso:signing.key,target=/app/signing.key,mode=0400
+
+[Install]
+WantedBy=default.target

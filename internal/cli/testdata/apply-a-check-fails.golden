@@ -1,0 +1,12 @@
+--- stdout
+UNCHANGED   HOST   Configuration already installed.
+Config folder: <config>
+Nothing to change.
+--- stderr
+The machine matches the config. Some host checks failed.
+FAIL  proxy: caddy.service, the web proxy, is running and enabled
+      caddy.service is not running: no site is served. hive does not start it. Run: sudo systemctl enable --now caddy
+3 checks, 1 FAILED.
+
+Inspect all host checks before making more changes.
+  hive check

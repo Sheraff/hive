@@ -1,0 +1,128 @@
+{
+	"json": {
+		"admin": {
+			"disabled": true
+		},
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"status.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"encodings": {
+															"gzip": {}
+														},
+														"handler": "encode",
+														"prefer": [
+															"gzip"
+														]
+													},
+													{
+														"body": "up",
+														"handler": "static_response"
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"match": [
+									{
+										"host": [
+											"web.example.com",
+											"www.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"encodings": {
+															"gzip": {}
+														},
+														"handler": "encode",
+														"prefer": [
+															"gzip"
+														]
+													},
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20000"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"body": "no such site",
+														"handler": "static_response",
+														"status_code": 404
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						]
+					},
+					"srv1": {
+						"listen": [
+							":80"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"body": "no such site",
+										"handler": "static_response",
+										"status_code": 404
+									}
+								]
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,40 @@
+# The view of a folder of this machine for one app. Written by "hive apply":
+# edit the app's hive.conf in the config folder ([folders]), not this file.
+#
+#   app:      tunes, of the zone media (zones/media/tunes/hive.conf)
+#   folder:   /home/ada/My Music 100%, which the app reads and writes
+#   on disk:  the files are ada's (1000:1000), and stay so
+#   in view:  ada's user is 131072999 and ada's own group is 131072999: the
+#             user and the group of the app's process on this machine
+#             (1000:1000 inside its container)
+#
+# The folder is mounted a second time, where the app's zone can reach it,
+# with a translation of owners between the two. What the app creates in the
+# view is stored as ada's.
+#
+# Every other group is left as it is on the disk: the app sees it as
+# "nobody" and cannot give it to a file. That is every number from 0 to
+# 65535 but one: 2000, the group of the app's zone, which is group 0 inside
+# every container of the zone.
+
+[Unit]
+Description=hive: /home/ada/My Music 100%%, shared with the app tunes
+# Without this, systemd would create a folder that is missing itself, as
+# root's, and mount that.
+AssertPathIsDirectory=/home/ada/My Music 100%%
+# The view is there before the zone starts its apps.
+Before=user@2000.service
+
+[Mount]
+What=/home/ada/My Music 100%%
+Where=/var/lib/hive/folders/tunes/music
+Type=none
+# In X-mount.idmap, "u:" is for users and "g:" for groups, each with three
+# numbers: the first ID on the disk, the first ID in the view, and how many
+# IDs in a row.
+Options=bind,rw,nosuid,nodev,noexec,X-mount.idmap=u:1000:131072999:1 g:0:0:1000 g:1000:131072999:1 g:1001:1001:999 g:2001:2001:63535
+# What is under the view when it is not mounted: a folder that nobody reads.
+DirectoryMode=0000
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the dashboard 15 seconds after each collection
+
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

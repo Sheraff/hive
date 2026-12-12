@@ -1,0 +1,28 @@
+# The site imports these inside a route so the order is literal.
+(scrub) {
+	request_header -X-Hive-User
+	request_header -X-Hive-Role
+	request_header -Authorization
+}
+
+# The site chooses the app ID, never a request header.
+(protected) {
+	handle /_callback {
+		rewrite * /redeem/{args[0]}
+		reverse_proxy unix//srv/auth/gate/http.sock
+	}
+	forward_auth unix//srv/auth/gate/http.sock {
+		uri /verify/{args[0]}
+		copy_headers X-Hive-User X-Hive-Role
+		transport http {
+			response_header_timeout 2s
+		}
+	}
+	# A 2xx from a broken verifier is insufficient.
+	@missing_user not header X-Hive-User *
+	respond @missing_user 502
+	@missing_role not header X-Hive-Role *
+	respond @missing_role 502
+	request_header -Cookie
+	reverse_proxy unix//srv/auth/{args[0]}/http.sock
+}

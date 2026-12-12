@@ -1,0 +1,303 @@
+# What zones may reach from this machine: the internet, the machine's DNS
+# resolvers, and nothing else. And where a zone may answer from: its own
+# ports. A table of its own, next to whatever closes the machine's ports.
+#
+# Installed as /etc/hive/zones.nft and loaded by hive-zones-firewall.service.
+# "hive apply" installs both, and loads the table again when this file
+# changes. These rules match the zones' IDs only, so they cannot cut off
+# anyone else.
+#
+# This file replaces its own table and nothing else. It must never flush the
+# whole ruleset: Docker, Tailscale and fail2ban keep their own tables.
+#
+# A zone is a Linux user that runs public apps in rootless containers;
+# "hive apply" creates one for each folder under zones/. Every zone user has a
+# user ID from 2000 to 2999, so the rule below is fixed and covers the zones
+# that exist and those added later.
+#
+# A rootless container has no address of its own: its traffic leaves the
+# machine through a helper process (pasta) that belongs to the zone user. The
+# kernel therefore sees the zone user as the owner of every connection a
+# container opens, and "meta skuid" matches it. A zone user that got out of
+# its container is matched the same way.
+#
+# The second range is the zones' sub-IDs. A zone user owns 65536 more IDs,
+# which its containers use for their inner users, and it can start a process
+# on the machine's own network under any of them. With the user IDs alone,
+# that process reached everything (it was tried). "hive apply" gives zone
+# user N the IDs from N * 65536, so the range is fixed too: 2000 * 65536 to
+# 3000 * 65536 - 1.
+#
+# Refused: the machine itself (every address it has, and the loopback
+# interface),
+# private and tailnet addresses, link-local, multicast and broadcast.
+#
+# Only the first packet of a connection or flow is refused (ct state new).
+# Answers on a connection that came in, from the web proxy or from a visitor
+# to a published port, still leave: from the zone's own ports, see below.
+#
+# The rules name the zone users and never "everyone else": a packet that
+# belongs to no socket (a reset or an ICMP error sent by the kernel) has no
+# owner and must pass.
+#
+# DNS is the one exception, for every zone: port 53 of the servers that the
+# setting "dns" of /etc/hive/hive.conf names. They are meant to be the
+# resolvers of the machine's own /etc/resolv.conf: a zone user reads that
+# file like any other user of the machine, and could not pull an image
+# without an answer. Nothing else on those servers is opened. What it gives
+# away: a zone can ask them for the names they know, those of the machines at
+# home included when one of them is the home's router. Containers do not use
+# it; they are given public resolvers (/etc/hive/zone-containers.conf).
+#
+# "hive apply" writes the rules for DNS below from that setting, one for
+# IPv4 and one for IPv6, and nothing else of this file.
+#
+# The second wall: a zone answers from its own ports only. A zone has a block
+# of 100 ports, which follows from its user ID: zone user N has the ports
+# from 20000 + (N - 2000) * 100. Its apps are published there, since "hive
+# apply" refuses a file that publishes anywhere else. A process that got out
+# of its container can still open a socket on any other port. What such a
+# socket sends in answer to someone who came to it is dropped (chain
+# "answers"), for the zone's user and for its sub-IDs:
+#
+#   - TCP: the packet that accepts a connection (SYN and ACK together), from
+#     every port outside the zone's block. So nobody gets a connection to
+#     such a socket: not the web proxy on the port of another zone's app,
+#     and no machine of the network.
+#   - UDP: every packet, from every port outside the zone's block but 32768
+#     to 60999. Those are the ports that Linux gives a socket which begins a
+#     flow itself. The kernel remembers who began a flow (ct direction) for
+#     30 seconds of silence only. When the far side then speaks first, on a
+#     flow that the zone began, the zone's next packet counts as an answer:
+#     without the exception it was dropped, and the flow was cut (it was
+#     tried). For TCP there is no such doubt: a socket that began its
+#     connection never has to accept one.
+#   - SCTP, UDP-Lite and DCCP, the other protocols that have ports: every
+#     packet, from every port. No app is published over them, so no zone
+#     has an answer to give there.
+#
+# A packet that is dropped gets no word back: whoever came to the socket
+# waits, and gives up. The socket itself stays and holds its port: this
+# table cannot refuse a bind.
+#
+# The set zone_ports holds every zone there can be with its block, once for
+# its user ID and once for its sub-IDs. The numbers follow from the ID, so
+# the set is fixed like the ranges above, and nothing is loaded again when a
+# zone is added. The blocks end at port 32699: a zone user with an ID above
+# 2126 has none.
+#
+# Zones start only when this table is loaded: the user manager of each zone
+# requires hive-zones-firewall.service (a drop-in written by "hive apply").
+#
+# Not covered: a machine with a global IPv6 address. If the provider ever
+# delivers one, the other devices at home get global addresses too, which
+# none of the ranges below contain.
+
+# Declare the table so that deleting it cannot fail, then start from nothing.
+table inet hive_zones
+delete table inet hive_zones
+
+table inet hive_zones {
+	set zone_blocked4 {
+		type ipv4_addr
+		flags interval
+		elements = {
+			0.0.0.0/8,	# "this host"
+			10.0.0.0/8,	# private
+			100.64.0.0/10,	# tailnet
+			127.0.0.0/8,	# loopback
+			169.254.0.0/16,	# link-local
+			172.16.0.0/12,	# private, and Docker's networks
+			192.168.0.0/16,	# private, and the home LAN
+			224.0.0.0/4,	# multicast
+			240.0.0.0/4,	# reserved, and broadcast
+		}
+	}
+
+	set zone_blocked6 {
+		type ipv6_addr
+		flags interval
+		elements = {
+			::1,		# loopback
+			fc00::/7,	# private, and the tailnet
+			fe80::/10,	# link-local
+			ff00::/8,	# multicast
+		}
+	}
+
+	set zone_ports {
+		typeof meta skuid . th sport
+		flags interval
+		elements = {
+			2000 . 20000-20099, 131072000-131137535 . 20000-20099,
+			2001 . 20100-20199, 131137536-131203071 . 20100-20199,
+			2002 . 20200-20299, 131203072-131268607 . 20200-20299,
+			2003 . 20300-20399, 131268608-131334143 . 20300-20399,
+			2004 . 20400-20499, 131334144-131399679 . 20400-20499,
+			2005 . 20500-20599, 131399680-131465215 . 20500-20599,
+			2006 . 20600-20699, 131465216-131530751 . 20600-20699,
+			2007 . 20700-20799, 131530752-131596287 . 20700-20799,
+			2008 . 20800-20899, 131596288-131661823 . 20800-20899,
+			2009 . 20900-20999, 131661824-131727359 . 20900-20999,
+			2010 . 21000-21099, 131727360-131792895 . 21000-21099,
+			2011 . 21100-21199, 131792896-131858431 . 21100-21199,
+			2012 . 21200-21299, 131858432-131923967 . 21200-21299,
+			2013 . 21300-21399, 131923968-131989503 . 21300-21399,
+			2014 . 21400-21499, 131989504-132055039 . 21400-21499,
+			2015 . 21500-21599, 132055040-132120575 . 21500-21599,
+			2016 . 21600-21699, 132120576-132186111 . 21600-21699,
+			2017 . 21700-21799, 132186112-132251647 . 21700-21799,
+			2018 . 21800-21899, 132251648-132317183 . 21800-21899,
+			2019 . 21900-21999, 132317184-132382719 . 21900-21999,
+			2020 . 22000-22099, 132382720-132448255 . 22000-22099,
+			2021 . 22100-22199, 132448256-132513791 . 22100-22199,
+			2022 . 22200-22299, 132513792-132579327 . 22200-22299,
+			2023 . 22300-22399, 132579328-132644863 . 22300-22399,
+			2024 . 22400-22499, 132644864-132710399 . 22400-22499,
+			2025 . 22500-22599, 132710400-132775935 . 22500-22599,
+			2026 . 22600-22699, 132775936-132841471 . 22600-22699,
+			2027 . 22700-22799, 132841472-132907007 . 22700-22799,
+			2028 . 22800-22899, 132907008-132972543 . 22800-22899,
+			2029 . 22900-22999, 132972544-133038079 . 22900-22999,
+			2030 . 23000-23099, 133038080-133103615 . 23000-23099,
+			2031 . 23100-23199, 133103616-133169151 . 23100-23199,
+			2032 . 23200-23299, 133169152-133234687 . 23200-23299,
+			2033 . 23300-23399, 133234688-133300223 . 23300-23399,
+			2034 . 23400-23499, 133300224-133365759 . 23400-23499,
+			2035 . 23500-23599, 133365760-133431295 . 23500-23599,
+			2036 . 23600-23699, 133431296-133496831 . 23600-23699,
+			2037 . 23700-23799, 133496832-133562367 . 23700-23799,
+			2038 . 23800-23899, 133562368-133627903 . 23800-23899,
+			2039 . 23900-23999, 133627904-133693439 . 23900-23999,
+			2040 . 24000-24099, 133693440-133758975 . 24000-24099,
+			2041 . 24100-24199, 133758976-133824511 . 24100-24199,
+			2042 . 24200-24299, 133824512-133890047 . 24200-24299,
+			2043 . 24300-24399, 133890048-133955583 . 24300-24399,
+			2044 . 24400-24499, 133955584-134021119 . 24400-24499,
+			2045 . 24500-24599, 134021120-134086655 . 24500-24599,
+			2046 . 24600-24699, 134086656-134152191 . 24600-24699,
+			2047 . 24700-24799, 134152192-134217727 . 24700-24799,
+			2048 . 24800-24899, 134217728-134283263 . 24800-24899,
+			2049 . 24900-24999, 134283264-134348799 . 24900-24999,
+			2050 . 25000-25099, 134348800-134414335 . 25000-25099,
+			2051 . 25100-25199, 134414336-134479871 . 25100-25199,
+			2052 . 25200-25299, 134479872-134545407 . 25200-25299,
+			2053 . 25300-25399, 134545408-134610943 . 25300-25399,
+			2054 . 25400-25499, 134610944-134676479 . 25400-25499,
+			2055 . 25500-25599, 134676480-134742015 . 25500-25599,
+			2056 . 25600-25699, 134742016-134807551 . 25600-25699,
+			2057 . 25700-25799, 134807552-134873087 . 25700-25799,
+			2058 . 25800-25899, 134873088-134938623 . 25800-25899,
+			2059 . 25900-25999, 134938624-135004159 . 25900-25999,
+			2060 . 26000-26099, 135004160-135069695 . 26000-26099,
+			2061 . 26100-26199, 135069696-135135231 . 26100-26199,
+			2062 . 26200-26299, 135135232-135200767 . 26200-26299,
+			2063 . 26300-26399, 135200768-135266303 . 26300-26399,
+			2064 . 26400-26499, 135266304-135331839 . 26400-26499,
+			2065 . 26500-26599, 135331840-135397375 . 26500-26599,
+			2066 . 26600-26699, 135397376-135462911 . 26600-26699,
+			2067 . 26700-26799, 135462912-135528447 . 26700-26799,
+			2068 . 26800-26899, 135528448-135593983 . 26800-26899,
+			2069 . 26900-26999, 135593984-135659519 . 26900-26999,
+			2070 . 27000-27099, 135659520-135725055 . 27000-27099,
+			2071 . 27100-27199, 135725056-135790591 . 27100-27199,
+			2072 . 27200-27299, 135790592-135856127 . 27200-27299,
+			2073 . 27300-27399, 135856128-135921663 . 27300-27399,
+			2074 . 27400-27499, 135921664-135987199 . 27400-27499,
+			2075 . 27500-27599, 135987200-136052735 . 27500-27599,
+			2076 . 27600-27699, 136052736-136118271 . 27600-27699,
+			2077 . 27700-27799, 136118272-136183807 . 27700-27799,
+			2078 . 27800-27899, 136183808-136249343 . 27800-27899,
+			2079 . 27900-27999, 136249344-136314879 . 27900-27999,
+			2080 . 28000-28099, 136314880-136380415 . 28000-28099,
+			2081 . 28100-28199, 136380416-136445951 . 28100-28199,
+			2082 . 28200-28299, 136445952-136511487 . 28200-28299,
+			2083 . 28300-28399, 136511488-136577023 . 28300-28399,
+			2084 . 28400-28499, 136577024-136642559 . 28400-28499,
+			2085 . 28500-28599, 136642560-136708095 . 28500-28599,
+			2086 . 28600-28699, 136708096-136773631 . 28600-28699,
+			2087 . 28700-28799, 136773632-136839167 . 28700-28799,
+			2088 . 28800-28899, 136839168-136904703 . 28800-28899,
+			2089 . 28900-28999, 136904704-136970239 . 28900-28999,
+			2090 . 29000-29099, 136970240-137035775 . 29000-29099,
+			2091 . 29100-29199, 137035776-137101311 . 29100-29199,
+			2092 . 29200-29299, 137101312-137166847 . 29200-29299,
+			2093 . 29300-29399, 137166848-137232383 . 29300-29399,
+			2094 . 29400-29499, 137232384-137297919 . 29400-29499,
+			2095 . 29500-29599, 137297920-137363455 . 29500-29599,
+			2096 . 29600-29699, 137363456-137428991 . 29600-29699,
+			2097 . 29700-29799, 137428992-137494527 . 29700-29799,
+			2098 . 29800-29899, 137494528-137560063 . 29800-29899,
+			2099 . 29900-29999, 137560064-137625599 . 29900-29999,
+			2100 . 30000-30099, 137625600-137691135 . 30000-30099,
+			2101 . 30100-30199, 137691136-137756671 . 30100-30199,
+			2102 . 30200-30299, 137756672-137822207 . 30200-30299,
+			2103 . 30300-30399, 137822208-137887743 . 30300-30399,
+			2104 . 30400-30499, 137887744-137953279 . 30400-30499,
+			2105 . 30500-30599, 137953280-138018815 . 30500-30599,
+			2106 . 30600-30699, 138018816-138084351 . 30600-30699,
+			2107 . 30700-30799, 138084352-138149887 . 30700-30799,
+			2108 . 30800-30899, 138149888-138215423 . 30800-30899,
+			2109 . 30900-30999, 138215424-138280959 . 30900-30999,
+			2110 . 31000-31099, 138280960-138346495 . 31000-31099,
+			2111 . 31100-31199, 138346496-138412031 . 31100-31199,
+			2112 . 31200-31299, 138412032-138477567 . 31200-31299,
+			2113 . 31300-31399, 138477568-138543103 . 31300-31399,
+			2114 . 31400-31499, 138543104-138608639 . 31400-31499,
+			2115 . 31500-31599, 138608640-138674175 . 31500-31599,
+			2116 . 31600-31699, 138674176-138739711 . 31600-31699,
+			2117 . 31700-31799, 138739712-138805247 . 31700-31799,
+			2118 . 31800-31899, 138805248-138870783 . 31800-31899,
+			2119 . 31900-31999, 138870784-138936319 . 31900-31999,
+			2120 . 32000-32099, 138936320-139001855 . 32000-32099,
+			2121 . 32100-32199, 139001856-139067391 . 32100-32199,
+			2122 . 32200-32299, 139067392-139132927 . 32200-32299,
+			2123 . 32300-32399, 139132928-139198463 . 32300-32399,
+			2124 . 32400-32499, 139198464-139263999 . 32400-32499,
+			2125 . 32500-32599, 139264000-139329535 . 32500-32599,
+			2126 . 32600-32699, 139329536-139395071 . 32600-32699,
+		}
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+
+		meta skuid { 2000-2999, 131072000-196607999 } ct state new jump zones
+		meta skuid { 2000-2999, 131072000-196607999 } ct direction reply jump answers
+	}
+
+	chain zones {
+		# DNS, for every zone: the servers of the setting "dns", port 53 only.
+		@DNS@
+
+		oifname "lo" counter jump zone_reject
+		fib daddr type { local, broadcast, multicast, anycast } counter jump zone_reject
+		ip daddr @zone_blocked4 counter jump zone_reject
+		ip6 daddr @zone_blocked6 counter jump zone_reject
+	}
+
+	# What a zone sends in answer to someone who came to it. Each rule has
+	# a counter.
+	chain answers {
+		tcp flags & (syn | ack) == syn | ack meta skuid . tcp sport != @zone_ports counter drop
+		udp sport != 32768-60999 meta skuid . udp sport != @zone_ports counter drop
+		meta l4proto { sctp, udplite, dccp } counter drop
+	}
+
+	# Refused at once rather than dropped, so that an app fails fast. The
+	# answer is an ICMP error ("administratively prohibited") and not a TCP
+	# reset, for two reasons. The app gets "no route to host", which cannot
+	# be mistaken for "connection refused" by a port where nothing listens.
+	# And a reset for a tailnet address would not arrive: it carries that
+	# address as its source, and Tailscale's own rules drop such a packet
+	# unless it comes in from the tailnet.
+	#
+	# TCP over IPv6 is the exception and does get a reset: there, Linux
+	# only gives up on the ICMP error after a second.
+	chain zone_reject {
+		# "with icmp" only ever matches IPv4, so what goes on is IPv6.
+		reject with icmp admin-prohibited
+		meta l4proto tcp reject with tcp reset
+		reject with icmpv6 admin-prohibited
+	}
+}

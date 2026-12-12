@@ -1,0 +1,399 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Sheraff/hive/internal/capped"
+	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/plan"
+	"github.com/Sheraff/hive/internal/proxy"
+	"github.com/Sheraff/hive/internal/recovery"
+)
+
+// How long one question to a zone may take.
+const askTimeout = 30 * time.Second
+
+// separator is the line between the answers of a script that asks a zone
+// several things at once. Neither systemd nor Podman prints such a line:
+// in JSON a line break inside a text is written "\n".
+const separator = "----hive----"
+
+// Read the unit and container snapshots even when the caller has no
+// use for resource counters. Preserve the final separator in both modes.
+const stateScript = `systemctl --user show --timestamp=unix --property=` + look.UnitProperties + ` -- "$@"
+echo ` + separator + `
+podman ps --all --format json
+echo ` + separator + `
+`
+
+// statusScript asks a zone everything "hive status" shows, in one run: a
+// zone is entered once per look, not once per question. Its arguments are
+// the pause between the two measurements, then the units to ask about.
+// Nothing of a caller is ever part of the script's text.
+//
+// Podman's own percentage for a container is an average since the
+// container started. hive wants what the app uses now, so it measures
+// twice and takes the difference.
+const statusScript = `pause=$1; shift
+measure() { podman stats --no-stream --format '` + look.StatsFormat + `' 2>/dev/null; echo ` + separator + `; }
+[ "$pause" = 0 ] || measure
+` + stateScript + `[ "$pause" = 0 ] || sleep "$pause"
+measure`
+
+// detailScript asks a zone what "hive status --app APP" shows on top. Its
+// arguments are the app and the immutable container and image IDs from
+// the same ps sample. A replacement must never inherit the old health.
+const detailScript = `podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
+echo ` + separator + `
+podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
+echo ` + separator + `
+journalctl --user --no-pager --quiet -o json --output-fields=` + look.JournalFields + ` -n 10 -u "$1.service"`
+
+// statusCommand is the command that runs statusScript.
+func statusCommand(pause string, units []string) []string {
+	script := statusScript
+	if pause == "none" {
+		script = "shift\n" + stateScript
+	}
+	return append([]string{"sh", "-c", script, "hive-status", pause}, units...)
+}
+
+func detailCommand(app, containerID, imageID string) []string {
+	return []string{"sh", "-c", detailScript, "hive-detail", app, containerID, imageID}
+}
+
+// What the service keeps of one answer of a zone (askFor). The longest
+// answers are the ones of the status scripts: a few thousand bytes for each
+// container of the zone.
+const (
+	askLimit    = 1 << 20
+	askErrLimit = 64 << 10
+)
+
+// errTooMuch says that a zone printed more than the service reads.
+var errTooMuch = fmt.Errorf("the zone printed more than hive reads of an answer (%d bytes), and its command was stopped there", askLimit)
+
+// ask runs a command in a zone and returns what it printed, as far as the
+// service reads (askFor).
+func (s *Server) ask(ctx context.Context, uid int, silent bool, command ...string) (stdout, stderr string, status int, err error) {
+	return s.askFor(ctx, askTimeout, uid, silent, command...)
+}
+
+// askFor runs a command in a zone, for a time at most, and returns what it
+// printed. A zone decides how much its commands print, and the service is
+// root and has no limit of memory: it keeps askLimit bytes of the output
+// and askErrLimit bytes of the error output. A command that prints more
+// output than that is stopped there, and the answer is an error
+// (errTooMuch); error output beyond its limit is dropped.
+func (s *Server) askFor(ctx context.Context, most time.Duration, uid int, silent bool, command ...string) (stdout, stderr string, status int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, most)
+	defer cancel()
+	out, errOut := &capped.Writer{Left: askLimit, Over: cancel}, &capped.Writer{Left: askErrLimit}
+	status, err = s.Machine.InZone(ctx, uid, Run{Command: command, Stdout: out, Stderr: errOut, Silent: silent})
+	if out.Cut() {
+		return "", errOut.String(), -1, errTooMuch
+	}
+	return out.String(), errOut.String(), status, err
+}
+
+// looker makes the status picture, again and again when it is watched. It
+// keeps the last measurement of each zone, so that the next look can say
+// what each app used since.
+type looker struct {
+	s        *Server
+	diagnose bool // include installed apps outside the config
+	// A readiness check needs no stats calls or sampling delay.
+	unmeasured bool
+	// The zones are asked at the same time, so last has a lock.
+	mu   sync.Mutex
+	last map[string]map[string]look.Sample
+}
+
+// lastOf is the measurement the look before made of a zone, nil if none.
+func (l *looker) lastOf(zone string) map[string]look.Sample {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.last[zone]
+}
+
+// keep keeps a zone's measurement for the next look.
+func (l *looker) keep(zone string, samples map[string]look.Sample) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last = map[string]map[string]look.Sample{}
+	}
+	l.last[zone] = samples
+}
+
+// look asks every zone of the config, or the zone of one app, and builds
+// the picture.
+func (l *looker) look(ctx context.Context, appName string) (look.Status, error) {
+	m, err := l.snapshot(appName)
+	if err != nil {
+		return look.Status{}, err
+	}
+	return l.lookAt(ctx, m, appName)
+}
+
+// lookAt measures the running apps against one snapshot of the config.
+func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.Status, error) {
+	s := l.s
+	zones := m.desired.Zones
+	var only *plan.App
+	if appName != "" {
+		z, app, err := m.app(appName)
+		if err != nil {
+			return look.Status{}, err
+		}
+		zones, only = []plan.Zone{*z}, app
+	}
+
+	answers := map[string]look.ZoneAnswers{}
+	details := map[string]*look.Detail{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := range zones {
+		z := &zones[i]
+		wg.Go(func() {
+			a := look.ZoneAnswers{State: look.ZoneMissing}
+			if m.created[z.Name] {
+				a = l.zone(ctx, z)
+			}
+			var d *look.Detail
+			if only != nil && a.State == look.ZoneRunning {
+				var target look.Container
+				for _, c := range a.Containers {
+					if c.Name == only.Name {
+						target = c
+					}
+				}
+				d = s.detail(ctx, z, only, target)
+			}
+			mu.Lock()
+			answers[z.Name] = a
+			if d != nil {
+				details[only.Name] = d
+			}
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return look.Status{}, err
+	}
+
+	// The hostnames, as Caddy reads the proxy's files of the config.
+	var sites *proxy.Picture
+	var sitesErr error
+	if m.cfg != nil {
+		sites, sitesErr = s.sites(m.machine)
+	}
+
+	// Read recovery facts from installed zones even when the draft is
+	// broken or the same name is about to move to a new zone.
+	releases := map[[2]string]recovery.Result{}
+	var of []look.ZoneOf
+	for _, z := range zones {
+		zoneOf := look.ZoneOf{Name: z.Name, User: z.User, UID: z.UID}
+		for _, a := range z.Apps {
+			if only == nil || a.Name == only.Name {
+				app := look.AppOf{Name: a.Name, Unit: a.Unit, Ports: a.Ports,
+					Network: a.Network, NetworkAliases: a.NetworkAliases, Quadlet: m.quadlets[a.Container.Path]}
+				if a.Source != "" {
+					app.Hostnames, app.PrivateHostnames = sites.Of(a.Name), sites.PrivateOf(a.Name)
+				}
+				if !l.diagnose || app.Quadlet == look.QuadletMatching {
+					app.Start = a.Start
+				}
+				if l.diagnose && app.Quadlet != look.QuadletDesired {
+					if r, ok := s.installedRelease(&z, &a); ok {
+						releases[[2]string{z.Name, a.Name}] = r
+					}
+				}
+				zoneOf.Apps = append(zoneOf.Apps, app)
+			}
+		}
+		of = append(of, zoneOf)
+	}
+	status := look.Build(s.Now(), m.folder, of, answers)
+	if len(releases) > 0 {
+		for _, z := range status.Zones {
+			for i := range z.Apps {
+				app := &z.Apps[i]
+				if r, ok := releases[[2]string{z.Name, app.Name}]; ok {
+					app.Release = describeRelease(r, *app)
+				}
+			}
+		}
+	}
+	status.ConfigError = m.configError
+	if only != nil {
+		// Containers outside the selected app are not strays.
+		status.Zones[0].Strays = nil
+	}
+	if note := sites.Note(sitesErr); note != "" {
+		status.Notes = append(status.Notes, note)
+	}
+	if only != nil {
+		status.App = only.Name
+		app := &status.Zones[0].Apps[0]
+		d := details[only.Name]
+		if d == nil {
+			d = &look.Detail{Recent: []look.LogLine{}}
+		}
+		if only.Source != "" {
+			d.Source = m.folder + "/" + only.Source
+			if l.diagnose {
+				d.ProxyChecked = true
+				d.ProxyProblem = s.proxyProblem(m.desired.Proxy, only.Name)
+			}
+		}
+		if app.Quadlet != look.QuadletDesired {
+			d.Installed = only.Container.Path
+		}
+		d.Secrets = []string{}
+		for _, secret := range only.Secrets {
+			d.Secrets = append(d.Secrets, secret.File)
+			d.SecretsFrom = filepath.Dir(secret.Path)
+		}
+		for _, v := range only.Volumes {
+			d.Volumes = append(d.Volumes, look.VolumeOf(&zones[0], only, v))
+		}
+		if sample, ok := l.lastOf(zones[0].Name)[only.Name]; ok {
+			d.MemoryLimit, d.Processes = sample.MemoryLimit, sample.Processes
+		}
+		// What the kernel holds the whole zone to; "max" is no number.
+		if memory, _, err := s.Machine.Memory(zones[0].UID); err == nil {
+			d.ZoneMemory, _ = strconv.ParseInt(memory, 10, 64)
+		}
+		app.Detail = d
+		if l.diagnose {
+			status.Next = status.Suggestions()
+		}
+	}
+	return status, nil
+}
+
+// zone asks one zone. What cannot be asked is said in the answer: the
+// picture still lists the zone's apps.
+func (l *looker) zone(ctx context.Context, z *plan.Zone) look.ZoneAnswers {
+	units := make([]string, len(z.Apps))
+	for i, a := range z.Apps {
+		units[i] = a.Unit
+	}
+	// The first look measures twice, a moment apart. A later one measures
+	// once and compares with the look before.
+	before := l.lastOf(z.Name)
+	first := before == nil && !l.unmeasured
+	pause := "0"
+	if l.unmeasured {
+		pause = "none"
+	} else if first {
+		pause = "0.4"
+	}
+	out, errOut, status, err := l.s.ask(ctx, z.UID, true, statusCommand(pause, units)...)
+	switch {
+	case errors.Is(err, ErrZoneStopped):
+		return look.ZoneAnswers{State: look.ZoneStopped, Note: fmt.Sprintf("The user manager %s is not running.", z.Manager)}
+	case err != nil:
+		return look.ZoneAnswers{State: look.ZoneUnknown, Note: err.Error()}
+	}
+	parts := strings.Split(out, separator+"\n")
+	if !first {
+		parts = append([]string{""}, parts...)
+	}
+	if len(parts) < 4 {
+		return look.ZoneAnswers{State: look.ZoneUnknown, Note: fmt.Sprintf("its answer cannot be read (status %d): %s", status, strings.TrimSpace(errOut))}
+	}
+	a := look.ZoneAnswers{State: look.ZoneRunning, Units: look.ParseUnits(parts[1])}
+	if !l.unmeasured {
+		if first {
+			before = look.ParseSamples(parts[0])
+		}
+		a.Before, a.After = before, look.ParseSamples(parts[3])
+		l.keep(z.Name, a.After)
+	}
+	if a.Containers, err = look.ParseContainers(parts[2]); err != nil {
+		a.State, a.Note = look.ZoneUnknown, err.Error()
+	}
+	return a
+}
+
+// detail asks a zone for the extra facts shown by "hive status --app APP".
+// What cannot be read is left out.
+func (s *Server) detail(ctx context.Context, z *plan.Zone, app *plan.App, target look.Container) *look.Detail {
+	d := &look.Detail{Recent: []look.LogLine{}, InspectedState: look.Unknown}
+	out, _, _, err := s.ask(ctx, z.UID, true, detailCommand(app.Name, target.ID, target.ImageID)...)
+	if err != nil {
+		return d
+	}
+	parts := strings.Split(out, separator+"\n")
+	if len(parts) != 3 {
+		return d
+	}
+	look.ParseInspect(parts[0], d)
+	look.ParseImage(parts[1], d)
+	for line := range strings.SplitSeq(parts[2], "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if entry, err := look.ParseLogLine(line); err == nil {
+			d.Recent = append(d.Recent, entry)
+		}
+	}
+	return d
+}
+
+// status answers GET /v1/status.
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	l := &looker{s: s, diagnose: true, unmeasured: q.Get("stats") == "0"}
+	first, err := l.look(r.Context(), q.Get("app"))
+	if err != nil {
+		answer(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	encoder := json.NewEncoder(w)
+	if q.Get("watch") == "" {
+		encoder.Encode(first)
+		return
+	}
+	// Watched: one picture per line, until the caller goes away.
+	interval := 2 * time.Second
+	if seconds, err := strconv.ParseFloat(q.Get("interval"), 64); err == nil && seconds >= 0.5 && seconds <= 3600 {
+		interval = time.Duration(seconds * float64(time.Second))
+	}
+	flusher, _ := w.(http.Flusher)
+	send := func(status look.Status) {
+		encoder.Encode(status)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	send(first)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(interval):
+		}
+		status, err := l.look(r.Context(), q.Get("app"))
+		if err != nil {
+			// The caller went away, or the config changed under the
+			// watch and has a problem: the stream ends.
+			return
+		}
+		send(status)
+	}
+}

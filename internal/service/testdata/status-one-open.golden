@@ -1,0 +1,22 @@
+UNKNOWN   code/forge   Running at the first sample. The sampled container was no longer confirmed running at inspection.
+Uptime 1h 01m   Automatic restarts 0   CPU 1.0%
+
+Ports, hostnames, networks, mounts and secret names come from the config.
+
+  unit       forge.service: active (running) since 2026-12-09 23:35:00
+             main process 4242, started 2026-12-09 23:35:00, startup timeout 1m 00s
+  container  666f72676500, Up About an hour (healthy), started 2026-12-09 23:35:00, 3 processes
+  image      registry.example/forge:latest
+             id 696d61676520
+  health     healthy in the initial sample
+  memory     23.4 MiB now, of 1.9 GiB allowed; the unit's peak, Podman's helpers included: 39.6 MiB
+  ports      127.0.0.1:20000 on this machine -> 3000 in the container
+             0.0.0.0:20001 on this machine -> 2222 in the container, declared open on all IPv4 and IPv6 addresses
+             0.0.0.0:20002 on this machine -> 79 in the container, declared open on all IPv4 and IPv6 addresses
+             0.0.0.0:20003 on this machine -> 9418 in the container, declared open on all IPv4 and IPv6 addresses
+  hostnames  forge.example.com
+  config     <config>/zones/code/forge/forge.container
+             installed as /etc/containers/systemd/users/2000/forge.container
+
+Check the installed files and container health.
+  hive diagnose --app forge

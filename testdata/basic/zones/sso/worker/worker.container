@@ -1,0 +1,7 @@
+# An app with no port and no site: it only does work.
+[Container]
+ContainerName=worker
+Image=registry.example/worker:main
+
+[Install]
+WantedBy=default.target

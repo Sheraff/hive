@@ -1,0 +1,16 @@
+notes.home.example.com {
+	import private
+	route {
+		import scrub
+		@public {
+			method GET
+			path /public
+		}
+		handle @public {
+			rewrite * /public?
+			request_header -Cookie
+			reverse_proxy unix//srv/auth/notes/http.sock
+		}
+		import protected notes
+	}
+}

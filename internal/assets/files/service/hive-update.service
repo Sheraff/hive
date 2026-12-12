@@ -1,0 +1,16 @@
+# What the timer of the same name starts: "hive release update --all",
+# which asks hive's service to update every zone that runs. The service
+# does the work, one update of a zone at a time, as for anyone who asks;
+# this unit waits for the answer.
+#
+# Its journal has one line for every zone in which something changed or
+# failed, and it ends as failed when a zone's update did.
+
+[Unit]
+Description=hive, a look for newer images in every zone
+Wants=hive.socket
+After=hive.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hive release update --all

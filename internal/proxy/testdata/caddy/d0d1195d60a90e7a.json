@@ -1,0 +1,185 @@
+{
+	"json": {
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"site.hive.test",
+											"www.site.hive.test"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20100"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"match": [
+									{
+										"host": [
+											"api.hive.test"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20001"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"match": [
+									{
+										"host": [
+											"web.hive.test"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20000"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "static_response",
+														"status_code": 403
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						],
+						"tls_connection_policies": [
+							{}
+						],
+						"logs": {
+							"logger_names": {
+								"api.hive.test": [
+									""
+								],
+								"site.hive.test": [
+									""
+								],
+								"web.hive.test": [
+									""
+								],
+								"www.site.hive.test": [
+									""
+								]
+							}
+						}
+					},
+					"srv1": {
+						"listen": [
+							":80"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"handler": "static_response",
+										"status_code": 403
+									}
+								]
+							}
+						],
+						"logs": {}
+					}
+				}
+			},
+			"tls": {
+				"automation": {
+					"policies": [
+						{
+							"subjects": [
+								"site.hive.test",
+								"www.site.hive.test",
+								"api.hive.test",
+								"web.hive.test"
+							],
+							"issuers": [
+								{
+									"module": "internal"
+								}
+							]
+						},
+						{
+							"issuers": [
+								{
+									"ca": "https://127.0.0.1:1/directory",
+									"module": "acme"
+								}
+							]
+						}
+					]
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,40 @@
+[Unit]
+Description=Inngest for the automation zone
+Wants=automation-redis.service
+After=automation-redis.service
+
+[Container]
+ContainerName=automation-inngest
+# Inngest v1.53.0
+Image=docker.io/inngest/inngest@sha256:3f474b8c4cbe102ecdd2c4b682f8ad04e9932673ca59f42ac3413a50326128e3
+Network=zone.network
+NetworkAlias=inngest
+PublishPort=127.0.0.1:20400:8288
+User=1000:1000
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Volume=automation-inngest-data:/data:U
+Volume=automation-redis-socket:/socket:ro
+Secret=automation-inngest:event-key,target=/run/secrets/event-key,uid=1000,gid=1000,mode=0400
+Secret=automation-inngest:signing-key,target=/run/secrets/signing-key,uid=1000,gid=1000,mode=0400
+Environment=DO_NOT_TRACK=1 HOME=/data
+Exec=bash -ec 'cd /data; INNGEST_EVENT_KEY=$(</run/secrets/event-key); INNGEST_SIGNING_KEY=$(</run/secrets/signing-key); export INNGEST_EVENT_KEY INNGEST_SIGNING_KEY; exec inngest start --sqlite-dir /data --redis-uri unix:///socket/redis.sock'
+StopTimeout=135
+
+HealthCmd=bash -ec 'exec 3<>/dev/tcp/127.0.0.1/8288; echo -ne "GET /health HTTP/1.0\\r\\n\\r\\n" >&3; head -1 <&3 | grep -q " 200 "'
+HealthInterval=10s
+HealthTimeout=4s
+HealthStartupCmd=bash -ec 'exec 3<>/dev/tcp/127.0.0.1/8288; echo -ne "GET /health HTTP/1.0\\r\\n\\r\\n" >&3; head -1 <&3 | grep -q " 200 "'
+HealthStartupInterval=2s
+
+[Service]
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=240
+TimeoutStopSec=150
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+
+[Install]
+WantedBy=default.target

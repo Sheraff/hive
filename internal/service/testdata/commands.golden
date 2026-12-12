@@ -1,0 +1,91 @@
+== hive status, a first look
+  sh
+  -c
+  pause=$1; shift
+    | measure() { podman stats --no-stream --format '{{.ContainerStats.Name}}|{{.ContainerStats.ContainerID}}|{{.ContainerStats.CPUNano}}|{{.ContainerStats.MemUsage}}|{{.ContainerStats.MemLimit}}|{{.ContainerStats.PIDs}}|{{.ContainerStats.SystemNano}}' 2>/dev/null; echo ----hive----; }
+    | [ "$pause" = 0 ] || measure
+    | systemctl --user show --timestamp=unix --property=Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStartTimestamp,ExecMainStatus,MainPID,TimeoutStartUSec,InvocationID,MemoryPeak -- "$@"
+    | echo ----hive----
+    | podman ps --all --format json
+    | echo ----hive----
+    | [ "$pause" = 0 ] || sleep "$pause"
+    | measure
+  hive-status
+  0.4
+  web.service
+  api.service
+== hive status --app APP, on top
+  sh
+  -c
+  podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
+    | echo ----hive----
+    | podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
+    | echo ----hive----
+    | journalctl --user --no-pager --quiet -o json --output-fields=MESSAGE,PRIORITY,CONTAINER_ID,SYSLOG_IDENTIFIER -n 10 -u "$1.service"
+  hive-detail
+  web
+  container-id
+  image-id
+== hive logs --app web
+  journalctl
+  --user
+  --no-pager
+  --quiet
+  -o
+  json
+  --output-fields=MESSAGE,PRIORITY,CONTAINER_ID,SYSLOG_IDENTIFIER
+  --lines=100
+  CONTAINER_NAME=web
+== hive logs --app web -n 20 --since=-1h -f
+  journalctl
+  --user
+  --no-pager
+  --quiet
+  -o
+  json
+  --output-fields=MESSAGE,PRIORITY,CONTAINER_ID,SYSLOG_IDENTIFIER
+  --lines=20
+  --since=-1h
+  --follow
+  CONTAINER_NAME=web
+== hive restart --app web
+  systemctl
+  --user
+  restart
+  web.service
+== hive shell --app web
+  podman
+  exec
+  --interactive
+  --tty
+  --
+  web
+  sh
+== hive shell --app web -- ls -l (no terminal)
+  podman
+  exec
+  --interactive
+  --
+  web
+  ls
+  -l
+== hive check, as the zone's user
+  /usr/local/bin/hive
+  probe
+  tcp/127.0.0.1/22
+== hive check, as a user inside a container
+  podman
+  unshare
+  setpriv
+  --reuid
+  1000
+  --regid
+  1000
+  --clear-groups
+  /usr/local/bin/hive
+  probe
+  tcp/127.0.0.1/22
+== hive check, a listener on a port that is not the zone's
+  /usr/local/bin/hive
+  probe
+  listen/127.0.0.1/61000

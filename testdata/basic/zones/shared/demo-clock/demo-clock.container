@@ -1,0 +1,10 @@
+[Unit]
+Description=demo-clock
+
+[Container]
+ContainerName=demo-clock
+Image=registry.example/demo-clock:main
+PublishPort=127.0.0.1:20001:3000
+
+[Install]
+WantedBy=default.target

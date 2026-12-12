@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the calling zone before restarting the test unit
+
+[Service]
+User=demo-broker
+ExecStart=/usr/bin/python3 -I -B -u /usr/local/lib/demo-control.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=

@@ -1,0 +1,30 @@
+[Unit]
+Description=Private read-only service dashboard
+AssertPathIsMountPoint=/var/lib/hive/folders/dashboard/status
+
+[Container]
+ContainerName=dashboard
+Image=registry.example.com/dashboard:main
+User=1000:1000
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Environment=DASHBOARD_HOST=dashboard.home.example.com
+PublishPort=127.0.0.1:20500:8080
+Volume=/var/lib/hive/folders/dashboard/status:/status:ro
+
+HealthCmd=python -c 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8080/internal/health",timeout=2)'
+HealthInterval=15s
+HealthTimeout=4s
+HealthStartupCmd=python -c 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8080/internal/health",timeout=2)'
+HealthStartupInterval=2s
+HealthStartupTimeout=4s
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+
+[Install]
+WantedBy=default.target

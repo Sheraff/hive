@@ -1,0 +1,21 @@
+#!/bin/bash
+# For the end-to-end tests: tries to open one TCP connection and says in one
+# word how that went.
+#
+#     probe <address> <port>
+#
+#   open        the connection was made
+#   prohibited  "no route to host": what the zones' firewall table answers
+#               (an ICMP error, "administratively prohibited")
+#   refused     "connection refused": a reset, from a port where nothing
+#               listens, or from the zones' table for TCP over IPv6
+#   timeout     no answer within 4 seconds
+out=$(timeout 4 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>&1)
+status=$?
+case $status:$out in
+0:*) echo open ;;
+124:*) echo timeout ;;
+*'No route to host'*) echo prohibited ;;
+*'Connection refused'*) echo refused ;;
+*) echo "other: $out" ;;
+esac

@@ -1,0 +1,62 @@
+{
+	"json": {
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"api.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20001"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						]
+					}
+				}
+			},
+			"tls": {
+				"automation": {
+					"policies": [
+						{
+							"subjects": [
+								"api.example.com"
+							],
+							"issuers": [
+								{
+									"module": "internal"
+								}
+							]
+						}
+					]
+				}
+			}
+		}
+	}
+}

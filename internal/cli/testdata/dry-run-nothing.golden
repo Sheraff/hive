@@ -1,0 +1,6 @@
+--- stdout
+PREVIEW   HOST   No changes made.
+Comparison only. Native checks require the installed configuration and service.
+Config folder: <config>
+Nothing to change.
+--- stderr

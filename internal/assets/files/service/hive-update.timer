@@ -1,0 +1,19 @@
+# Every half hour, hive looks for newer images in every zone. It is the
+# fallback: an app whose build tells hive when an image is ready is updated
+# at once (a receiver requests a check of the app's zone), and
+# this timer finds what nobody announced. Without such a signal, a pushed
+# image is live within 30 minutes.
+#
+# "hive setup" installs and enables this unit. It starts hive-update.service,
+# which asks hive's service: nothing in a zone starts an update by itself.
+
+[Unit]
+Description=hive, a look for newer images in every zone, every half hour
+
+[Timer]
+OnCalendar=*:0/30
+# systemd's default is "within a minute".
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

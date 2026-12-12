@@ -1,0 +1,345 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/probe"
+	"github.com/Sheraff/hive/internal/wire"
+)
+
+type diagnosis struct {
+	look.Report
+	Action     string        `json:"action"`
+	RouteState string        `json:"routeState"`
+	Next       []suggestion  `json:"next,omitempty"`
+	App        string        `json:"app"`
+	Zone       string        `json:"zone,omitempty"`
+	Quadlet    string        `json:"quadlet,omitempty"`
+	State      string        `json:"state,omitempty"`
+	Health     string        `json:"health,omitempty"`
+	Restarts   int           `json:"restarts"`
+	Revision   string        `json:"revision,omitempty"`
+	Digest     string        `json:"imageDigest,omitempty"`
+	Hostnames  []string      `json:"hostnames,omitempty"`
+	Release    *look.Release `json:"release,omitempty"`
+	Route      *routeCheck   `json:"route,omitempty"`
+}
+
+type routeCheck struct {
+	Host     string `json:"host,omitempty"`
+	Path     string `json:"path"`
+	Expected int    `json:"expected"`
+	Status   int    `json:"status,omitempty"`
+	Private  bool   `json:"private"`
+}
+
+func diagnose(env Env, o options, rest []string) int {
+	name, ok := oneApp(env, "diagnose", rest)
+	if !ok {
+		return exitUsage
+	}
+	d := diagnosis{App: name, Action: "diagnose", RouteState: "skipped"}
+	if o.path != "" {
+		if !probe.SimplePath(o.path) {
+			return usage(env, "--path needs a simple absolute path such as /ready, without a query or fragment.")
+		}
+		if o.app.host != "" && !routeName(o.app.host) {
+			return usage(env, "--host needs the app's lowercase DNS name without a scheme, port or path.")
+		}
+		r := &routeCheck{Path: o.path, Host: o.app.host, Expected: 200}
+		if o.expect != "" {
+			status, err := strconv.Atoi(o.expect)
+			if err != nil || status < 200 || status > 499 || len(o.expect) != 3 {
+				return usage(env, "--expect needs one HTTP status from 200 to 499.")
+			}
+			r.Expected = status
+		}
+		d.Route = r
+	} else if o.expect != "" || o.app.host != "" {
+		return usage(env, "--expect and --host require --path.")
+	}
+	var picture look.Status
+	d.Time = time.Now()
+	if c := env.service(); c == nil {
+		d.Add("service", "Hive's service is available", "Missing service socket. Check hive.socket.")
+		d.suggest(suggestion{"Review how to set up Hive on this host.", "hive setup --help"})
+	} else if err := c.JSON(context.Background(), "GET", wire.Status, url.Values{"stats": {"0"}, "app": {name}}, &picture); err != nil {
+		d.Add("status", "Hive can inspect "+name, err.Error())
+	} else {
+		d.inspect(picture, probe.LocalHTTPS)
+	}
+	d.finish()
+	if o.json {
+		if document(env, d) != exitDone {
+			return exitRefused
+		}
+	} else {
+		d.print(env.Stdout)
+	}
+	if !d.OK {
+		return exitRefused
+	}
+	return exitDone
+}
+
+func (d *diagnosis) inspect(p look.Status, get func(host, path string, private bool) (int, string)) {
+	if p.App != d.App || len(p.Zones) != 1 || len(p.Zones[0].Apps) != 1 || p.Zones[0].Apps[0].Name != d.App {
+		d.Add("status", "Snapshot belongs to "+d.App, "Unexpected status response. Check the installed Hive version.")
+		return
+	}
+	z := p.Zones[0]
+	a := z.Apps[0]
+	d.Time, d.Zone, d.Quadlet = p.Time, z.Name, a.Quadlet
+	d.State, d.Health, d.Restarts = a.State, a.Health, a.Restarts
+	d.Release = a.Release
+	var proxyProblem string
+	if detail := a.Detail; detail != nil {
+		if (len(detail.Revision) == 40 || len(detail.Revision) == 64) && gitRevision.MatchString(detail.Revision) {
+			d.Revision = detail.Revision
+		}
+		if imageDigest.MatchString(detail.ImageDigest) {
+			d.Digest = detail.ImageDigest
+		}
+		proxyProblem = detail.ProxyProblem
+	}
+	preview := suggestion{"Review the full plan and flag changes outside this app.", "hive apply --app " + d.App + " --dry-run"}
+	var problem string
+	switch {
+	case p.ConfigError != "":
+		problem = p.ConfigError
+		d.suggest(suggestion{"Check the configuration after fixing the files.", "hive validate"})
+	case a.Quadlet == look.QuadletInstalled:
+		problem = "Only the installed Quadlet exists. Check for a removal or zone move."
+	case a.Quadlet == look.QuadletDesired:
+		problem = "The app is declared but its Quadlet is missing."
+	case a.Quadlet == look.QuadletChanged:
+		problem = "The installed Quadlet differs from the declaration."
+	case a.Quadlet != look.QuadletMatching:
+		problem = "Hive could not verify the installed Quadlet."
+	}
+	if problem != "" && p.ConfigError == "" {
+		d.suggest(preview)
+	}
+	d.Add("config", "The installed Quadlet matches the declaration.", problem)
+	if z.State != look.ZoneRunning {
+		d.Add("zone", z.Name+" runs", strings.TrimSpace("Zone "+z.Name+" is "+z.State+". "+z.Note))
+		d.suggest(suggestion{"Check the zone and host services.", "hive check"})
+	} else {
+		inspection := a.InspectionProblem()
+		runProblem := inspection
+		if a.State != look.Running {
+			runProblem = "The app is " + a.State + "."
+		} else if a.Container == nil || a.Container.State != "running" {
+			runProblem = "Podman did not confirm a running container."
+		}
+		if runProblem != "" {
+			runProblem = strings.Join(append([]string{runProblem}, a.Notes...), " ")
+		}
+		d.Add("runtime", fmt.Sprintf("%s/%s runs, %d automatic restarts", z.Name, d.App, a.Restarts), runProblem)
+		if inspection != "" || a.Container == nil || a.Container.State != "running" {
+			// The earlier sample is no longer evidence of health.
+			d.Health = ""
+		} else {
+			switch a.Health {
+			case "":
+				d.Add("health", "No container health check is configured.", "")
+			case "healthy":
+				d.Add("health", "The container passed its health check.", "")
+			default:
+				d.Add("health", "The container passed its health check.", "Container health is "+a.Health+".")
+			}
+		}
+	}
+	if r := d.Release; r != nil {
+		switch {
+		case r.InProgress:
+			d.Add("updates", "Release is settled", "A deployment is active. Wait for it to finish.")
+		case r.RecoveryRequired || r.Pending:
+			d.Add("updates", "Release is settled", "Hive could not confirm how the last deployment ended. The candidate may have changed data.")
+		case r.Problem != "":
+			d.Add("updates", "Release is settled", r.Problem)
+		default:
+			policy := updatePolicy(r.Policy, r.Held)
+			switch len(r.Rejected) {
+			case 0:
+			case 1:
+				policy += " Hive skips one rejected image."
+			default:
+				policy += fmt.Sprintf(" Hive skips %d rejected images.", len(r.Rejected))
+			}
+			d.Add("updates", policy, "")
+		}
+		if r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired || len(r.Rejected) > 0 || r.Held {
+			d.suggest(inspectRelease(d.App))
+		}
+	}
+	if len(p.Notes) > 0 {
+		proxyProblem = strings.Join(p.Notes, " ")
+	}
+	if proxyProblem != "" {
+		d.Add("proxy", "Declared routes match installed files", proxyProblem)
+		if p.ConfigError == "" {
+			d.suggest(preview)
+		}
+	} else if a.Detail != nil && a.Detail.ProxyChecked && len(a.Hostnames) > 0 {
+		d.Hostnames = a.Hostnames
+		d.Add("proxy", "Installed proxy files match for "+strings.Join(a.Hostnames, ", ")+".", "")
+	}
+	if d.Route != nil {
+		if problem != "" || proxyProblem != "" {
+			d.Add("route", "Requested route can be checked", "Skipped. Hive could not verify the declaration or installed files.")
+			return
+		}
+		if a.Detail == nil || !a.Detail.ProxyChecked {
+			d.Add("route", "The service checked the proxy files", "Skipped. Upgrade the Hive service to verify the installed routes.")
+			return
+		}
+		d.checkRoute(a, get)
+	}
+}
+
+func routeName(name string) bool { return len(name) <= 253 && hostname.MatchString(name) }
+
+func (d *diagnosis) checkRoute(a look.App, get func(host, path string, private bool) (int, string)) {
+	r := d.Route
+	if r.Host == "" && len(a.Hostnames) == 1 {
+		r.Host = a.Hostnames[0]
+	}
+	if len(a.Hostnames) == 0 {
+		d.Add("route", "The app has a declared hostname", "Skipped. This app has no declared hostname.")
+		d.suggest(inspectApp(d.App))
+		return
+	}
+	if !routeName(r.Host) || !slices.Contains(a.Hostnames, r.Host) {
+		d.Add("route", "The hostname belongs to this app", "Skipped. Choose a concrete --host from "+strings.Join(a.Hostnames, ", ")+".")
+		return
+	}
+	r.Private = slices.Contains(a.PrivateHostnames, r.Host)
+	status, why := get(r.Host, r.Path, r.Private)
+	d.RouteState = "failed"
+	if status > 0 {
+		r.Status = status
+	}
+	if why != "" {
+		d.suggest(suggestion{"Check the local proxy and host services.", "hive check"})
+	} else if status != r.Expected {
+		why = fmt.Sprintf("Got HTTP %d instead of %d.", status, r.Expected)
+		d.suggest(inspectLogs(d.App))
+	} else {
+		d.RouteState = "passed"
+	}
+	d.Add("route", fmt.Sprintf("GET https://%s%s through the local proxy returned HTTP %d.", r.Host, r.Path, r.Expected), why)
+}
+
+func (d *diagnosis) suggest(step suggestion) {
+	if !slices.ContainsFunc(d.Next, func(s suggestion) bool { return s.Command == step.Command }) {
+		d.Next = append(d.Next, step)
+	}
+}
+
+func (d *diagnosis) finish() {
+	if d.Route != nil && d.RouteState == "skipped" && !slices.ContainsFunc(d.Checks, func(c look.Check) bool { return c.Part == "route" }) {
+		d.Add("route", "The requested route can be checked", "Skipped. Hive could not inspect the installed app.")
+	}
+	d.Close()
+	for _, check := range d.Checks {
+		if check.OK {
+			continue
+		}
+		switch check.Part {
+		case "runtime":
+			if d.Release == nil || !d.Release.RecoveryRequired {
+				d.suggest(inspectApp(d.App))
+			}
+			d.suggest(inspectLogs(d.App))
+		case "health":
+			d.suggest(suggestion{"Inspect the last health probe and the running image.", "hive status --app " + d.App})
+			d.suggest(inspectLogs(d.App))
+		}
+	}
+	if d.OK && d.Route == nil && len(d.Hostnames) > 0 {
+		d.suggest(suggestion{"Learn how to choose a safe path for a local HTTPS check.", "hive diagnose --help"})
+	}
+}
+
+// Name only an observed runtime state. A failed configuration or route
+// check does not imply a failed container, and a stale sample is inconclusive.
+func (d diagnosis) print(w io.Writer) {
+	target, state := d.App, strings.ToUpper(d.State)
+	if d.Zone != "" {
+		target = d.Zone + "/" + target
+	}
+	if state == "" {
+		state = "UNKNOWN"
+	}
+	var message, health string
+	for _, c := range d.Checks {
+		if c.Part == "health" && c.OK {
+			health = c.What
+		}
+		if c.OK {
+			continue
+		}
+		if c.Part == "zone" || c.Part == "runtime" && d.State == look.Running {
+			state = "UNKNOWN"
+		}
+		if message == "" {
+			switch c.Part {
+			case "config":
+				message = "The installed configuration could not be verified."
+			case "runtime", "zone":
+				message = "Hive could not confirm a running app."
+			case "health":
+				message = "The container did not pass its health check."
+			case "updates":
+				message = "Check the saved release."
+			case "proxy":
+				message = "Hive could not verify the installed routes."
+			case "route":
+				message = "The local HTTPS check did not pass."
+			default:
+				message = "Hive could not inspect the app."
+			}
+		}
+	}
+	if r := d.Release; r != nil && (r.Pending || r.RecoveryRequired) && !r.InProgress {
+		message = "Recovery required."
+	}
+	if message == "" {
+		message = health
+	}
+	fmt.Fprintf(w, "%s   %s   %s\n\n", state, target, message)
+	for _, c := range d.Checks {
+		switch {
+		case c.Part == "route" && !c.OK:
+			if d.RouteState == "skipped" {
+				fmt.Fprintln(w, "Local HTTPS check skipped.", strings.TrimPrefix(c.Problem, "Skipped. "))
+			} else {
+				fmt.Fprintf(w, "GET https://%s%s through the local proxy failed. %s\n", d.Route.Host, d.Route.Path, c.Problem)
+			}
+		case !c.OK:
+			fmt.Fprintln(w, c.Problem)
+			if c.Part == "updates" && d.Release != nil && d.Release.Held {
+				fmt.Fprintln(w, updatePolicy(d.Release.Policy, true))
+			}
+		case c.Part == "runtime":
+			if d.Restarts > 0 {
+				fmt.Fprintf(w, "Automatic restarts   %d\n", d.Restarts)
+			}
+		case c.What != message:
+			fmt.Fprintln(w, c.What)
+		}
+	}
+	if d.Route == nil {
+		fmt.Fprintln(w, "Local HTTPS check skipped. No --path supplied. Hive made no HTTPS request.")
+	}
+	printSuggestions(w, d.Next)
+}

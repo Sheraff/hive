@@ -1,0 +1,21 @@
+# The config of the end-to-end tests (test/vm).
+{
+	# No site of the tests may ever ask a public authority for a certificate.
+	# Should one forget "import site", Caddy asks this address, which is
+	# nobody's, on the machine itself.
+	acme_ca https://127.0.0.1:1/directory
+}
+
+# Every site of the tests takes its certificate from Caddy's own authority,
+# which the test machine trusts (test/vm/vm.sh).
+(site) {
+	tls internal
+	log
+}
+
+import sites/*.caddy
+
+http://, https:// {
+	log
+	respond 403
+}

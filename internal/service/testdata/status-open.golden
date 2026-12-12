@@ -1,0 +1,5 @@
+ZONE  APP    STATE    HEALTH   UPTIME  RESTARTS  CPU   MEMORY    IMAGE         PORT                          HOSTNAME
+code  forge  running  healthy  1h 01m  0         1.0%  23.4 MiB  696d61676520  20000 open:20001,20002,20003  forge.example.com
+web   blog   running  healthy  1h 01m  0         1.0%  23.4 MiB  696d61676520  20100                         blog.example.com
+
+Ports, hostnames and networks come from the config.

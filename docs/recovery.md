@@ -1,0 +1,290 @@
+# Application updates and recovery
+
+Hive updates one app at a time in each zone. Choose an update policy in
+the app's `hive.conf`. Use an ordinary digest pin for a fixed image.
+
+| Policy | Timer and deploy signal | `hive release update --app notes` as owner |
+| --- | --- | --- |
+| `automatic` | Unless held, check the tag and try to restore the verified build on a confirmed startup failure | Explicit trial, even on hold |
+| `manual` | Skip | Explicit trial |
+| No policy | Skip | Refuse |
+
+An explicit trial that fails startup leaves the choice of recovery to you.
+Use `manual` when starting old code automatically after a migration would
+be unsafe. A successful owner update preserves any hold. The timer never
+retries a rejected build, even if it is published again.
+
+**Image rollback preserves all writes.** A candidate can serve requests
+and migrate data before it passes the health gate. Review the backup,
+migration and maintenance plan before changing images.
+
+## Protect the data before the rollout
+
+Have request handlers, scheduled work and background consumers use the
+same readiness condition. Until ready, return HTTP 503 before processing
+writes and leave queued work unclaimed. Keep data changes compatible with
+the previous version or use a maintenance window and a tested restore.
+If a candidate must never receive traffic, stage it separately first
+and keep the production route closed during the switch.
+
+In a two-service guest trial,
+we deliberately broke the startup endpoint of an app behind private
+Caddy. In one run, the failing candidate accepted 279 distinct writes
+before the old image returned. The writes remained after rollback.
+With the handler checking readiness first, the client saw 281 HTTP 503
+responses and zero writes from the failing build. Both runs took about
+129 seconds for that update. These counts depend on the probe rate.
+Another build passed startup and returned the wrong content. Test a
+representative operation after promotion, even when health passes.
+
+## Enable it
+
+`hive new` defaults to automatic updates for a fully qualified tag.
+Add `--updates manual` for owner-only changes. A digest pin has no policy.
+
+For an existing tagged app, keep its fully qualified `Image=` with an
+explicit tag. Check `ContainerName=`, `HealthCmd=` and both
+[standard startup checks](reference.md#when-an-app-counts-as-started).
+Remove `AutoUpdate=`, `Notify=` and any `Pull=` from the Quadlet. Add this
+section to the app's `hive.conf`, choosing `manual` instead if appropriate.
+
+```ini
+[updates]
+policy = automatic
+```
+
+**Upgrade behavior.** Install a matching client, service and timer together.
+This version no longer invokes a zone-wide Podman auto-update pass.
+An old `AutoUpdate=registry` line alone leaves that app outside Hive's
+checks. Validation warns about it. Plan enrollment before the upgrade and
+confirm every intended app afterward. Disable any separately configured
+native auto-update timers for the zone. Do not mix a managed and unmanaged
+consumer of the same upstream tag in a zone.
+
+Review the whole config change and the scoped preview as the owner.
+
+```sh
+hive version --service
+hive status --app notes
+hive validate
+hive apply --app notes --dry-run
+```
+
+The preview does not pull or run a candidate. Applying replaces the
+container, so plan for downtime. Stop if the scope refuses another action.
+
+* **Existing tagged app.** Hive verifies and adopts the running build, even
+  if the cached tag moved. It checks the unit, health command and image
+  before replacing the native unit. Keep the same tag during adoption.
+* **Existing digest pin.** Choose a tag from that same repository. Hive
+  verifies the running pin and starts on hold. A pin naming a registry
+  index keeps that exact digest in `currentDigest`. For automatic updates,
+  review the upstream build before resuming.
+* **New app.** Apply explicitly pulls the first image, even for a manual
+  app, and records the baseline after startup and verification. There is
+  no rollback target until a later successful promotion.
+
+```sh
+hive apply --app notes
+hive release status --app notes
+hive diagnose --app notes
+```
+
+After a successful rollout, test a representative operation. Automatic
+updates are eligible immediately unless held. To choose the exact moment
+when an app first becomes eligible, start with a manual policy and apply
+a reviewed switch to automatic later.
+
+## Operate one app
+
+Use a matching client and service. The following owner commands support
+`--json`. `hive release update --zone apps` and `hive release update --all` request automatic
+checks, including automatic fallback. A named update always targets just
+that app. Other requests, the timer and systemd dependencies can still
+affect siblings.
+
+| Command | Effect |
+| --- | --- |
+| `hive release update --app notes --dry-run` | Show the declared target and policy. No registry or live check. |
+| `hive release update --app notes` | Explicitly check and try the eligible upstream build. |
+| `hive release status --app notes` | Inspect saved builds, rejections, hold and any pending change. Compare with `hive status --app notes` and `hive history --app notes`. |
+| `hive release hold --app notes` | Pause automatic checks. The verified app boots normally. |
+| `hive release resume --app notes` | Verify the current release and allow future automatic checks. No immediate deployment. |
+| `hive release rollback --app notes` | Restore the previous verified image locally, reject the build you left and hold automation. Another rollback refuses a rejected target. |
+| `hive release retry --app notes` | Explicitly try the most recently rejected build once, even on hold. Use `--release-digest` to select an older rejection. |
+
+Hold and resume apply only to automatic apps. A manual app can still have
+`held: true` after adoption of a pin, rollback or recovery. If you later
+switch to automatic, that hold persists until you resume.
+
+A failed pull before any trial leaves the running build alone.
+A failed automatic startup followed by a confirmed restoration
+counts as a failed deployment. Later checks skip that build but can
+promote a different one. A rejected build is recognized by its saved
+local image ID or digest. Only a successful explicit retry clears its
+rejection.
+
+### Rollback, resume and retry
+
+Suppose B replaced A and passed startup but broke search. Record
+`previousDigest` from `hive release status --app notes --json` and check that A can
+read the current data. Keep that value even if you lose the reply.
+
+```sh
+hive release rollback --app notes --release-digest "$A"
+hive wait --app notes --release-digest "$A"
+hive release status --app notes
+```
+
+After a lost reply check the record, history and live status. Wait for
+an active operation to finish. If A is now verified and held, repeating
+the same digest-qualified rollback verifies it without restarting.
+Never take the new previous digest as the original target. Test search
+separately.
+
+* **B is broken and C is building.** For an automatic app, `hive release resume --app notes`
+  leaves A running. Checks skip B. A later check can deploy C. For a manual
+  app, use `hive release update --app notes` when C is ready.
+* **B was fine.** Use `hive release retry --app notes --release-digest "$B"`. It uses
+  B locally or fetches its exact digest. It never follows the tag to C.
+  Verify B and resume automatic checks when ready. Older rejected images
+  may no longer be available. Hive retains one previous verified image
+  locally per app.
+
+### Which digest should I check?
+
+| Question | Expected value | Check |
+| --- | --- | --- |
+| Is the published build running? | The publisher's push result | `hive wait --app notes --digest "$PUSH_DIGEST"` |
+| Did the rollback restore the release I chose? | Saved `previousDigest` from before rollback | `hive wait --app notes --release-digest "$A"` |
+| Did the expected source commit run? | Full application Git SHA from the builder | `hive wait --app notes --revision "$APP_SHA"` |
+
+A registry index can reference multiple platform manifests. Podman may
+report the index for a running container while Hive saves the selected
+platform digest. An adopted pin may name the index. A release wait checks
+the verified record and the running local image ID. A digest wait compares
+the observed container digest. A revision relies on the builder's label,
+and two builds can share it. Multiple conditions must match in one sample.
+An interrupted deployment cannot pass a release wait.
+
+## If apply is interrupted
+
+Inspect `hive status --app notes` and `hive release status --app notes` before repeating the
+same scoped preview. With no pending trial, a repeat apply can finish
+the adoption of the same verified image. If a first install stopped after
+writing the Quadlet but before systemd reloaded it, the release record
+can still be empty. When the scoped preview is empty or shows only a
+start for that app, review `hive apply --app notes --refresh --dry-run`.
+To reload the zone's units and restart this app, keep both flags on
+`hive apply --app notes --refresh`. Resolve a pending release explicitly
+before completing any remaining changes.
+
+## If a promotion is interrupted
+
+A disconnected client can leave a deployment running. Check status and
+history before acting. A pending trial whose writer has gone away requires
+an owner decision. The app might still serve traffic. A new start, including
+a reboot, leaves that app stopped. Other apps with settled records boot
+normally. A restart, apply, timer tick, update notification or resume
+cannot settle the pending release.
+
+```sh
+hive status --app notes --json
+hive release status --app notes --json
+hive history --app notes
+hive logs --app notes --since=-30m
+```
+
+Review live traffic, data compatibility and the recovery target. Choose
+**one** of these commands.
+
+| Command | When to use it |
+| --- | --- |
+| `hive release restore --app notes` | The verified recovery target can read the data. A failed forward trial restores the last verified build. An interrupted rollback to A still restores A, even if recovery itself was interrupted. |
+| `hive release replace --app notes` | The old code is unsafe and the tag now points to a different, corrected build. |
+| `hive release retry --app notes` | Retry the exact pending candidate after addressing its failure. Unavailable during interrupted rollback or restoration. |
+
+A failed first installation has no previous build to restore. Choose a
+corrected build or retry the pending one. After recovery, verify the live
+digest, test the app and check the hold. Resume automatic updates only
+when ready. The [migration drill](../examples/recovery-policy/README.md)
+demonstrates recovery without starting incompatible old code.
+
+## A pull succeeded but the local image cannot be verified
+
+A restart or another pull can leave the same failure. After a forced virtual machine
+reset, the app kept serving its verified image while Podman listed the
+new tag and returned success for another pull. Inspecting that image still
+failed because a local layer was damaged. An inspection failure alone
+cannot tell you whether the cause was damage, a timeout or missing metadata.
+
+1. Check `hive release status --app notes`, `hive diagnose --app notes` and the normal client
+   route. Verify the saved release with `hive wait --app notes --release-digest "$EXPECTED_RELEASE"`.
+   A healthy app says nothing about the new image. If the record shows a
+   pending trial, follow [interrupted promotion](#if-a-promotion-is-interrupted)
+   instead.
+2. With a verified release and no pending trial, use `hive release hold --app notes` for
+   an automatic app. Manual apps already skip automatic checks. Keep the
+   working app running. Save the release details and failure time.
+   Check other apps in the same zone.
+   Review host storage errors and free space. `hive storage --live` lists
+   volume references and mounted views. Verify application backups separately.
+3. Preserve the release record and local images. Avoid pruning, deleting
+   layers or forcing repairs. For persistent failures, rehearse recovery on
+   [a disposable replacement](../test/recovery/README.md#restoring-a-real-app)
+   with a trusted image digest and verified backups. Resume only after the
+   store, published build and data are safe. Resume permits automatic
+   updates again.
+
+## Leave release management
+
+1. For an automatic app, hold it. Copy the full `pin` from `hive release status --app notes --json`. Verify that the registry still serves this digest if an exact local reference is unavailable.
+2. Replace `Image=` with that immutable reference. Remove the app's `[updates]` section and leave `AutoUpdate=` absent. Keep the startup checks. Review `hive apply --app notes --dry-run`, apply and verify the app.
+3. Run `hive release retire --app notes`. Hive verifies the running pinned image and archives the record. The app stays pinned.
+
+A locally retained image ID can still lack the exact repository digest reference after an update. Preview does not fetch it. Before replacing the unit, apply checks that exact reference as the zone user and pulls it by digest if missing. If the image ID or manifest cannot be verified, the unit stays in place. Restore registry access and retry, or restore the original managed declaration. This check covers the pin transition for this app. Other approved changes in the same apply can still run.
+
+To return from the pin, restore the original tagged Quadlet and policy
+together. The pin becomes the verified image on hold. A retired record
+does not restore earlier targets or rejections.
+
+For an unmanaged mutable tag, the local cache can still contain a rejected
+image even after the registry publishes a fix. Follow the [two-step return
+to a tag](image-recovery.md). Removing an app preserves its record and
+local tags. Re-adding the same app, zone and source reuses its decisions.
+Retire the release before changing its source. Restore the original app
+definition to retire a removed release. Explicit deletion of an entire
+zone with `hive prune` also removes its records and data.
+
+## Before downgrading Hive
+
+Every managed Quadlet runs `/usr/local/bin/hive select-release` as the zone
+user. Replacing the binary with a version lacking the selector blocks
+the next start, even on hold. Keep a compatible executable available
+during the transition. Verify the app data backups, apply the exact
+immutable pins, verify the running apps and retire the records first.
+See the [downgrade rehearsal](../test/recovery/README.md#managed-apps-and-older-hive-versions).
+
+## Costs and boundaries
+
+* The installed unit selects a per-app local boot tag, `Pull=never` and
+  an empty native auto-update label. The authored Quadlet keeps its source.
+  Two managed apps can share an upstream tag without changing each other's
+  selected image on a later restart.
+* Hive records each pending decision before starting the candidate.
+  The root-owned record under `/var/lib/hive/recovery` is readable by
+  that zone. A live writer and one-use permission admit a trial start.
+  An ordinary start selects the verified image. Podman and systemd user
+  commands run in the zone. This does not authenticate the publisher.
+* Hive flushes the filesystem containing the Podman store before a trial
+  and before committing its outcome. Shared filesystems can delay this.
+  A reset during a pull, disk failure or damaged image can still prevent
+  a later start. Back up application data independently.
+* Current, previous and boot tags share layers. The upstream tag can keep
+  another candidate. A successful machine-wide check can prune dangling
+  images in an idle managed zone. Other tags or interrupted operations
+  can retain images. Leave room for a full pull.
+* The existing timer checks every half hour. Changes are serialized per
+  zone. Hive asks systemd to restart the named app and checks the live
+  image and health. Only a confirmed automatic startup failure starts a
+  fallback. See [what to reconsider with Podman 6.2](podman-6.2.md).

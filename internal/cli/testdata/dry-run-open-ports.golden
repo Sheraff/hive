@@ -1,0 +1,52 @@
+--- stdout
+PREVIEW   HOST   No changes made.
+Comparison only. Native checks require the installed configuration and service.
+Config folder: <config>
+Planned changes (42)
+  rights: install /etc/hive/zone-rights
+  firewall: install /etc/hive/zones.nft
+  firewall: install /etc/systemd/system/hive-zones-firewall.service
+  firewall: make systemd read its units again
+  firewall: enable hive-zones-firewall.service, which loads the table at boot
+  firewall: load the firewall table of the zones
+  zones: install /etc/hive/zone-hosts
+  zones: install /etc/hive/zone-containers.conf
+  zones: create the folder /etc/hive/zone-units
+  zones: link /etc/hive/zone-units/mpris-proxy.service to /dev/null
+  zones: link /etc/hive/zone-units/podman-user-wait-network-online.service to /dev/null
+  zones: create the folder /var/lib/hive/zones
+  code: create the user hive-code, ID 2000
+  code: create the folder /var/lib/hive/zones/code
+  code: give it the sub-IDs 131072000-131137535
+  code: list hive-code in /etc/cron.deny
+  code: create the folder /etc/systemd/system/user@2000.service.d
+  code: install /etc/systemd/system/user@2000.service.d/hive-zone.conf
+  code: make systemd read its units again
+  code: enable lingering: its containers start at boot with nobody logged in
+  code: start its systemd user manager
+  code: create the folder /etc/containers/systemd/users/2000
+  code: install /etc/containers/systemd/users/2000/forge.container
+  code: make the zone's systemd read its units again
+  code: (re)start forge.service with the new settings
+  web: create the user hive-web, ID 2001
+  web: create the folder /var/lib/hive/zones/web
+  web: give it the sub-IDs 131137536-131203071
+  web: list hive-web in /etc/cron.deny
+  web: create the folder /etc/systemd/system/user@2001.service.d
+  web: install /etc/systemd/system/user@2001.service.d/hive-zone.conf
+  web: make systemd read its units again
+  web: enable lingering: its containers start at boot with nobody logged in
+  web: start its systemd user manager
+  web: create the folder /etc/containers/systemd/users/2001
+  web: install /etc/containers/systemd/users/2001/blog.container
+  web: make the zone's systemd read its units again
+  web: (re)start blog.service with the new settings
+  proxy: install /etc/caddy/Caddyfile
+  proxy: create the folder /etc/caddy/sites
+  proxy: install /etc/caddy/sites/forge.caddy
+  proxy: reload Caddy
+Notes
+  zones/code/forge/forge.container: PublishPort=0.0.0.0:20001:2222: forge opens port 20001 of this machine to the network: the port answers on every address of the machine, IPv4 and IPv6, not on 127.0.0.1 alone, and leads to port 2222 in its container.
+  zones/code/forge/forge.container: PublishPort=0.0.0.0:20002:79: forge opens port 20002 of this machine to the network: the port answers on every address of the machine, IPv4 and IPv6, not on 127.0.0.1 alone, and leads to port 79 in its container.
+  zones/code/forge/forge.container: PublishPort=0.0.0.0:20004:9418: forge opens port 20004 of this machine to the network: the port answers on every address of the machine, IPv4 and IPv6, not on 127.0.0.1 alone, and leads to port 9418 in its container.
+--- stderr

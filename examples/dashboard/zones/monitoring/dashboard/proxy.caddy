@@ -1,0 +1,4 @@
+dashboard.home.example.com {
+    import private
+    reverse_proxy 127.0.0.1:20500
+}

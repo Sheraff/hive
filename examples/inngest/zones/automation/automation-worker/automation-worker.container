@@ -1,0 +1,36 @@
+[Unit]
+Description=Example Inngest Connect worker
+Wants=automation-inngest.service
+After=automation-inngest.service
+
+[Container]
+ContainerName=automation-worker
+Image=registry.example.com/automation-worker:main
+Network=zone.network
+User=1000:1000
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+RunInit=true
+Volume=automation-worker-data:/data:U
+Secret=automation-worker:event-key,target=/run/secrets/event-key,uid=1000,gid=1000,mode=0400
+Secret=automation-worker:signing-key,target=/run/secrets/signing-key,uid=1000,gid=1000,mode=0400
+Environment=INNGEST_BASE_URL=http://inngest:8288
+
+HealthCmd=node cli.mjs health
+HealthInterval=10s
+HealthTimeout=4s
+HealthStartupCmd=node cli.mjs health
+HealthStartupInterval=2s
+StopTimeout=45
+
+[Service]
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=90
+TimeoutStopSec=60
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+
+[Install]
+WantedBy=default.target

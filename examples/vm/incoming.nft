@@ -1,0 +1,10 @@
+# In these disposable guests, only the simulated tailnet peer should reach
+# the addresses used by private sites. See peers.sh for the interfaces.
+table inet example_ingress {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname "lo" accept
+        iifname != "tailscale0" ip daddr 100.64.0.0/10 counter drop
+        iifname != "tailscale0" ip6 daddr fd7a:115c:a1e0::/48 counter drop
+    }
+}

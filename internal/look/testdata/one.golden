@@ -1,0 +1,25 @@
+RUNNING   alpha/web   The container passed its health check.
+Uptime 1m 33s   Automatic restarts 0   CPU 2.0%
+
+  unit       web.service: active (running) since 2026-12-10 00:34:37
+             main process 13435, started 2026-12-10 00:34:37, startup timeout 1m 00s
+  container  21fa5eaaff96, Up About a minute (healthy), started 2026-12-10 00:34:37, 2 processes
+  image      quay.io/prometheus/busybox:latest
+             id ce5c482be367, built 2026-12-09 19:04:25
+             sha256:0925585e262ddf091472e8c6b16463d9e551e8b6419a7e233328ebeecd235430
+  health     healthy, last check at 00:35:39 passed in 67 ms
+  memory     92.0 KiB now, of 1.9 GiB allowed; the unit's peak, Podman's helpers included: 39.6 MiB
+  ports      127.0.0.1:20000 on this machine -> 8080 in the container
+  hostnames  web.example.com
+             www.example.com
+  secrets    .env, signing.key (declared in config, from /etc/hive/secrets/web)
+  config     /srv/hive-config/zones/alpha/web/web.container
+             installed as /etc/containers/systemd/users/2000/web.container
+
+Recent output from web.service
+  2026-12-10 00:05:54 hello-from-web
+  2026-12-10 00:05:54 err-from-web
+  2026-12-10 00:34:37 before-restart
+
+Read the last 50 lines of app output.
+  hive logs --app web -n 50

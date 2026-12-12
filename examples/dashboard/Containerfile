@@ -1,0 +1,5 @@
+FROM docker.io/library/python:3.13-alpine@sha256:6bc28f6cfba85a85d34966da658f646347947ed5b8d39bfc66360dc7c4ea19fd
+WORKDIR /app
+COPY snapshot.py viewer/server.py viewer/index.html viewer/style.css viewer/app.js ./
+USER 1000:1000
+CMD ["python", "-EsB", "server.py"]

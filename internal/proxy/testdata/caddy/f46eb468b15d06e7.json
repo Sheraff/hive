@@ -1,0 +1,46 @@
+{
+	"json": {
+		"admin": {
+			"disabled": true
+		},
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"handler": "static_response",
+										"status_code": 403
+									}
+								]
+							}
+						],
+						"tls_connection_policies": [
+							{}
+						]
+					},
+					"srv1": {
+						"listen": [
+							":80"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"handler": "static_response",
+										"status_code": 403
+									}
+								]
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

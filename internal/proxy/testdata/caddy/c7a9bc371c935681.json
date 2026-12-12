@@ -1,0 +1,154 @@
+{
+	"json": {
+		"admin": {
+			"disabled": true
+		},
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"notes.home.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												],
+												"match": [
+													{
+														"not": [
+															{
+																"vars": {
+																	"{http.request.local.host}": [
+																		"100.64.0.2",
+																		"192.168.1.10",
+																		"127.0.0.1"
+																	]
+																}
+															}
+														]
+													}
+												]
+											},
+											{
+												"handle": [
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20000"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"match": [
+									{
+										"host": [
+											"*.home.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "static_response",
+														"status_code": 403
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						],
+						"tls_connection_policies": [
+							{}
+						]
+					},
+					"srv1": {
+						"listen": [
+							":80"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"handler": "static_response",
+										"status_code": 403
+									}
+								]
+							}
+						]
+					}
+				}
+			},
+			"tls": {
+				"automation": {
+					"policies": [
+						{
+							"subjects": [
+								"notes.home.example.com"
+							]
+						},
+						{
+							"subjects": [
+								"*.home.example.com"
+							],
+							"issuers": [
+								{
+									"module": "internal"
+								}
+							]
+						}
+					]
+				}
+			}
+		}
+	}
+}

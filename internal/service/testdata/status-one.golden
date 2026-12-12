@@ -1,0 +1,27 @@
+UNKNOWN   sso/sso   Running at the first sample. The sampled container was no longer confirmed running at inspection.
+Uptime 1d 1h   Automatic restarts 0   CPU 1.0%
+
+Ports, hostnames, networks, mounts and secret names come from the config.
+
+  unit       sso.service: active (running) since 2026-12-08 23:36:40
+             main process 4242, started 2026-12-08 23:36:40, startup timeout 1m 00s
+  container  73736f000000, Up About an hour (healthy), started 2026-12-08 23:36:40, 3 processes
+  image      registry.example/sso:latest
+             id 696d61676520, version 1.4.2
+  health     healthy in the initial sample
+  memory     23.4 MiB now, of 1.9 GiB allowed; the unit's peak, Podman's helpers included: 39.6 MiB
+  ports      127.0.0.1:20100 on this machine -> 4000 in the container
+  hostnames  sso.example.com
+  secrets    .env, signing.key (declared in config, from /etc/hive/secrets/sso)
+  config     <config>/zones/sso/sso/sso.container
+             installed as /etc/containers/systemd/users/2001/sso.container
+
+Recent output from sso.service
+  2026-12-08 23:36:40 [systemd] Started sso.service - sso.
+  2026-12-08 23:36:41 listening on 4000
+
+Check the installed files and container health.
+  hive diagnose --app sso
+
+Read the last 50 lines of app output.
+  hive logs --app sso -n 50

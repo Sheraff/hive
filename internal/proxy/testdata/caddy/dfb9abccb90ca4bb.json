@@ -1,0 +1,54 @@
+{
+	"json": {
+		"admin": {
+			"disabled": true
+		},
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"status.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"encodings": {
+															"gzip": {}
+														},
+														"handler": "encode",
+														"prefer": [
+															"gzip"
+														]
+													},
+													{
+														"body": "up",
+														"handler": "static_response"
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

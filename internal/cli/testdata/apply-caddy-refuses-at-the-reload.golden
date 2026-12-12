@@ -1,0 +1,16 @@
+--- stdout
+APPLYING   HOST   Config folder: <config>
+Making 2 changes:
+  proxy: replace /etc/caddy/sites/sso.caddy: its content differs
+  proxy: reload Caddy
+--- stderr
+  FAILED: proxy: the proxy step did not finish
+    Caddy did not confirm the reload: loading new config: http app module: start: listening on :22: listen tcp :22: bind: address already in use
+    The previous files are back in /etc/caddy. Verify the live routes and check the pending reload.
+FAILED   HOST   Check the host before retrying.
+The machine still differs from the config. 2 changes are left:
+  proxy: replace /etc/caddy/sites/sso.caddy: its content differs
+  proxy: reload Caddy
+
+Review the remaining changes before retrying.
+  hive apply --all --dry-run

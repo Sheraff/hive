@@ -1,0 +1,13 @@
+ZONE   APP    STATE     HEALTH   UPTIME  RESTARTS  CPU   MEMORY     IMAGE         PORT   HOSTNAME
+alpha  api    stopped   -        -       0         -     -          -             20001  -
+alpha  new    missing   -        -       0         -     -          -             -      -
+alpha  upd    starting  healthy  -       0         0.0%  188.0 KiB  13e67d039051  20050  -
+alpha  web    running   healthy  1m 33s  0         2.0%  92.0 KiB   ce5c482be367  20000  web.example.com,www.example.com
+beta   site   stopped   -        -       0         -     -          -             20100  -
+gamma  later  missing   -        -       0         -     -          -             20200  -
+
+alpha/api   it was stopped. The process exited with status 143, which systemd records as a failure.
+alpha/new   its unit is not installed.
+alpha/upd   The container is healthy. With Notify=healthy, systemd may miss Podman's startup notification. Startup times out at 00:36:13.
+Zone beta is stopped. The user manager user@2001.service is not running.
+Zone gamma has no account hive-gamma. Preview host changes with hive apply --all --dry-run.

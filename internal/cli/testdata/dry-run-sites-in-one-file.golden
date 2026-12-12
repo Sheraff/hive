@@ -1,0 +1,12 @@
+--- stdout
+PREVIEW   HOST   No changes made.
+Comparison only. Native checks require the installed configuration and service.
+Config folder: <config>
+Planned changes (6)
+  proxy: replace /etc/caddy/Caddyfile: its content differs
+  proxy: create the folder /etc/caddy/sites
+  proxy: install /etc/caddy/sites/demo-clock.caddy
+  proxy: install /etc/caddy/sites/demo-graph.caddy
+  proxy: install /etc/caddy/sites/sso.caddy
+  proxy: reload Caddy
+--- stderr

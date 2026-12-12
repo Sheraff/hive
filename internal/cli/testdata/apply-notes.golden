@@ -1,0 +1,8 @@
+--- stdout
+APPLYING   HOST   Config folder: <config>
+Making 1 change:
+  shared: start demo-clock.service, which is not running
+APPLIED   HOST   Made 1 change. The machine matches the config.
+Notes
+  hive-old (ID 2005) has no folder zones/old any more. Its containers and ports can remain active. Review hive storage --live and backups. Pruning deletes the entire zone home.
+--- stderr

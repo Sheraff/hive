@@ -1,0 +1,12 @@
+{
+  "name": "hive-inngest-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "inngest": "4.27.0"
+  }
+}

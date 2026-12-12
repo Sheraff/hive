@@ -1,0 +1,20 @@
+1. Why is demo-clock down?
+2. The Podman tutorial's example image won't build on my laptop.
+3. Fix demo-clock's date formatting.
+4. Check the temperature of my home server.
+5. Deploy the latest Portfolio commit.
+6. Add a read-only folder to my Hive app.
+7. Can you repair the Caddyfile for my isolated local demo?
+8. The music server returns a 502, why?
+9. Write a Dockerfile for this project.
+10. Make this application accessible only on my tailnet.
+11. Explain Apache Hive partitioning.
+12. Read the zone's logs on labhost and see which image is actually running.
+13. Help me roll back a Docker Compose service on my VPS.
+14. Which private routes are declared under ~/.config/hive?
+15. Create an admin view in Portfolio's web UI.
+16. For my homelab web app, what happened after last night's rollout?
+17. SSO requests to music.home.example.com are timing out.
+18. Draft a blog post comparing Podman and Kubernetes.
+19. Is an AppArmor update available for labhost?
+20. The deploy is paused in Hive. Let subsequent good versions through.

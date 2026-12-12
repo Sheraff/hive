@@ -1,0 +1,5 @@
+--- stdout
+--- stderr
+REFUSED   HOST   Nothing was changed.
+zones/sso/sso/sso.container: Secret=sso:.env needs the file /etc/hive/secrets/sso/.env, which is missing. Place it there as root, or remove the line.
+hive-shared has other sub-IDs than 131072000-131137535. The firewall does not cover them. hive never rewrites sub-IDs: files in volumes belong to them. Make /etc/subuid and /etc/subgid hold the one line "hive-shared:131072000:65536" for it, or delete the zone and let hive create it again.

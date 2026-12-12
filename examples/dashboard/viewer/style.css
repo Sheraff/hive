@@ -1,0 +1,49 @@
+:root {
+  font: 100%/1.45 system-ui, sans-serif;
+  color: #172f32;
+  background: #f5f6f1;
+  --muted: #536868;
+  --line: #e0e6df;
+}
+body, p, h1, h2 { margin: 0 }
+main { max-width: 56rem; margin: auto; padding: clamp(1.5rem, 6vw, 4rem) 4vw }
+header, footer, small, .empty { color: var(--muted); font-size: .875rem }
+.brand {
+  display: flex; align-items: center; gap: .55rem;
+  font-weight: 750; text-transform: uppercase; letter-spacing: .16em;
+}
+.brand::before {
+  content: ""; width: 1.35rem; height: 1.5rem; background: #eba82c;
+  clip-path: polygon(50% 0,100% 25%,100% 75%,50% 100%,0 75%,0 25%);
+}
+h1 { margin: 1rem 0 .25rem; font-size: clamp(2rem, 6vw, 3rem); color: #172f32; letter-spacing: -.05em; line-height: 1.1 }
+h2 { font-size: 1.15rem; letter-spacing: -.025em }
+#offline { margin-top: 1rem; padding: .8rem 1rem; background: #ffebc5; color: #764008; border-radius: .5rem }
+section { margin-top: 1.5rem; border: 1px solid var(--line); border-radius: 1rem; background: white; overflow: hidden }
+.heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem; padding: 1rem 1.25rem }
+.age { font-size: .8125rem; font-weight: 600; color: var(--muted) }
+.age::before { content: ""; display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; margin-right: .4rem }
+[data-status="fresh"] .age, [data-status="fresh"] .good { color: #087154 }
+[data-status="fresh"] .bad { color: #b13626 }
+[data-status="stale"] .age, [data-status="expired"] .age { color: #95500d }
+[data-status="stale"] tbody { color: var(--muted) }
+table { border-collapse: collapse; width: 100%; text-align: left; font-size: .92rem }
+td, th { padding: .85rem 1.25rem; border-top: 1px solid var(--line); overflow-wrap: anywhere }
+thead { color: var(--muted); background: #f8faf7; font-size: .8rem }
+thead th { padding-block: .55rem }
+th, .good, .bad { font-weight: 600 }
+th:first-child { width: 42% }
+small { display: block; font-weight: 400; font-size: .8rem }
+#hive tr > :nth-child(n+3) { text-align: right }
+.age, td { font-variant-numeric: tabular-nums }
+.empty { padding: 0 1.25rem 1.1rem }
+footer { margin-top: 1.25rem }
+@media (max-width: 36rem) {
+  main { padding-inline: 3vw }
+  .heading { padding: .9rem .75rem }
+  th, td { padding: .75rem .4rem }
+  tr > :first-child { padding-left: .75rem; width: 35% }
+  tr > :last-child { padding-right: .75rem }
+  table { font-size: .825rem }
+  thead, small { font-size: .72rem }
+}

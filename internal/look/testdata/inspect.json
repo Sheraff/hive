@@ -1,0 +1,342 @@
+[
+     {
+          "Id": "21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43",
+          "Created": "2026-12-10T00:34:37.514845491Z",
+          "Path": "/run/podman-init",
+          "Args": [
+               "--",
+               "httpd",
+               "-f",
+               "-p",
+               "8080",
+               "-h",
+               "/etc"
+          ],
+          "State": {
+               "OciVersion": "1.2.0",
+               "Status": "running",
+               "Running": true,
+               "Paused": false,
+               "Restarting": false,
+               "OOMKilled": false,
+               "Dead": false,
+               "Pid": 13438,
+               "ConmonPid": 13435,
+               "ExitCode": 0,
+               "Error": "",
+               "StartedAt": "2026-12-10T00:34:37.580412567Z",
+               "FinishedAt": "0001-01-01T00:00:00Z",
+               "Health": {
+                    "Status": "healthy",
+                    "FailingStreak": 0,
+                    "Log": [
+                         {
+                              "Start": "2026-12-10T00:34:37.62376594Z",
+                              "End": "2026-12-10T00:34:37.699705539Z",
+                              "ExitCode": 0,
+                              "Output": ""
+                         },
+                         {
+                              "Start": "2026-12-10T00:35:08.419399614Z",
+                              "End": "2026-12-10T00:35:08.492596327Z",
+                              "ExitCode": 0,
+                              "Output": ""
+                         },
+                         {
+                              "Start": "2026-12-10T00:35:39.425350954Z",
+                              "End": "2026-12-10T00:35:39.493147628Z",
+                              "ExitCode": 0,
+                              "Output": ""
+                         }
+                    ]
+               },
+               "CgroupPath": "/user.slice/user-2000.slice/user@2000.service/app.slice/web.service/libpod-payload-21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43",
+               "CheckpointedAt": "0001-01-01T00:00:00Z",
+               "RestoredAt": "0001-01-01T00:00:00Z"
+          },
+          "Image": "ce5c482be367dacc6ddcc7eacc7b09a2aeb5f1aaf8517f3032667446e096d97b",
+          "ImageDigest": "sha256:0925585e262ddf091472e8c6b16463d9e551e8b6419a7e233328ebeecd235430",
+          "ImageName": "quay.io/prometheus/busybox:latest",
+          "Rootfs": "",
+          "Pod": "",
+          "ResolvConfPath": "/run/user/2000/containers/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata/resolv.conf",
+          "HostnamePath": "/run/user/2000/containers/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata/hostname",
+          "HostsPath": "/run/user/2000/containers/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata/hosts",
+          "StaticDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata",
+          "OCIConfigPath": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata/config.json",
+          "OCIRuntime": "crun",
+          "ConmonPidFile": "/run/user/2000/containers/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata/conmon.pid",
+          "PidFile": "/run/user/2000/containers/overlay-containers/21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43/userdata/pidfile",
+          "Name": "web",
+          "RestartCount": 0,
+          "Driver": "overlay",
+          "MountLabel": "",
+          "ProcessLabel": "",
+          "AppArmorProfile": "",
+          "EffectiveCaps": null,
+          "BoundingCaps": null,
+          "ExecIDs": [],
+          "GraphDriver": {
+               "Name": "overlay",
+               "Data": {
+                    "LowerDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/9a7a6cfac6b91d4fdc6ebff79a53e4507b864084964091ef2f51041e275a0d97/diff:/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/e62977696f38c8b7ab25317ff9319f14aa069f9c0fedcf80fcc2871dc22d1267/diff",
+                    "MergedDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/c5fc980c42c6a761e147cee7a5a5f314f6f95db3aeb99e8a25a963bfe1437405/merged",
+                    "UpperDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/c5fc980c42c6a761e147cee7a5a5f314f6f95db3aeb99e8a25a963bfe1437405/diff",
+                    "WorkDir": "/var/lib/hive/zones/alpha/.local/share/containers/storage/overlay/c5fc980c42c6a761e147cee7a5a5f314f6f95db3aeb99e8a25a963bfe1437405/work"
+               }
+          },
+          "Mounts": [],
+          "Dependencies": [],
+          "NetworkSettings": {
+               "EndpointID": "",
+               "Gateway": "",
+               "IPAddress": "",
+               "IPPrefixLen": 0,
+               "IPv6Gateway": "",
+               "GlobalIPv6Address": "",
+               "GlobalIPv6PrefixLen": 0,
+               "MacAddress": "",
+               "Bridge": "",
+               "SandboxID": "",
+               "HairpinMode": false,
+               "LinkLocalIPv6Address": "",
+               "LinkLocalIPv6PrefixLen": 0,
+               "Ports": {
+                    "8080/tcp": [
+                         {
+                              "HostIp": "127.0.0.1",
+                              "HostPort": "20000"
+                         }
+                    ]
+               },
+               "SandboxKey": "/run/user/2000/netns/netns-7bb388fa-69b0-55ef-849c-6354668e881d"
+          },
+          "Namespace": "",
+          "IsInfra": false,
+          "IsService": false,
+          "KubeExitCodePropagation": "invalid",
+          "lockNumber": 0,
+          "Config": {
+               "Hostname": "21fa5eaaff96",
+               "Domainname": "",
+               "User": "",
+               "AttachStdin": false,
+               "AttachStdout": false,
+               "AttachStderr": false,
+               "Tty": false,
+               "OpenStdin": false,
+               "StdinOnce": false,
+               "Env": [
+                    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                    "container=podman",
+                    "HOME=/root",
+                    "HOSTNAME=21fa5eaaff96"
+               ],
+               "Cmd": [
+                    "httpd",
+                    "-f",
+                    "-p",
+                    "8080",
+                    "-h",
+                    "/etc"
+               ],
+               "Image": "quay.io/prometheus/busybox:latest",
+               "Volumes": null,
+               "WorkingDir": "/",
+               "Entrypoint": null,
+               "OnBuild": null,
+               "Labels": {
+                    "PODMAN_SYSTEMD_UNIT": "web.service"
+               },
+               "Annotations": {
+                    "io.container.manager": "libpod",
+                    "io.podman.annotations.autoremove": "TRUE",
+                    "io.podman.annotations.cid-file": "/run/user/2000/web.cid",
+                    "io.podman.annotations.init": "TRUE",
+                    "org.opencontainers.image.stopSignal": "15",
+                    "org.systemd.property.KillSignal": "15",
+                    "org.systemd.property.TimeoutStopUSec": "uint64 10000000"
+               },
+               "StopSignal": "SIGTERM",
+               "Healthcheck": {
+                    "Test": [
+                         "CMD-SHELL",
+                         "wget -q -O /dev/null http://127.0.0.1:8080/hostname"
+                    ],
+                    "Interval": 30000000000,
+                    "Timeout": 5000000000,
+                    "Retries": 3
+               },
+               "HealthcheckOnFailureAction": "none",
+               "HealthLogDestination": "local",
+               "HealthcheckMaxLogCount": 5,
+               "HealthcheckMaxLogSize": 500,
+               "CreateCommand": [
+                    "/usr/bin/podman",
+                    "run",
+                    "--name",
+                    "web",
+                    "--cidfile=/run/user/2000/web.cid",
+                    "--replace",
+                    "--rm",
+                    "--cgroups=split",
+                    "--init",
+                    "--sdnotify=healthy",
+                    "-d",
+                    "--security-opt=no-new-privileges",
+                    "--cap-drop",
+                    "all",
+                    "--read-only",
+                    "--publish",
+                    "127.0.0.1:20000:8080",
+                    "--health-cmd",
+                    "wget -q -O /dev/null http://127.0.0.1:8080/hostname",
+                    "--health-interval",
+                    "30s",
+                    "--health-timeout",
+                    "5s",
+                    "quay.io/prometheus/busybox:latest",
+                    "httpd",
+                    "-f",
+                    "-p",
+                    "8080",
+                    "-h",
+                    "/etc"
+               ],
+               "Umask": "0022",
+               "Timeout": 0,
+               "StopTimeout": 10,
+               "Passwd": true,
+               "sdNotifyMode": "healthy",
+               "sdNotifySocket": "/run/user/2000/systemd/notify",
+               "ExposedPorts": {
+                    "8080/tcp": {}
+               }
+          },
+          "HostConfig": {
+               "Binds": [],
+               "CgroupManager": "cgroupfs",
+               "CgroupMode": "private",
+               "ContainerIDFile": "/run/user/2000/web.cid",
+               "LogConfig": {
+                    "Type": "journald",
+                    "Config": null,
+                    "Path": "",
+                    "Tag": "",
+                    "Size": "0B"
+               },
+               "NetworkMode": "pasta",
+               "PortBindings": {
+                    "8080/tcp": [
+                         {
+                              "HostIp": "127.0.0.1",
+                              "HostPort": "20000"
+                         }
+                    ]
+               },
+               "RestartPolicy": {
+                    "Name": "no",
+                    "MaximumRetryCount": 0
+               },
+               "AutoRemove": true,
+               "AutoRemoveImage": false,
+               "Annotations": {
+                    "io.container.manager": "libpod",
+                    "io.podman.annotations.autoremove": "TRUE",
+                    "io.podman.annotations.cid-file": "/run/user/2000/web.cid",
+                    "io.podman.annotations.init": "TRUE",
+                    "org.opencontainers.image.stopSignal": "15",
+                    "org.systemd.property.KillSignal": "15",
+                    "org.systemd.property.TimeoutStopUSec": "uint64 10000000"
+               },
+               "VolumeDriver": "",
+               "VolumesFrom": null,
+               "CapAdd": [],
+               "CapDrop": [
+                    "CAP_CHOWN",
+                    "CAP_DAC_OVERRIDE",
+                    "CAP_FOWNER",
+                    "CAP_FSETID",
+                    "CAP_KILL",
+                    "CAP_NET_BIND_SERVICE",
+                    "CAP_SETFCAP",
+                    "CAP_SETGID",
+                    "CAP_SETPCAP",
+                    "CAP_SETUID",
+                    "CAP_SYS_CHROOT"
+               ],
+               "Dns": [],
+               "DnsOptions": [],
+               "DnsSearch": [],
+               "ExtraHosts": [],
+               "HostsFile": "",
+               "GroupAdd": [],
+               "IpcMode": "shareable",
+               "Cgroup": "",
+               "Cgroups": "default",
+               "Links": null,
+               "OomScoreAdj": 0,
+               "PidMode": "private",
+               "Privileged": false,
+               "PublishAllPorts": false,
+               "ReadonlyRootfs": true,
+               "SecurityOpt": [
+                    "no-new-privileges"
+               ],
+               "Tmpfs": {},
+               "UTSMode": "private",
+               "UsernsMode": "",
+               "ShmSize": 65536000,
+               "Runtime": "oci",
+               "ConsoleSize": [
+                    0,
+                    0
+               ],
+               "Isolation": "",
+               "CpuShares": 0,
+               "Memory": 0,
+               "NanoCpus": 0,
+               "CgroupParent": "",
+               "BlkioWeight": 0,
+               "BlkioWeightDevice": null,
+               "BlkioDeviceReadBps": null,
+               "BlkioDeviceWriteBps": null,
+               "BlkioDeviceReadIOps": null,
+               "BlkioDeviceWriteIOps": null,
+               "CpuPeriod": 0,
+               "CpuQuota": 0,
+               "CpuRealtimePeriod": 0,
+               "CpuRealtimeRuntime": 0,
+               "CpusetCpus": "",
+               "CpusetMems": "",
+               "Devices": [],
+               "DiskQuota": 0,
+               "KernelMemory": 0,
+               "MemoryReservation": 0,
+               "MemorySwap": 0,
+               "MemorySwappiness": 0,
+               "OomKillDisable": false,
+               "Init": true,
+               "PidsLimit": 0,
+               "Ulimits": [
+                    {
+                         "Name": "RLIMIT_NOFILE",
+                         "Soft": 524288,
+                         "Hard": 524288
+                    },
+                    {
+                         "Name": "RLIMIT_NPROC",
+                         "Soft": 7724,
+                         "Hard": 7724
+                    }
+               ],
+               "CpuCount": 0,
+               "CpuPercent": 0,
+               "IOMaximumIOps": 0,
+               "IOMaximumBandwidth": 0,
+               "CgroupConf": null
+          },
+          "UseImageHosts": false,
+          "UseImageHostname": false
+     }
+]

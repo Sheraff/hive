@@ -1,0 +1,22 @@
+--- stdout
+APPLYING   HOST   Config folder: <config>
+Making 4 changes:
+  sso: start its systemd user manager
+  sso: store the secret sso:.env again, from /etc/hive/secrets/sso/.env: the zone was stopped, and hive cannot see what the store of a stopped zone holds
+  sso: store the secret sso:signing.key again, from /etc/hive/secrets/sso/signing.key: the zone was stopped, and hive cannot see what the store of a stopped zone holds
+  sso: (re)start sso.service with its new secrets
+--- stderr
+  FAILED: sso: worker.service did not come up with its user manager
+    worker.service did not start
+PARTIAL   HOST   Some changes may already be live.
+The machine still differs from the config. 1 change is left:
+  sso: start worker.service, which is not running
+
+Check whether the failed app is running.
+  hive status --app worker
+
+Read the last 50 lines for startup errors.
+  hive logs --app worker -n 50
+
+Review the remaining changes before retrying.
+  hive apply --all --dry-run

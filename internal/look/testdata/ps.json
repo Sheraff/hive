@@ -1,0 +1,103 @@
+[
+  {
+    "AutoRemove": true,
+    "Command": [
+      "httpd",
+      "-f",
+      "-p",
+      "8080",
+      "-h",
+      "/etc"
+    ],
+    "CreatedAt": "About a minute ago",
+    "CIDFile": "/run/user/2000/web.cid",
+    "Exited": false,
+    "ExitedAt": -62135596800,
+    "ExitCode": 0,
+    "ExposedPorts": null,
+    "Id": "21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43",
+    "Image": "quay.io/prometheus/busybox:latest",
+    "ImageID": "ce5c482be367dacc6ddcc7eacc7b09a2aeb5f1aaf8517f3032667446e096d97b",
+    "IsInfra": false,
+    "Labels": {
+      "PODMAN_SYSTEMD_UNIT": "web.service"
+    },
+    "Mounts": [],
+    "Names": [
+      "web"
+    ],
+    "Namespaces": {
+      
+    },
+    "Networks": [],
+    "Pid": 13438,
+    "Pod": "",
+    "PodName": "",
+    "Ports": [
+      {
+        "host_ip": "127.0.0.1",
+        "container_port": 8080,
+        "host_port": 20000,
+        "range": 1,
+        "protocol": "tcp"
+      }
+    ],
+    "Restarts": 0,
+    "Size": null,
+    "StartedAt": 1796862877,
+    "State": "running",
+    "Status": "Up About a minute (healthy)",
+    "Created": 1796862877
+  },
+  {
+    "AutoRemove": true,
+    "Command": [
+      "httpd",
+      "-f",
+      "-p",
+      "8080",
+      "-h",
+      "/etc"
+    ],
+    "CreatedAt": "5 seconds ago",
+    "CIDFile": "/run/user/2000/upd.cid",
+    "Exited": false,
+    "ExitedAt": -62135596800,
+    "ExitCode": 0,
+    "ExposedPorts": null,
+    "Id": "cce61ecbb555e5abe9f43908a6675337b638054b4bde908ebac5834f5800af5c",
+    "Image": "localhost/upd:latest",
+    "ImageID": "13e67d0390512f077ca6d422c1dfdb9141ee45e23f327004dcb38b6f44920dcc",
+    "IsInfra": false,
+    "Labels": {
+      "PODMAN_SYSTEMD_UNIT": "upd.service",
+      "io.containers.autoupdate": "local"
+    },
+    "Mounts": [],
+    "Names": [
+      "upd"
+    ],
+    "Namespaces": {
+      
+    },
+    "Networks": [],
+    "Pid": 14506,
+    "Pod": "",
+    "PodName": "",
+    "Ports": [
+      {
+        "host_ip": "127.0.0.1",
+        "container_port": 8080,
+        "host_port": 20050,
+        "range": 1,
+        "protocol": "tcp"
+      }
+    ],
+    "Restarts": 0,
+    "Size": null,
+    "StartedAt": 1796862958,
+    "State": "running",
+    "Status": "Up 5 seconds (healthy)",
+    "Created": 1796862958
+  }
+]

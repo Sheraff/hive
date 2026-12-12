@@ -1,0 +1,31 @@
+[Unit]
+Description=Run state and queue for automation-inngest
+
+[Container]
+ContainerName=automation-redis
+# Redis 8.12.2 Alpine
+Image=docker.io/library/redis@sha256:784c64a831a6005c2f37c2a3442beb9713360aa91f4c8c89e85af2a0e8428c1d
+Network=none
+User=1000:1000
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Volume=automation-redis-data:/data:U
+Volume=automation-redis-socket:/socket:U
+Exec=redis-server --port 0 --unixsocket /socket/redis.sock --unixsocketperm 700 --dir /data --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+
+HealthCmd=redis-cli -s /socket/redis.sock ping | grep -qx PONG
+HealthInterval=10s
+HealthTimeout=3s
+HealthStartupCmd=redis-cli -s /socket/redis.sock ping | grep -qx PONG
+HealthStartupInterval=2s
+
+[Service]
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=180
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+
+[Install]
+WantedBy=default.target

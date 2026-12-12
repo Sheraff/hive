@@ -1,0 +1,24 @@
+1. Fix Jukebox' search feature without deploying.
+2. Check if yesterday's website build made it to my home server.
+3. Read the latest errors for demo-graph.
+4. Show me how to back up Podman images on a Fedora workstation.
+5. My server's disk is almost full. Check its SMART counters.
+6. A new container in the shared Hive zone keeps restarting.
+7. Why is the build stuck in my GitLab Kubernetes job?
+8. Configure public.garden.example on a Caddy instance outside our homelab.
+9. One of the apps on labhost needs a new secret available at startup.
+10. Who can read the photo library from the media zone?
+11. Does the hive in my backyard look healthy?
+12. Write a SQL query against our Hive metastore.
+13. I can open my private music site on my LAN. It should be restricted to Tailscale.
+14. Deploy this to my staging cluster on AWS.
+15. Roll Portfolio back to its last working image.
+16. Is the notes app in home.example.com routed through the right port?
+17. Inspect my Docker Desktop logs after a failed deploy.
+18. Refactor the Tailscale login page in my web client.
+19. Set the home automation API up for manual updates in Hive.
+20. What would change if I apply my homelab app configuration?
+21. Diagnose why my laptop can't join the tailnet.
+22. Why aren't public requests reaching the Caddy site for my homelab app?
+23. Fix a failing unit test in the demo-clock repository.
+24. Update the kernel on labhost.

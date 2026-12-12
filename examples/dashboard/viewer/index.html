@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Service status · Hive</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="brand">Hive</p>
+      <h1>Service status</h1>
+      <p>Read only · Checks for new snapshots every 5 seconds</p>
+      <p id="offline" role="status" hidden>Connection lost. Retrying automatically.</p>
+      <noscript>Enable JavaScript to see the latest snapshot.</noscript>
+    </header>
+    <section id="hive" aria-labelledby="apps">
+      <div class="heading">
+        <h2 id="apps">Applications</h2>
+        <p class="age">Loading…</p>
+      </div>
+      <table aria-labelledby="apps" hidden>
+        <thead><tr><th>App / zone</th><th>State</th><th>Restarts</th><th>Memory</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty" hidden></p>
+    </section>
+    <section id="host" aria-labelledby="services">
+      <div class="heading">
+        <h2 id="services">Host services</h2>
+        <p class="age">Loading…</p>
+      </div>
+      <table aria-labelledby="services" hidden>
+        <thead><tr><th>Systemd unit</th><th>State</th><th>Substate</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty" hidden></p>
+    </section>
+    <footer>Times refer to the last successful observation of each source.</footer>
+  </main>
+</body>
+</html>

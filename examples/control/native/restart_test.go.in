@@ -1,0 +1,120 @@
+// Copied into Hive's service test package by CHECK_NATIVE=1.
+package service
+
+import (
+	"bufio"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sheraff/hive/internal/rights"
+	"github.com/Sheraff/hive/internal/zone"
+)
+
+func TestScopedRestartGrammar(t *testing.T) {
+	for _, word := range []string{
+		"restart", "restart:*", "restart:web", "restart:/web", "restart:visitor/",
+		"restart:visitor/*", "restart:visitor/web/x", "restart:Visitor/web",
+		"shell:visitor/web", "restart:visitor/web.service",
+	} {
+		if table, problems := rights.ParseTable([]byte("dash = update " + word)); table != nil || len(problems) == 0 {
+			t.Errorf("accepted %q", word)
+		}
+	}
+	const grant rights.Action = "restart:visitor/web"
+	table, problems := rights.ParseTable(rights.FormatTable([]rights.Grant{{Zone: "dash", May: []rights.Action{grant}}}))
+	caller := rights.Caller{Kind: rights.Zone, Zone: "dash"}
+	if ok, _ := rights.May(caller, grant, table); !ok || len(problems) != 0 {
+		t.Fatal(table, problems)
+	}
+	for _, denied := range []rights.Action{rights.Restart, rights.Update, "update-guarded", rights.Recovery, "restart:other/web", "restart:visitor/other"} {
+		if ok, _ := rights.May(caller, denied, table); ok {
+			t.Errorf("allowed %s", denied)
+		}
+	}
+}
+
+const scopedGrant = "shared = restart:sso/sso"
+const scopedRequest = "/v1/restart?app=sso"
+
+func TestScopedRestart(t *testing.T) {
+	w := start(t)
+	inside, _ := zone.SubIDs(sharedID)
+	w.caller.Store(int64(inside + 999))
+	w.install(scopedGrant)
+	for _, path := range []string{
+		"/v1/restart/result?app=sso", "/v2/update/app?app=sso", scopedRequest + "&group=foo",
+		"/v1/restart", scopedRequest + "&app=worker", scopedRequest + "&x=y", scopedRequest + "&", "/v1/restart?app=worker", "/v1/update?app=sso",
+	} {
+		w.dial().send(post(path)).head(403)
+	}
+	w.dial().send("POST " + scopedRequest + " HTTP/1.1\r\nHost: hive\r\nContent-Length: 1\r\n\r\nx").head(403)
+	w.dial().send(get("/v1/status")).head(403)
+	w.install("shared = restart:other/sso")
+	w.dial().send(post(scopedRequest)).head(403)
+	w.install(scopedGrant)
+	w.caller.Store(ssoID)
+	w.dial().send(post(scopedRequest)).head(403)
+	w.caller.Store(sharedID)
+	release, ok := w.server.updates.reserve(ssoID, "sso")
+	if !ok {
+		t.Fatal("could not reserve target zone")
+	}
+	w.dial().send(post(scopedRequest)).head(409)
+	release()
+	if got := w.zones.commands(); len(got) != 0 {
+		t.Fatal(got)
+	}
+	c := w.dial()
+	c.send(post(scopedRequest)).head(204)
+	commands := w.zones.commands()
+	if len(commands) == 0 || commands[0] != "2001: systemctl --user restart sso.service" {
+		t.Fatal(commands)
+	}
+	c.send(post(scopedRequest)).head(429)
+	w.install("")
+	c.send(post(scopedRequest)).head(403)
+	if len(w.zones.commands()) != len(commands) {
+		t.Fatal("ran after revocation")
+	}
+}
+
+func TestScopedRestartFailureAndOverlap(t *testing.T) {
+	w := start(t)
+	w.caller.Store(sharedID)
+	w.install(scopedGrant)
+	started, release := make(chan struct{}), make(chan struct{})
+	w.zones.restart = func() (int, string) {
+		close(started)
+		<-release
+		return 1, "private systemd error"
+	}
+	c := w.dial().send(post(scopedRequest))
+	func() {
+		defer close(release)
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("no restart dispatched")
+		}
+		w.dial().send(post(scopedRequest)).head(409)
+		if end, ok := w.server.updates.reserve(ssoID, "sso"); ok {
+			end()
+			t.Fatal("release operation overlapped a delegated restart")
+		}
+	}()
+	result, err := http.ReadResponse(bufio.NewReader(c.Conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer result.Body.Close()
+	body, err := io.ReadAll(result.Body)
+	if err != nil || result.StatusCode != 503 || len(body) != 0 {
+		t.Fatal(err, result.StatusCode, string(body))
+	}
+	if !strings.Contains(w.log.String(), "restart:sso/sso result 503") {
+		t.Fatal(w.log.String())
+	}
+}

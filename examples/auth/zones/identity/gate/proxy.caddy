@@ -1,0 +1,8 @@
+signin.home.example.com {
+	import private
+	route {
+		import scrub
+		reverse_proxy /issue/* unix//srv/auth/gate/http.sock
+		respond 404
+	}
+}

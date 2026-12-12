@@ -1,0 +1,4 @@
+--- stdout
+--- stderr
+The machine could not be read: open /etc/hive/secrets/sso/.env: permission denied
+Run it with sudo: this can be read by root only.

@@ -1,0 +1,4 @@
+# What a zone user reads as /etc/hosts (see user-manager.conf).
+# Installed by "hive apply" as /etc/hive/zone-hosts.
+127.0.0.1	localhost
+::1	localhost ip6-localhost ip6-loopback

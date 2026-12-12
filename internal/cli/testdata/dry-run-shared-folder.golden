@@ -1,0 +1,44 @@
+--- stdout
+PREVIEW   HOST   No changes made.
+Preflight passed for nft, Quadlet and Caddy. DNS and live checks run during apply.
+Config folder: <config>
+Planned changes (33)
+  rights: install /etc/hive/zone-rights
+  firewall: install /etc/hive/zones.nft
+  firewall: install /etc/systemd/system/hive-zones-firewall.service
+  firewall: make systemd read its units again
+  firewall: enable hive-zones-firewall.service, which loads the table at boot
+  firewall: load the firewall table of the zones
+  zones: install /etc/hive/zone-hosts
+  zones: install /etc/hive/zone-containers.conf
+  zones: create the folder /etc/hive/zone-units
+  zones: link /etc/hive/zone-units/mpris-proxy.service to /dev/null
+  zones: link /etc/hive/zone-units/podman-user-wait-network-online.service to /dev/null
+  zones: create the folder /var/lib/hive/zones
+  zones: create the folder /var/lib/hive/folders
+  media: create the user hive-media, ID 2000
+  media: create the folder /var/lib/hive/zones/media
+  media: give it the sub-IDs 131072000-131137535
+  media: list hive-media in /etc/cron.deny
+  media: create the folder /etc/systemd/system/user@2000.service.d
+  media: install /etc/systemd/system/user@2000.service.d/hive-zone.conf
+  media: make systemd read its units again
+  media: create the folder /var/lib/hive/folders/tunes
+  media: install /etc/systemd/system/var-lib-hive-folders-tunes-music.mount
+  media: make systemd read its units again
+  media: mount /home/ada/Music for tunes at /var/lib/hive/folders/tunes/music (ada's user and own group appear there as 131072999:131072999, the app's; every other group is left as it is on the disk)
+  media: enable lingering: its containers start at boot with nobody logged in
+  media: start its systemd user manager
+  media: create the folder /etc/containers/systemd/users/2000
+  media: install /etc/containers/systemd/users/2000/tunes.container
+  media: make the zone's systemd read its units again
+  media: (re)start tunes.service with the new settings
+  proxy: install /etc/caddy/Caddyfile
+  proxy: create the folder /etc/caddy/sites
+  proxy: reload Caddy
+Notes
+  zones/media/tunes/hive.conf: tunes reads and writes /home/ada/Music, a folder of this machine outside its zone.
+
+After review, apply with the same safeguards. Hive checks the plan again.
+  hive apply --all
+--- stderr

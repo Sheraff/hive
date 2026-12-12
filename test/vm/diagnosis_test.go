@@ -1,0 +1,133 @@
+//go:build vm
+
+package vm
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/testkit"
+)
+
+// Break a different zone, then take the config away altogether. The owner
+// can still see and enter web. Neither bad edit can restart the container.
+func TestDiagnosis(t *testing.T) {
+	chain(t,
+		step{"a machine with its apps", installed},
+		step{"diagnose through a broken edit", diagnose},
+		step{"native preview catches bad Quadlet options", previewQuadlet},
+		step{"owner diagnostic route checks", diagnoseRoutes},
+	)
+}
+
+func diagnose(t *testing.T, m *machine) {
+	started := m.started(t, "alpha", "web")
+	for _, edit := range []struct{ script, problem string }{
+		{"printf '[Container]\nPublishPort=invalid\n' >" + configDir + "/zones/beta/site/site.container", "site.container"},
+		{"mv " + configDir + " " + configDir + ".away", "does not exist"},
+	} {
+		m.must(t, edit.script)
+		out := m.must(t, asOwner+"owner hive status --app web --json")
+		var picture look.Status
+		if err := json.Unmarshal([]byte(out), &picture); err != nil {
+			t.Fatal(err)
+		}
+		testkit.Wants(t, "the config error", picture.ConfigError, edit.problem)
+		if len(picture.Zones) != 1 || len(picture.Zones[0].Apps) != 1 {
+			t.Fatalf("wanted web alone, got %s", out)
+		}
+		app := picture.Zones[0].Apps[0]
+		if app.Name != "web" || app.Zone != "alpha" || !app.Up() || app.Quadlet != look.QuadletUnverified ||
+			app.Detail == nil || app.Detail.Source != "" || app.Detail.Installed == "" || len(app.Ports)+len(app.Hostnames) > 0 {
+			t.Errorf("web with no usable config: %s", out)
+		}
+		diagnoseJSON(t, m, "web --path /hostname", 1, edit.problem, `"state": "running"`, `"health": "healthy"`, "Skipped")
+		if out, code := m.sh(asOwner + "owner hive restart --app web"); code == 0 {
+			t.Errorf("restart succeeded with no usable config: %s", out)
+		}
+	}
+	out := m.must(t, asOwner+`owner hive shell --app web -- sh -c 'echo diagnostic-line >/proc/1/fd/1' </dev/null &&
+owner hive logs --app web -n 50`)
+	testkit.Wants(t, "the journal after shell", out, "diagnostic-line")
+	m.sendConfig(t)
+	testkit.Wants(t, "restored config", m.must(t, asOwner+"owner hive status --app web --json"), `"quadlet": "matching"`)
+	if m.started(t, "alpha", "web") != started {
+		t.Error("web restarted during diagnosis")
+	}
+}
+
+// Hive passes unknown Quadlet keys through. Native preflight should reject
+// a bad key while the healthy installed version continues to run.
+func previewQuadlet(t *testing.T, m *machine) {
+	started := m.started(t, "alpha", "web")
+	const preview = asOwner + "owner hive apply --all --dry-run --json"
+	m.must(t, `sed -i '/^\[Container\]$/a InvalidHiveTestKey=yes' `+configDir+"/zones/alpha/web/web.container")
+	out, status := m.sh(preview)
+	if status != 1 || !json.Valid([]byte(out)) {
+		t.Fatalf("expected a refusal as JSON, got %d: %s", status, out)
+	}
+	testkit.Wants(t, "native preflight", out, `"preflight": "failed"`, "Quadlet", `"changes": []`)
+	m.sendConfig(t)
+	out = m.must(t, preview)
+	if !json.Valid([]byte(out)) {
+		t.Fatal(out)
+	}
+	testkit.Wants(t, "clean preview", out, `"preflight": "passed"`, `"changes": []`)
+	if m.started(t, "alpha", "web") != started {
+		t.Error("dry run restarted web")
+	}
+}
+
+func diagnoseJSON(t *testing.T, m *machine, args string, want int, parts ...string) {
+	t.Helper()
+	out, code := m.sh(asOwner + "owner hive diagnose --app " + args + " --json")
+	if code != want || !json.Valid([]byte(out)) {
+		t.Fatalf("diagnose %s exited %d: %s", args, code, out)
+	}
+	testkit.Wants(t, "diagnose "+args, out, parts...)
+	wantsNot(t, "diagnosis omits response bodies", out, "response-body-marker")
+}
+
+func diagnoseRoutes(t *testing.T, m *machine) {
+	const web = "zones/alpha/web/web.container"
+	const site = "zones/beta/site/proxy.caddy"
+	diagnoseJSON(t, m, "web --path /hostname", 0, `"status": 200`, `"host": "web.hive.test"`)
+	diagnoseJSON(t, m, "web --host site.hive.test --path /hostname", 1, "Choose a concrete --host")
+	m.must(t, "echo '# pending change' >>"+configDir+"/"+web)
+	diagnoseJSON(t, m, "web --path /hostname", 1, `"quadlet": "changed"`, "Skipped")
+	m.sendConfig(t)
+	m.must(t, "echo '# pending route' >>"+configDir+"/zones/alpha/web/proxy.caddy")
+	diagnoseJSON(t, m, "web --path /hostname", 1, "web.caddy", "Skipped")
+	m.sendConfig(t)
+
+	// Give the healthy app a failing CGI endpoint. Its health check stays on
+	// /hostname. Exercise private ingress on a separate, multi-host app.
+	m.edit(t, web, func(s string) string {
+		return strings.Replace(s, "Exec=httpd -f -p 8080 -h /etc", `Exec=sh -c 'mkdir -p /tmp/www/cgi-bin; cp /etc/hostname /tmp/www/hostname; echo "#!/bin/sh" >/tmp/www/cgi-bin/report; echo "echo Status: 500 Failed; echo Content-Type: text/plain; echo; echo response-body-marker" >>/tmp/www/cgi-bin/report; chmod +x /tmp/www/cgi-bin/report; exec httpd -f -p 8080 -h /tmp/www'`, 1)
+	})
+	m.must(t, `ip link add tailscale0 type dummy && ip link set tailscale0 up
+ip addr add 100.64.0.2/32 dev tailscale0 && ip -6 addr add fd7a:115c:a1e0::2/128 dev tailscale0 nodad
+echo 'private = home.example.com' >>/etc/hive/hive.conf`)
+	m.edit(t, "Caddyfile", func(s string) string {
+		s = strings.Replace(s, "\tacme_ca", "\torder abort first\n\tacme_ca", 1)
+		return strings.Replace(s, "import sites/*.caddy", privateBlocks+"import sites/*.caddy", 1)
+	})
+	m.edit(t, "zones/alpha/web/proxy.caddy", func(s string) string {
+		return strings.Replace(s, "import site", "import site\n\tredir /login /hostname 302", 1)
+	})
+	m.edit(t, site, func(s string) string { return s + privateSite })
+	m.sendConfig(t)
+	m.applyOK(t)
+	started := m.started(t, "alpha", "web")
+	diagnoseJSON(t, m, "web", 0, `"health": "healthy"`)
+	diagnoseJSON(t, m, "web --path /cgi-bin/report", 1, `"status": 500`, `"health": "healthy"`, "hive logs --app web")
+	diagnoseJSON(t, m, "web --path /login --expect 302", 0, `"status": 302`)
+	diagnoseJSON(t, m, "web --path /absent --expect 404", 0, `"status": 404`)
+	diagnoseJSON(t, m, "site --path /hostname", 1, "--host")
+	diagnoseJSON(t, m, "site --host site.home.example.com --path /hostname", 0, `"private": true`, `"status": 200`)
+	if m.started(t, "alpha", "web") != started {
+		t.Error("diagnosis restarted web")
+	}
+}

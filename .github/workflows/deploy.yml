@@ -1,0 +1,189 @@
+name: Publish a Hive image and optionally request an app update
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: Hive app name
+        type: string
+        required: true
+      branch:
+        description: The only branch that publishes the served image
+        type: string
+        default: main
+      file:
+        description: Build file relative to the app repository root
+        type: string
+        default: Dockerfile
+      fetch-depth:
+        description: Use 0 for builds that need the full Git history
+        type: number
+        default: 1
+      probe:
+        description: Optional startup check inside the image, e.g. 8080/internal/health
+        type: string
+        default: ''
+      self-update:
+        description: Only the updater itself can acknowledge a request before restarting
+        type: boolean
+        default: false
+
+permissions: {}
+# One publisher per caller repository. Never cancel a push or an update in flight.
+concurrency:
+  group: hive-publish-main
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.event_name == 'push' && github.ref_type == 'branch' && !github.event.deleted && github.ref_name == inputs.branch
+    runs-on: ubuntu-latest
+    outputs:
+      published_attempt: ${{ steps.publish.outputs.attempt }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ inputs.fetch-depth }}
+          persist-credentials: false
+      - name: Build the caller's commit
+        env:
+          APP: ${{ inputs.app }}
+          FILE: ${{ inputs.file }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$APP" =~ ^[a-z][a-z0-9-]{0,26}$ ]]; then
+            echo "Invalid Hive app name." >&2
+            exit 1
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build -f "$FILE" --build-arg REVISION="$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$image:$GITHUB_SHA" -t "$image:main" .
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Check startup under Hive's runtime constraints
+        if: inputs.probe != ''
+        env:
+          PROBE: ${{ inputs.probe }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PROBE" =~ ^[0-9]+/ ]]; then
+            echo "Use a port and path like 8080/internal/health." >&2
+            exit 1
+          fi
+          id=$(docker run -d --user 1000:1000 --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --init "$IMAGE:$GITHUB_SHA")
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if docker exec "$id" wget -T 2 -q -O /dev/null "http://127.0.0.1:$PROBE"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "The image failed its startup check." >&2
+          exit 1
+      - name: Publish to GHCR
+        id: publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ inputs.branch }}
+          APP: ${{ inputs.app }}
+        run: |
+          set -euo pipefail
+          # Concurrency serializes jobs, but queued jobs and reruns can be stale.
+          branch=$(jq -rn --arg name "$BRANCH" '$name | @uri')
+          check_head() {
+            if [[ "$GITHUB_REF" != "refs/heads/$BRANCH" ]] ||
+               ! gh api "repos/$GITHUB_REPOSITORY/branches/$branch" |
+                 jq -e --arg name "$BRANCH" --arg sha "$GITHUB_SHA" \
+                   '.name == $name and .commit.sha == $sha' >/dev/null; then
+              echo "Cannot confirm this push is still the served branch head. Stopping." >&2
+              exit 1
+            fi
+          }
+          check_head
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          check_head
+          # Use the pushed reference, including its index when present.
+          # Looking up :main later could return a different publication.
+          report=$(docker push "$IMAGE:main")
+          printf '%s\n' "$report"
+          digest=$(awk '$1 == "main:" && $2 == "digest:" && $4 == "size:" { print $3 }' <<<"$report")
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Published :main but could not identify a unique pushed digest. Skipping notification."
+            echo 'Publication succeeded. Inspect the push log before checking the host. A scheduled update can still run.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          printf 'Published `%s@%s`. Check the running build on the host.\n\n```sh\nhive wait --app %s --revision %s --digest %s --timeout 120s\n```\n' \
+            "$IMAGE" "$digest" "$APP" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # No checkout, package access or third-party actions in the job that can mint a token.
+  tell:
+    needs: image
+    if: vars.HIVE_UPDATER_URL != ''
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Request an automatic update check for the named app
+        env:
+          PUBLISHED_ATTEMPT: ${{ needs.image.outputs.published_attempt }}
+          UPDATER: ${{ vars.HIVE_UPDATER_URL }}
+          APP: ${{ inputs.app }}
+          SELF_UPDATE: ${{ inputs.self-update }}
+        run: |
+          set -euo pipefail
+          # A rerun of just this job may refer to a superseded publication.
+          if [[ "$PUBLISHED_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "No publication in this attempt. Check the live image before requesting another app update." >&2
+            exit 1
+          fi
+          if ! [[ "$UPDATER" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
+            echo "Set HIVE_UPDATER_URL to the HTTPS origin without a trailing slash." >&2
+            exit 1
+          fi
+          token=$(curl -fsSG --max-time 30 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$UPDATER" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value | strings | select(length > 0)')
+          echo "::add-mask::$token"
+          # A lost answer, 502 or 504 can mean the app update is already running.
+          # Retry only explicit refusals with the receiver's bounded delay.
+          deadline=$((SECONDS + 120))
+          for attempt in {1..9}; do
+            reply=$(curl -sS --connect-timeout 15 --max-time 2760 \
+              -H "Authorization: Bearer $token" --json "$(jq -nc --arg app "$APP" '{app:$app}')" \
+              --output reply.json --write-out '%{response_code} %header{retry-after}' "$UPDATER/update") || {
+              echo "No answer. Check the published build on the host. A scheduled update can still run." >&2
+              exit 1
+            }
+            read -r status delay <<<"$reply"
+            if ! outcome=$(jq -ser --arg app "$APP" '
+              select(length == 1) | .[0] | select((has("app") | not) or .app == $app) |
+              .outcome | strings | select(test("[^a-z_]") | not)' reply.json); then
+              echo "Invalid updater response (HTTP $status). Check the receiver logs." >&2
+              exit 1
+            fi
+            if [[ "$status" != 503 || ! "$outcome" =~ ^(busy|hive_busy|keys_unavailable)$ ]]; then
+              break
+            fi
+            if ! [[ "$delay" =~ ^[1-9][0-9]{0,2}$ ]] || (( attempt == 9 || SECONDS + delay > deadline )); then
+              break
+            fi
+            sleep "$delay"
+          done
+          case "$status/$outcome" in
+            200/updated|200/up_to_date|200/ok)
+              echo "Hive reported $outcome for $APP. Use the summary command to verify the running build." ;;
+            202/accepted)
+              if [[ "$SELF_UPDATE" != true ]]; then
+                echo "Only a receiver updating itself should return 202." >&2
+                exit 1
+              fi
+              echo "Self-update accepted. Check the running revision on the host." ;;
+            409/rolled_back|409/failed) echo "Hive reported $outcome for $APP." >&2; exit 1 ;;
+            503/*|504/*) echo "Hive could not confirm the update (HTTP $status). Check the published build on the host." >&2; exit 1 ;;
+            *) echo "Unexpected updater response (HTTP $status). Check the receiver logs." >&2; exit 1 ;;
+          esac

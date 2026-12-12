@@ -1,0 +1,31 @@
+# Loads the firewall table of the zones (table inet hive_zones) at boot, before
+# the network comes up. Installed, enabled and started by "hive apply".
+#
+# It only ever touches its own table. Debian's nftables.service stays disabled:
+# it flushes the whole ruleset, Docker's, Tailscale's and fail2ban's included.
+#
+# The user manager of every zone requires this unit (a drop-in written by
+# "hive apply"). If the table cannot be loaded, no zone starts; stopping this unit
+# stops every zone with it. "systemctl reload" loads the rules again without
+# stopping anything, and without a moment in which the table is absent.
+#
+# The unit is not stopped at shutdown, so the table stays in place while the
+# zones are still running.
+
+[Unit]
+Description=hive firewall for zones (nftables table inet hive_zones)
+Documentation=man:nft(8)
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/hive/zones.nft
+ExecReload=/usr/sbin/nft -f /etc/hive/zones.nft
+# "destroy" is "delete" that does not fail when the table is already gone.
+ExecStop=/usr/sbin/nft destroy table inet hive_zones
+
+[Install]
+WantedBy=sysinit.target

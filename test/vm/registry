@@ -1,0 +1,130 @@
+#!/bin/bash
+# For the end-to-end tests of updates (registry_test.go): a registry in the
+# test machine, which a zone reaches as it reaches a registry of the
+# internet, and the images of the test apps in it. Run as root.
+#
+#     registry setup               once: the registry runs, and the machine trusts it
+#     registry build <app> <kind>  build an image of a test app; prints its number
+#     registry push <app>          push what was built over <app>:latest
+#
+# Where it listens. The zones' firewall table lets a zone connect to public
+# addresses, and to nothing of the machine or of a private range. So the
+# registry has an address of a public range that is routed nowhere
+# (203.0.113.2, of TEST-NET-3, kept for examples), in a network namespace of
+# the machine, behind a pair of virtual devices. The table is as hive wrote
+# it: no rule is changed or added, and no file that hive installs is touched.
+#
+# Whom the machine trusts. The registry answers over TLS with a certificate
+# of an authority made here, which is added to the machine's own list
+# (/usr/local/share/ca-certificates). No registry is marked insecure.
+#
+# The program is the registry of the distribution project, sent to the
+# machine by the test (vm.sh registry) as /usr/local/bin/distribution-registry.
+#
+# The images. Every one is the small public image of the other test apps
+# with a default HTTP command serving /www on port 8080. Each has a number of its
+# own, in its label "build", and says it at /version, which is also the
+# app's health check:
+#
+#   good    /www/version holds the number
+#   broken  there is no /www/version: the container runs, answers 404 and
+#           never becomes healthy
+#   exit, missing, delayed-exit    fail before serving or during startup
+#   slow    good, but waits before it starts the app's command: 8 seconds,
+#           or what a third argument says
+set -eu
+address=203.0.113.2
+etc=/etc/hive-test-registry
+data=/var/lib/hive-test-registry
+
+case ${1:-} in
+setup)
+	mkdir -p $etc $data
+	cd $etc
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 \
+		-subj '/CN=hive test registry authority' -keyout ca.key -out ca.crt \
+		-addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' 2>/dev/null
+	openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+		-subj "/CN=$address" -keyout server.key -out server.csr 2>/dev/null
+	printf 'subjectAltName=IP:%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' $address >server.ext
+	openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 30 -out server.crt -extfile server.ext 2>/dev/null
+	cp ca.crt /usr/local/share/ca-certificates/hive-test-registry.crt
+	update-ca-certificates >/dev/null 2>&1
+	cat >config.yml <<CONFIG
+version: 0.1
+log:
+  level: warn
+storage:
+  filesystem:
+    rootdirectory: $data/images
+http:
+  addr: $address:443
+  tls:
+    certificate: $etc/server.crt
+    key: $etc/server.key
+CONFIG
+	cat >/etc/systemd/system/hive-test-registry.service <<UNIT
+[Unit]
+Description=The registry of hive's tests, on $address in a network namespace
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/registry serve
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	systemctl daemon-reload
+	systemctl enable --quiet --now hive-test-registry.service
+	for _ in $(seq 100); do
+		[[ $(probe $address 443) == open ]] && break
+		sleep 0.1
+	done
+	# Asked with the machine's own list of authorities.
+	curl -fsS -o /dev/null https://$address/v2/
+	echo 0 >$data/built
+	;;
+serve)
+	# What the unit runs: the namespace, and the program in it.
+	ip netns del registry 2>/dev/null || true
+	ip link del registry-out 2>/dev/null || true
+	ip netns add registry
+	ip link add registry-out type veth peer name registry-in netns registry
+	ip addr add 203.0.113.1/24 dev registry-out
+	ip link set registry-out up
+	ip -n registry addr add $address/24 dev registry-in
+	ip -n registry link set registry-in up
+	ip -n registry link set lo up
+	ip -n registry route add default via 203.0.113.1
+	exec ip netns exec registry /usr/local/bin/distribution-registry serve $etc/config.yml
+	;;
+build)
+	app=$2 kind=$3
+	number=$(($(cat $data/built) + 1))
+	echo $number >$data/built
+	case $kind in
+	worker) lines='ENTRYPOINT ["sh", "-ec", "echo ready >/state/ready; exec sleep 3600"]' ;;
+	good) lines="RUN mkdir /www && echo $number >/www/version" ;;
+	broken) lines="RUN mkdir /www && echo $number >/www/broken" ;;
+	exit) lines='ENTRYPOINT ["sh", "-ec", "exit 7"]' ;;
+	missing) lines='ENTRYPOINT ["/missing-program"]' ;;
+	delayed-exit) lines='ENTRYPOINT ["sh", "-ec", "sleep 2; exit 7"]' ;;
+	slow) lines="RUN mkdir /www && echo $number >/www/version
+ENTRYPOINT [\"/bin/sh\", \"-c\", \"sleep ${4:-8}; exec \\\"\$@\\\"\", \"--\"]" ;;
+	*)
+		echo "registry build: unknown fixture \"$kind\"" >&2
+		exit 2
+		;;
+	esac
+	printf 'FROM quay.io/prometheus/busybox:latest\nLABEL build=%s kind=%s org.opencontainers.image.revision=%040d\n%s\nCMD ["httpd", "-f", "-p", "8080", "-h", "/www"]\n' "$number" "$kind" "$number" "$lines" |
+		podman build -q -t "$address/$app:built" - >/dev/null
+	echo "$number"
+	;;
+push)
+	podman push -q "$address/$2:built" "$address/$2:latest"
+	;;
+*)
+	echo 'usage: registry setup | build <app> <kind> | push <app>' >&2
+	exit 2
+	;;
+esac

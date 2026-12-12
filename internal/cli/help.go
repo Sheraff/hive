@@ -1,0 +1,470 @@
+package cli
+
+// The first screen fits between two shell prompts on a 24-line terminal.
+// --help is the command index. Longer procedures live under hive help TOPIC.
+const helpStart = `Hive runs apps in zones. Apps in a zone share a Linux account.
+Run Hive as the configured owner. Replace APP with a name from hive status.
+
+Inspect
+  hive status                              See what is running
+  hive logs --app APP -n 50                Read recent messages
+  hive diagnose --app APP --path /         Test GET / through the local proxy
+  hive release status --app APP            See saved images and update rules
+
+Prepare a change
+  hive new --help                          Learn how to add an app
+  hive validate                            Check the configuration
+  hive apply --app APP --dry-run           Review and flag unrelated actions
+  hive release update --app APP --dry-run  Check the app's update policy
+  hive release rollback --help             Learn how to go back one version
+
+  hive --help                              Browse all commands
+  hive COMMAND --help                      See options for one command
+  hive help updates                        Understand automatic updates
+  hive help rollout                        Plan and verify a change
+`
+
+const helpMain = `hive COMMAND [options]
+
+Inspect
+  status       See what is running now
+  diagnose     Check one app and optionally test HTTPS
+  logs         Read recent messages
+  history      Review past deployments
+  wait         Wait for a specific build to be healthy
+  list         See apps and routes in your configuration
+  ports        See assigned ports or find a free one
+  storage      Inspect folders and volumes
+  check        Test the entire host
+
+Configure
+  new          Add an app to your files
+  share        Draft a read-only folder mount
+  validate     Check configuration files
+  apply        Preview or install the configuration
+
+Operate
+  shell        Run a command in a container
+  restart      Restart one app
+  release      Update, roll back or manage automatic updates
+
+Administer
+  version      Compare the client and running service
+  setup        Install or upgrade Hive
+  prune        Delete removed zones and their data
+
+Run hive COMMAND --help for options or hive release --help for all actions.
+Use hive help TOPIC for a guide.
+
+  rollout       Preview, apply and verify a change
+  updates       Choose how apps get new images
+  releases      Recover an interrupted deployment or pin an image
+  checks        Understand the host checks and their pass conditions
+  files         Manage volumes, shared folders, secrets and registry logins
+  routes        Configure Caddy and private sites
+  zones         Set DNS and memory limits
+  quadlet       Configure startup, ports and networks
+  rights        Let a receiver request an automatic update
+  installation  Install the service and plan an upgrade
+
+Where offered, --json returns a document with ok and outcome. Watched
+status writes one document per line. If an outcome is unknown, check
+what happened before repeating a command.
+
+Hive exits with 0 for success, 1 for failure or refusal, 2 for invalid usage.
+A command run with hive shell returns its own exit code.
+`
+
+const helpStatus = `hive status [--app APP] [--watch [--interval SECONDS]] [--json]
+
+Show live state, restarts and container health. A successful query can
+still show a failed or missing app. Ports, hostnames and expected networks
+come from your configuration.
+
+  --app APP           Include mounts, limits, health output and unit messages
+  --watch, -w         Refresh every 2 seconds until Ctrl-C
+  --interval SECONDS  Choose a watch interval from 0.5 to 3600 seconds
+  --json              Write one document per sample, one line when watching
+
+If restarts keep climbing, check the last 50 lines of app output.
+  hive logs --app APP -n 50
+
+Compare the installed app and its routes with your files.
+  hive diagnose --app APP
+`
+
+const helpDiagnose = `hive diagnose --app APP [--path /PATH [--host HOST] [--expect CODE]] [--json]
+
+Check the running or stopped app, its health and whether installed files
+match your configuration. Hive makes no request to the app unless you
+supply --path. A failed check exits with 1.
+
+Test a safe GET path through local Caddy over HTTPS.
+  hive diagnose --app APP --path /ready
+
+Choose a declared hostname if the app has several. To check a redirect
+without following it, give the exact expected status.
+  hive diagnose --app APP --host HOST --path /login --expect 302
+
+Use a simple path without credentials, query or fragment. Hive verifies
+the certificate on port 443 and expects 200 by default (allowed 200-499).
+Private sites use this host's Tailscale address. Test the response body
+and access from other machines separately.
+`
+
+const helpLogs = `hive logs --app APP [-n LINES] [--since TIME] [-f]
+
+Read app output from the zone's journal, oldest first. Messages survive
+container replacement until the journal drops them.
+
+  -n, --lines LINES  Last 100 by default. Use all for every retained line.
+  --since TIME       Start at a journal time such as today or --since=-15m.
+                     Without -n this shows everything since that time.
+  -f, --follow       Keep reading new lines until Ctrl-C.
+
+Follow the last 50 lines and any new output.
+  hive logs --app APP -n 50 -f
+
+App output keeps its original stdout or stderr stream. Markers for new
+containers go to stderr. For systemd's messages about starts and stops, use
+  hive status --app APP
+`
+
+const helpHistory = `hive history --app APP [-n COUNT] [--json]
+
+Read deployment attempts from the service journal, newest first. Each row
+shows the app after the attempt. After an automatic rollback, "tried" is
+the rejected image digest and REVISION belongs to the restored build.
+Use --json for an entries array with full attemptedDigest and
+verifiedDigest values when available.
+
+  -n, --lines COUNT  Show 1 to 100 attempts. The default is 20.
+
+Review the five most recent attempts.
+  hive history --app APP -n 5
+
+Journal retention limits the history. Skipped checks, refusals before
+image selection, first installs, configuration changes and restarts can
+leave no entry. Check what is running now with
+  hive status --app APP
+`
+
+const helpWait = `hive wait --app APP [--revision SHA] [--digest DIGEST]
+          [--release-digest DIGEST] [--timeout DURATION] [--json]
+
+Wait for one build to run and pass its health check, if configured.
+Give at least one identifier. All must match in the same observation.
+Waiting never starts an update.
+
+  --revision SHA           Git commit from the image's revision label
+  --digest DIGEST          Published digest compared with Podman's digest
+  --release-digest DIGEST  Saved Hive release and its running local image
+  --timeout DURATION       Positive duration such as 120s. Default 2m.
+
+Use the full commit to avoid prefix collisions (7 hex digits minimum).
+A digest is sha256: followed by 64 lowercase hexadecimal digits.
+The published index and saved release can have different digests.
+
+Verify a rollback with the previous digest saved before it began.
+  hive wait --app APP --release-digest DIGEST
+
+An unfinished release blocks readiness. A pause alone does not. A timeout
+or service error exits with 1. On timeout --json includes the last sample
+if available. See hive help rollout to choose the right identifier.
+`
+
+const helpList = `hive list [--zone ZONE] [--config DIR] [--json]
+
+Read declared apps, images, networks, ports and hostnames from your files.
+Use --config DIR to read another folder. Hive does not query running apps.
+
+  ?          A proxy file exists but its hostnames could not be read
+  -          No declaration
+  (private)  A hostname under the configured private suffix
+  open:      A port published beyond loopback
+
+Inspect one zone before adding an app.
+  hive list --zone ZONE
+
+Compare the declarations with live state.
+  hive status
+`
+
+const helpPorts = `hive ports [--zone ZONE] [--config DIR] [--json]
+hive ports --zone ZONE --next [--config DIR]
+
+Show each zone's block of 100 ports and the assignments in your files.
+Hive checks local accounts when choosing a block for a new zone. Use
+--config DIR to inspect another folder.
+
+Print just the next free port in a zone, without reserving it.
+  hive ports --zone ZONE --next
+
+If the block is full, --next exits with 1 and the JSON map shows null
+for next. Publishing on 0.0.0.0 exposes a port to the network. For local
+proxy access use 127.0.0.1. See hive help quadlet for publishing rules.
+`
+
+const helpStorage = `hive storage [--app APP] [--config DIR] [--json]
+hive storage [--app APP] --live [--json]
+
+Inspect declared mounts, paths and overlapping claims. Use --config DIR
+to inspect another folder. Add --live to compare this host's files with
+Podman volumes and mounted folder views, including references from
+stopped containers. An incomplete inventory exits with 1.
+
+Check one app before adding a volume or changing a share.
+  hive storage --app APP --live
+
+Find retained volumes and views after removing an app.
+  hive storage --live
+
+An unclaimed volume may still contain important data. Hive does not read
+the contents or check backups. Removing an app keeps its named volumes.
+Pruning the zone deletes them. See hive help files for storage rules.
+`
+
+const helpCheck = `hive check [--json]
+
+Test the whole host, including app health, network isolation,
+storage, the web proxy and the update timer. Hive sends network
+requests. Allow a few seconds per zone.
+
+For a narrower check
+  hive validate             Check configuration files
+  hive diagnose --app APP   Inspect one running or stopped app
+
+Exit 1 if a required check fails or cannot run.
+For exact checks and pass conditions, see hive help checks.
+`
+
+const helpNew = `hive new --app APP --zone ZONE --image IMAGE
+         (--port PORT [--host HOST [--private]] [--health /PATH]
+          | --health-command COMMAND)
+         [--volume /DIR [--volume-name NAME]] [--zone-network] [--after APP]
+         [--updates automatic|manual] [--config DIR] [--dry-run] [--json]
+
+Write a new app's files in the configured folder or in --config DIR.
+Existing apps are never replaced. Use --dry-run to preview the files.
+The app starts only after you apply the configuration.
+
+Preview an HTTP app with a route and a data volume.
+  hive new --app APP --zone ZONE --image IMAGE --port 8080 \
+      --host HOST --health /ready --volume /data --dry-run
+
+Give the full registry and repository with a tag or digest. Tags default
+to automatic updates. Use --updates manual for owner-only changes.
+Omit --updates for an image pinned by digest.
+
+The image must run as UID 1000 with a read-only root. HTTP checks need
+wget and default to /internal/health. --port is inside the container.
+Only --host publishes a loopback port and adds a route. For a private
+site use --private and check the requirements in hive help routes.
+For a worker give a simple --health-command that exits 0 when ready.
+
+  --volume /DIR   Mount APP-data unless you choose another --volume-name
+  --zone-network  Let peers reach each other's listening ports directly
+  --after APP     Request startup of another app in this zone first
+
+Check for retained volumes with hive storage --live. See hive help rollout
+for fresh storage and hive help quadlet for startup dependencies.
+`
+
+const helpShare = `hive share --app APP SOURCE --at /NAME [--config DIR] [--dry-run] [--json]
+
+Edit the app's .container file and hive.conf to share a folder read-only.
+Use --config DIR to edit another folder. Hive does not open or mount the
+source here. The whole zone may read the view after you apply the change.
+
+Preview both files. SOURCE must be an absolute path below /home/OWNER.
+  hive share --app APP SOURCE --at /NAME --dry-run
+
+Review the folder contents. A blocked write shows the proposed edits
+and exits 1. After a successful preview, omit --dry-run to write the
+files. Check them with hive validate, then preview the mount and app.
+  hive apply --share APP/NAME --dry-run
+
+Keep --share APP/NAME on apply. For a new site, add the route separately
+after verifying startup. See hive help files to change or revoke a share
+and hive help rollout to require a fresh volume.
+`
+
+const helpValidate = `hive validate [--config DIR] [--json]
+
+Check files against this host's accounts, port assignments and Caddy
+configuration. Use --config DIR to read another folder with the same host
+settings. Hive does not start apps or test live routes. Exit 1 if a
+required check fails or cannot run.
+
+Validation cannot tell whether applying these files would change other
+apps. Choose a target and keep any required volume check in your preview.
+  hive apply --help                   Review the available safeguards
+  hive apply --app APP --dry-run      Flag changes outside one app
+
+If you used --config DIR, give the preview the same folder. This comparison
+skips the native checks by nft, Quadlet and Caddy.
+`
+
+const helpApply = `hive apply (--app APP | --share APP/NAME) [--require-new-volume NAME]
+           [--dry-run [--config DIR] | --no-dns-check] [--json]
+hive apply --all [--dry-run [--config DIR] | --no-dns-check] [--json]
+hive apply --app APP --refresh [--dry-run] [--json]
+
+Preview or install the configured files on this host. Choose one target
+even for a preview. Hive checks the entire plan each time. With --app or
+--share, unrelated actions block the request. With --all, they can run.
+
+  --app APP         Install one app's unit or site and start or restart it
+  --share APP/NAME  Add one read-only view and its app, without site changes
+  --all             Allow the full plan, including removals and new zones
+
+Required reloads and startup dependencies can affect other apps.
+Preview one app and investigate any unrelated changes before proceeding.
+  hive apply --app APP --dry-run
+
+After reviewing the configured folder, remove only --dry-run. Keep the
+files and target fixed. For fresh storage, keep --require-new-volume NAME
+on both calls with --app or --share. It checks for other claims and an
+existing volume without reserving the name.
+
+--dry-run skips DNS, pulls, startup and live checks. With --config DIR
+it also skips native file checks. Preview the configured folder again
+before applying. For a real apply, use --no-dns-check only after verifying
+routing for new public names separately.
+
+A failure can leave changes live. See hive help rollout before retrying
+or using --refresh to reload the zone's units and restart one app.
+`
+
+const helpShell = `hive shell --app APP [-- COMMAND ...]
+
+Open sh in a running container, or pass a command and all its arguments
+after --. The program must exist in the image. It runs as the container's
+user in its working directory. Changes can affect live data.
+
+Check the user inside the container.
+  hive shell --app APP -- id
+
+Run a pipeline inside the container.
+  hive shell --app APP -- sh -c 'ls | wc -l'
+
+With terminal input and output, the app gets a terminal and both output
+streams arrive together. With pipes or files the streams stay separate.
+Exit the shell with exit or Ctrl-D. Disconnecting ends the command.
+
+Hive returns the command's exit code. An unavailable command can return
+126 or 127. A Hive failure returns 1.
+`
+
+const helpRestart = `hive restart --app APP [--json]
+
+Restart the loaded systemd unit. This interrupts the app and can start
+dependencies. Pull=always can fetch a different build. Your file edits
+are left unapplied.
+
+A successful restart means Hive observed a running container without a
+failing health check. An app without a startup gate can still be starting.
+A restart can finish after a disconnect. Check before repeating it.
+  hive status --app APP
+
+Check startup errors and compare the installed files with your edits.
+  hive diagnose --app APP
+
+After an interrupted apply, see hive help rollout for --refresh.
+`
+
+const helpVersion = `hive version [--service] [--json]
+
+Show this executable's SHA-256 and its Git revision when available.
+The same source revision can produce different executables.
+
+Compare the client and running service as the configured owner.
+  hive version --service
+
+Exit 1 if the hashes differ or the comparison fails. Check both hashes
+against the intended build before an upgrade or a change to scripts.
+To check an app's build, see hive wait --help.
+`
+
+const helpSetup = `sudo hive setup [--owner USER] [--config DIR] [--dns "ADDRESSES"]
+                [--memory AMOUNT] [--change]
+
+Install or upgrade Hive as root using the executable you want installed.
+Setup installs the program, settings, service, socket and half-hour update
+timer. It checks that the service answers. It leaves app files and the
+firewall for a separate apply.
+
+Set the owner and configuration folder on first installation.
+  sudo ./hive setup --owner USER --config DIR
+
+Upgrade while keeping the settings. A service restart ends active shells
+and log streams. Review app compatibility first in hive help installation.
+  sudo ./hive setup
+
+  --change         Allow a change to existing settings
+  --dns            Space-separated DNS server addresses for zones
+  --memory         Limit per zone, such as 4G (the default), without swap
+
+Verify that the service runs the installed build.
+  hive version --service
+`
+
+const helpPrune = `hive prune [--zone ZONE]...
+
+Permanently delete zones whose folders are gone from the configured
+checkout. This deletes their accounts, homes, containers, images, named
+volumes and release records. Applying the configuration leaves these
+zones running.
+
+  hive prune        Type each zone name to delete it or press Enter to keep it
+  --zone ZONE       Delete without prompting. Repeat --zone for each zone.
+
+Before removing a zone, revoke shares, check the account and verify
+backups. Review volumes and mounted folder views.
+  hive storage --live
+
+Hive checks the whole batch for account conflicts before deleting any
+zone. Matching fields cannot prove an account's origin. A failure during
+deletion can leave a partly removed zone. See hive help zones.
+`
+
+// Explicit help for tools used by systemd and the host checks.
+const helpServe = `hive serve
+
+Run the Hive service. systemd starts it through hive.socket.
+See hive setup --help to install or upgrade the service.
+`
+
+const helpSelectRelease = `hive select-release ZONE APP SOURCE POLICY
+
+Internal startup check for a managed unit. The unit runs it in its own
+zone to select the local image. Inspect the saved release as the owner.
+  hive release status --app APP
+`
+
+const helpProbe = `hive probe TARGET ...
+
+Internal network test run inside a zone. Hive reports one result per
+target. To run and interpret the complete set of host checks, use
+  hive check
+`
+
+const helpOffline = `hive COMMAND --offline --config DIR [options]
+
+Use an isolated draft without this host's settings, accounts, Caddy or
+Hive service. Include both options on every draft command. The new and
+share commands still write files unless you include --dry-run.
+
+  new, share                 Draft app files or folder mounts
+  list, ports, storage       Inspect declarations and provisional ports
+  validate                   Check structure, app declarations and port blocks
+  release update --dry-run   Inspect the declared update policy only
+
+Check the draft without running Caddy.
+  hive validate --offline --config DIR
+
+Hostnames and private route protections remain unchecked. Before copying
+a draft, confirm port assignments on the target with hive ports --zone ZONE.
+Run hive validate there. Even an apply preview needs the target host.
+See hive help rollout for transferring the files and checking storage.
+`

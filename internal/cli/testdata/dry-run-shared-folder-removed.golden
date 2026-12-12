@@ -1,0 +1,11 @@
+--- stdout
+PREVIEW   HOST   No changes made.
+Comparison only. Native checks require the installed configuration and service.
+Config folder: <config>
+Planned changes (5)
+  media: replace /etc/containers/systemd/users/2000/tunes.container: its content differs
+  media: make the zone's systemd read its units again
+  media: (re)start tunes.service with the new settings
+  media: unmount /var/lib/hive/folders/tunes/music and remove its unit, var-lib-hive-folders-tunes-music.mount: no app has this folder in its file any more
+  media: make systemd read its units again
+--- stderr

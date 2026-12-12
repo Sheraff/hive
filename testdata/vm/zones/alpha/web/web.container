@@ -1,0 +1,44 @@
+# A test app of the end-to-end tests (test/vm): a public image of a few
+# megabytes, with a web server and a way to ask it whether it works.
+
+[Unit]
+Description=web, a test app
+
+[Container]
+ContainerName=web
+Image=quay.io/prometheus/busybox:latest
+# Serves the container's own /etc: /hostname is a file that is always there.
+Exec=httpd -f -p 8080 -h /etc
+PublishPort=127.0.0.1:20000:8080
+
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+# A small init process as PID 1, which passes the stop signal on.
+RunInit=true
+
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:8080/hostname
+HealthInterval=30s
+HealthTimeout=5s
+# While it starts, the same check every two seconds: a first check that
+# comes before the app listens costs two seconds, not the thirty of the
+# interval above. From the first check that passes on, Podman goes by the
+# three lines above.
+HealthStartupCmd=wget -q -O /dev/null http://127.0.0.1:8080/hostname
+HealthStartupInterval=2s
+HealthStartupTimeout=5s
+
+[Service]
+Restart=on-failure
+# The time to become healthy, the download of the image included.
+TimeoutStartSec=60
+# The unit counts as started when the first check has passed and the
+# container has stayed up five more seconds. systemd runs the wait itself:
+# no message of Podman has to reach it. %N is this unit's name, which is the
+# container's name.
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+
+[Install]
+# Started with the zone's user manager, which runs from boot on.
+WantedBy=default.target

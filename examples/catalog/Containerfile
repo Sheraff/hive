@@ -1,0 +1,3 @@
+FROM quay.io/prometheus/busybox:latest
+COPY indexer /indexer
+ENTRYPOINT ["/bin/sh", "/indexer"]

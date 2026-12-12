@@ -1,0 +1,23 @@
+UNKNOWN   folio/portfolio   Running at the first sample. The sampled container was no longer confirmed running at inspection.
+Uptime 1h 01m   Automatic restarts 0   CPU 1.0%
+
+Ports, hostnames, networks, mounts and secret names come from the config.
+
+  unit       portfolio.service: active (running) since 2026-12-09 23:35:00
+             main process 4242, started 2026-12-09 23:35:00, startup timeout 1m 00s
+  container  706f7274666f, Up About an hour (healthy), started 2026-12-09 23:35:00, 3 processes
+  image      registry.example/portfolio:latest
+             id 696d61676520
+  health     healthy in the initial sample
+  memory     23.4 MiB now, of 1.9 GiB allowed; the unit's peak, Podman's helpers included: 39.6 MiB
+  ports      127.0.0.1:20000 on this machine -> 3000 in the container
+  volumes    portfolio-state -> /state in the container
+               on this machine: /var/lib/hive/zones/folio/.local/share/containers/storage/volumes/portfolio-state/_data
+             portfolio-logs -> /app/logs in the container
+               on this machine: /var/lib/hive/zones/folio/.local/share/containers/storage/volumes/portfolio-logs/_data
+             /srv/music on this machine -> /music in the container (ro)
+  config     <config>/zones/folio/portfolio/portfolio.container
+             installed as /etc/containers/systemd/users/2000/portfolio.container
+
+Check the installed files and container health.
+  hive diagnose --app portfolio

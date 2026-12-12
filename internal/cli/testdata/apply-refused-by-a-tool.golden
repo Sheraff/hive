@@ -1,0 +1,7 @@
+--- stdout
+--- stderr
+REFUSED   HOST   Nothing was changed.
+Quadlet refuses a .container file of the zone shared: demo-clock.container: unsupported key 'Imaeg' in group 'Container'
+
+Review the plan with the same safeguards before trying again.
+  hive apply --all --dry-run

@@ -1,0 +1,8 @@
+ZONE   APP    IMAGE                        PORT                    HOSTNAME
+alpha  api    registry.example/api:main    20001                   -
+alpha  new    -                            -                       -
+alpha  upd    registry.example/upd:main    20050                   -
+alpha  web    registry.example/web:main    20000 open:20002,20003  web.example.com,www.example.com
+beta   site   registry.example/site:main   20100                   -
+gamma  later  registry.example/later:main  20200                   -
+none   -      -                            -                       -

@@ -1,0 +1,2 @@
+# A unified diff needs its context prefix even on empty or tab-indented lines.
+examples/control/native/restart.patch whitespace=-blank-at-eol,-space-before-tab

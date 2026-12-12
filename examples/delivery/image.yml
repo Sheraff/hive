@@ -1,0 +1,18 @@
+# Copy this caller and Hive's deploy.yml into the app's .github/workflows/.
+name: image
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+jobs:
+  deploy:
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    with:
+      app: demo
+      file: Containerfile
+      probe: 8080/internal/health

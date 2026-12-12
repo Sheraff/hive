@@ -1,0 +1,9 @@
+ZONE    APP         STATE     HEALTH   UPTIME  RESTARTS  CPU   MEMORY    IMAGE         PORT   HOSTNAME
+shared  demo-clock  starting  healthy  -       0         1.0%  23.4 MiB  696d61676520  20001  demo-clock.example.com
+shared  demo-graph  missing   -        -       0         -     -         -             20000  demo-graph.example.com
+sso     sso         running   healthy  1d 1h   0         1.0%  23.4 MiB  1.4.2         20100  sso.example.com
+sso     worker      stopped   -        -       0         -     -         -             -      -
+
+shared/demo-graph   its unit is not installed.
+sso/worker   it was stopped. The process exited with status 143, which systemd records as a failure.
+Ports, hostnames and networks come from the config.

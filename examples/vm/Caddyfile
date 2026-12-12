@@ -1,0 +1,21 @@
+{
+	acme_ca https://127.0.0.1:1/directory
+	order abort first
+}
+
+(private) {
+	@elsewhere not vars {http.request.local.host} 100.64.0.2
+	abort @elsewhere
+}
+
+*.home.example.com {
+	tls internal
+	abort
+}
+
+import sites/*.caddy
+
+http://, https:// {
+	log
+	respond 403
+}

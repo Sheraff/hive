@@ -1,0 +1,30 @@
+[Unit]
+Description=Test fixture for @app@
+AssertPathIsMountPoint=/var/lib/hive/folders/@app@/http
+
+[Container]
+ContainerName=@app@
+Image=203.0.113.2/auth:demo
+Network=@network@
+User=1000:1000
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+Environment=APP=@app@
+Volume=/var/lib/hive/folders/@app@/http:/http
+
+HealthCmd=python -IB server.py health
+HealthInterval=15s
+HealthTimeout=4s
+HealthStartupCmd=python -IB server.py health
+HealthStartupInterval=2s
+HealthStartupTimeout=4s
+
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+
+[Install]
+WantedBy=default.target

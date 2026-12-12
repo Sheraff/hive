@@ -1,0 +1,10 @@
+[Unit]
+Description=VM experiment for a single host action
+
+[Socket]
+ListenSequentialPacket=/srv/demo-control/ask.sock
+SocketMode=0666
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

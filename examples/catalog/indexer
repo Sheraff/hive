@@ -1,0 +1,21 @@
+#!/bin/sh
+# A mirror of the most recently fetched version, with a pause switch.
+set -eu
+read_feed() { wget -q -T 2 -O - http://feed:8080/version; }
+
+if [ "${1:-}" = check ]; then
+    test ! -f /state/paused
+    version=$(read_feed)
+    test -n "$version" && test "$(cat /state/version)" = "$version"
+    exit $?
+fi
+
+while true; do
+    if [ ! -f /state/paused ] && version=$(read_feed) && [ -n "$version" ]; then
+        if [ ! -f /state/version ] || [ "$(cat /state/version)" != "$version" ]; then
+            printf '%s\n' "$version" > /state/new
+            mv /state/new /state/version
+        fi
+    fi
+    sleep 1
+done

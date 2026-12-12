@@ -1,0 +1,8 @@
+// Test fixture only. Give the broker one systemd operation on one test unit.
+polkit.addRule(function(action, subject) {
+    if (subject.user !== "demo-broker") return;
+    if (action.id === "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") === "demo-target.service" &&
+        action.lookup("verb") === "restart") return polkit.Result.YES;
+    return polkit.Result.NO;
+});

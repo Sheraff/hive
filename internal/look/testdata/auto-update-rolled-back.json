@@ -1,0 +1,11 @@
+[
+    {
+        "Unit": "upd.service",
+        "Container": "6cdca6a21656 (upd)",
+        "ContainerName": "upd",
+        "ContainerID": "6cdca6a21656dd83e12ad764b352bd8187b6b12e1736bf16a6473212c1b7b9ee",
+        "Image": "localhost/upd:latest",
+        "Policy": "local",
+        "Updated": "rolled back"
+    }
+]

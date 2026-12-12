@@ -1,0 +1,16 @@
+[Unit]
+Description=Publish dashboard observations
+
+[Service]
+Type=oneshot
+User=owner
+ExecStart=/usr/bin/python3 -EsB /usr/local/lib/hive-status/collect.py
+TimeoutStartSec=25
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/srv/hive-status

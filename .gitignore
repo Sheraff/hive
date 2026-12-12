@@ -1,0 +1,10 @@
+/hive
+
+# Example runtime artifacts and local credentials
+node_modules/
+__pycache__/
+*.env
+.env*
+secrets/
+*.key
+*.pem

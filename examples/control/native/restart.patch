@@ -1,0 +1,179 @@
+--- a/internal/config/hiveconf.go
++++ b/internal/config/hiveconf.go
+@@ -130,7 +130,7 @@
+ 				for _, word := range strings.Fields(value) {
+ 					action := rights.Action(word)
+ 					switch {
+-					case !slices.Contains(rights.Grantable, action):
++					case !action.Grantable():
+ 						problem(n, "%q cannot be given to an app. What an app may ask of hive is: %s.", word, grantable())
+ 					case slices.Contains(conf.May, action):
+ 						problem(n, "%s is there twice.", word)
+--- a/internal/config/socket.go
++++ b/internal/config/socket.go
+@@ -123,6 +123,9 @@
+ 
+ // doesFor says in words what an action lets an app do, for a note.
+ func doesFor(a rights.Action) string {
++	if z, app, ok := a.RestartTarget(); ok {
++		return "restart " + app + " in zone " + z
++	}
+ 	if a == rights.Update {
+ 		return "check any automatic app on this machine, one app per request"
+ 	}
+--- a/internal/rights/rights.go
++++ b/internal/rights/rights.go
+@@ -45,10 +45,23 @@
+ // Actions lists every action, for tests and for messages.
+ var Actions = []Action{Hello, Status, Storage, History, Logs, Check, Recovery, Restart, Update, Shell, DryRun, Apply, Prune}
+ 
+-// Grantable lists the actions that the config can give to an app, and so to
++// Grantable lists the unscoped actions that the config can give to an app, and so to
+ // its zone (the line "may" of an app's hive.conf). Everything else is for
+ // root and the owner alone, whatever a config says.
+ var Grantable = []Action{Update}
++
++// Only an exact zone/app pair can be delegated. A bare Restart remains
++// owner-only, even if a malformed table names it.
++func (a Action) RestartTarget() (string, string, bool) {
++	target, ok := strings.CutPrefix(string(a), "restart:")
++	z, app, pair := strings.Cut(target, "/")
++	return z, app, ok && pair && zone.ValidName(z) && zone.ValidName(app)
++}
++
++func (a Action) Grantable() bool {
++	_, _, scoped := a.RestartTarget()
++	return scoped || slices.Contains(Grantable, a)
++}
+ 
+ // Kind is what a caller is to hive.
+ type Kind int
+@@ -143,7 +156,7 @@
+ 		}
+ 		// The table is written by "hive apply", and is read here as if it
+ 		// were not: an action that no config can give is given by no table.
+-		if slices.Contains(may, a) && slices.Contains(Grantable, a) {
++		if slices.Contains(may, a) && a.Grantable() {
+ 			return true, ""
+ 		}
+ 		has := "No right on hive is given to it."
+@@ -160,7 +173,7 @@
+ func words(actions []Action) string {
+ 	var out []string
+ 	for _, a := range actions {
+-		if slices.Contains(Grantable, a) {
++		if a.Grantable() {
+ 			out = append(out, string(a))
+ 		}
+ 	}
+@@ -219,7 +232,7 @@
+ 		}
+ 		table[name] = []Action{}
+ 		for _, word := range strings.Fields(value) {
+-			if !slices.Contains(Grantable, Action(word)) {
++			if !Action(word).Grantable() {
+ 				problem(i+1, "%q is not an action that a zone can be given.", word)
+ 				continue
+ 			}
+--- a/internal/service/server.go
++++ b/internal/service/server.go
+@@ -80,7 +80,9 @@
+ 
+ 	// gate keeps what changes the setup (apply, prune) apart from what
+ 	// acts on one app (a restart, a run of an update).
+-	gate gate
++	gate        gate
++	delegated   sync.Mutex // prototype permits one delegated restart at a time
++	restartNext map[rights.Action]time.Time
+ 	// base ends when the service stops.
+ 	base context.Context
+ 	// updates makes the updates of one zone run one at a time.
+@@ -251,6 +253,15 @@
+ 			var zones rights.Table
+ 			if caller.Kind == rights.Zone {
+ 				zones = s.zoneRights()
++				if path == wire.Restart && action == rights.Restart && r.ContentLength == 0 {
++					for _, grant := range zones[caller.Zone] {
++						z, name, ok := grant.RestartTarget()
++						if ok && r.URL.RawQuery == "app="+name {
++							s.restartGranted(w, r, caller, grant, z, name)
++							return
++						}
++					}
++				}
+ 			}
+ 			if ok, why := rights.May(caller, action, zones); !ok {
+ 				s.Log.Printf("REFUSED %s: %s", caller, asked)
+--- /dev/null
++++ b/internal/service/scoped_restart.go
+@@ -0,0 +1,70 @@
++package service
++
++import (
++	"io"
++	"net/http"
++	"time"
++
++	"github.com/Sheraff/hive/internal/rights"
++)
++
++// restartGranted is the experiment's only path for a zone. Never forward the
++// owner's restart stream: a failure can include logs and systemd output.
++func (s *Server) restartGranted(w http.ResponseWriter, r *http.Request, caller rights.Caller, grant rights.Action, targetZone, name string) {
++	status := http.StatusConflict
++	defer func() {
++		s.Log.Printf("%s: %s result %d", caller, grant, status)
++		w.WriteHeader(status)
++	}()
++	if !s.delegated.TryLock() {
++		return
++	}
++	defer s.delegated.Unlock()
++	end, ok := s.gate.begin(string(grant))
++	if !ok {
++		return
++	}
++	defer end()
++
++	// An apply could have completed between routing and taking the gate.
++	// Reauthorize the exact target with the installed table under the gate.
++	if allowed, _ := rights.May(caller, grant, s.zoneRights()); !allowed {
++		status = http.StatusForbidden
++		return
++	}
++	_, z, app, err := s.ready(name)
++	if err != nil || z.Name != targetZone || app.Name != name {
++		status = http.StatusForbidden
++		return
++	}
++	if r.Context().Err() != nil {
++		return
++	}
++	// Exclude competing zone updates through the restart and its health checks.
++	release, ok := s.updates.reserve(z.UID, app.Name)
++	if !ok {
++		return
++	}
++	defer release()
++	if app.ReleaseSource != "" {
++		current := s.release(r.Context(), z, app, "status", "")
++		if !current.OK || current.Version == 0 || current.Pending != "" {
++			return
++		}
++	}
++	// Shared across all delegated callers of this target. Measure from
++	// completion so a slow or failed restart also has a quiet period.
++	if s.restartNext == nil {
++		s.restartNext = make(map[rights.Action]time.Time)
++	}
++	if s.Now().Before(s.restartNext[grant]) {
++		status = http.StatusTooManyRequests
++		return
++	}
++	defer func() { s.restartNext[grant] = s.Now().Add(15 * time.Second) }()
++	// Once dispatched let the restart finish even if the client disconnects.
++	status = http.StatusServiceUnavailable
++	if s.restartApp(s.base, io.Discard, io.Discard, z, app, nil) == 0 {
++		status = http.StatusNoContent
++	}
++}

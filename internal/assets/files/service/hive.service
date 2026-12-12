@@ -1,0 +1,25 @@
+# hive's service: the part of hive that runs as root and does for the hive
+# command everything that touches the machine. "hive setup" installs it.
+#
+# It is started by the first connection to its socket (hive.socket) and then
+# stays. It is not enabled by itself: the socket is.
+#
+# No app depends on it. When it is stopped, every app keeps running; only
+# the hive command has nobody to ask.
+
+[Unit]
+Description=hive, the service behind the hive command
+Requires=hive.socket
+After=hive.socket
+
+[Service]
+ExecStart=/usr/local/bin/hive serve
+Restart=on-failure
+RestartSec=1
+# On a stop, the service is told first and stops what callers had asked it
+# to run inside zones (a followed log, a shell). Only then is the rest of
+# its control group killed.
+KillMode=mixed
+# An update of a zone that is going is not stopped: the service waits for it
+# and stops then. A run has 20 minutes at most, so this is longer.
+TimeoutStopSec=21min

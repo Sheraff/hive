@@ -1,0 +1,11 @@
+[Unit]
+Description=demo-graph
+
+[Container]
+ContainerName=demo-graph
+Image=registry.example/demo-graph:main
+# Spaces around the equal sign and a protocol are accepted.
+PublishPort = 127.0.0.1:20000:6000/tcp
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7 @@
+# What each zone may ask of hive's service. Written by "hive apply" from the
+# apps' hive.conf files in the config folder (the line "may" under [rights]):
+# edit those, not this file. The service reads it again for every request.
+#
+# A right is written for one app and holds for its zone: the service knows a
+# caller by its user ID alone, and every container of a zone is the same
+# caller. Root and the owner may ask everything and are not listed.

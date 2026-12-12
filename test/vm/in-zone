@@ -1,0 +1,24 @@
+#!/bin/bash
+# For the end-to-end tests: runs a command in a zone of the test machine, as
+# hive itself does (internal/inzone): a small unit of the machine's systemd,
+# with the zone's user and every setting of the zone's drop-in.
+#
+#     in-zone <zone> <command> [argument...]
+#
+# hive will have a command for this ("hive shell", part 3). Until then the
+# tests bring their own.
+set -u
+zone=$1
+shift
+uid=$(id -u "hive-$zone") || exit 1
+dropin=/etc/systemd/system/user@$uid.service.d/hive-zone.conf
+settings=()
+while IFS= read -r line; do
+	settings+=(--property="$line")
+done < <(sed -n '/^\[Service\]/,/^\[/{/^[A-Za-z]\+=/p}' "$dropin")
+[[ ${#settings[@]} -gt 0 ]] || { echo "$dropin has no settings" >&2; exit 1; }
+if [[ $1 != systemctl ]]; then
+	set -- systemd-run --user --quiet --collect --wait --pipe --expand-environment=no -- "$@"
+fi
+exec systemd-run --quiet --collect --wait --pipe --expand-environment=no \
+	--property=User="$uid" "${settings[@]}" --setenv=XDG_RUNTIME_DIR="/run/user/$uid" -- "$@"

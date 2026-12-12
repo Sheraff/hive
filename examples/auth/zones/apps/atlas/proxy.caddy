@@ -1,0 +1,7 @@
+atlas.home.example.com {
+	import private
+	route {
+		import scrub
+		import protected atlas
+	}
+}

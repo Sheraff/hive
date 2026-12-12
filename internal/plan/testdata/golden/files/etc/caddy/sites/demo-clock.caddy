@@ -1,0 +1,4 @@
+demo-clock.example.com {
+	import site
+	reverse_proxy 127.0.0.1:20001
+}

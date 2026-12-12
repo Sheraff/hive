@@ -1,0 +1,3 @@
+{
+	"refused": "syntax error: unexpected token '{', expecting '}', at Caddyfile:1 import chain: ['']"
+}

@@ -1,0 +1,23 @@
+ok    config: the config folder <config> can be read and has no problem
+ok    firewall: the zones' table is loaded and names the IDs of every zone and of every user inside a container (2000-2999, 131072000-196607999)
+ok    firewall: hive-zones-firewall.service, which loads the table at boot and without which no zone starts, is active and enabled
+ok    updates: the machine's timer, hive-update.timer, which has hive look for newer images in every zone every half hour, is active and enabled
+ok    rights: what each zone may ask of hive's service is installed as the config has it (/etc/hive/zone-rights)
+ok    firewall: the table's file and its unit are installed as hive has them
+ok    zones: what every zone is given (its hosts file, Podman settings, units) is installed
+ok    proxy: the proxy's files are installed as the config has them: /etc/caddy/Caddyfile, and in /etc/caddy/sites the block of every app that has one, and nothing else
+ok    media: its settings are in place: the user hive-media (ID 2000), its sub-IDs, the limits of its user manager, its installed files, its login to the registries, its secrets
+ok    media/tunes: its folder music is /home/ada/Music, a folder of ada's: its view is mounted at /var/lib/hive/folders/tunes/music, it reads and writes it, and ada's user and own group appear there as the app's (131072999:131072999)
+ok    proxy: caddy.service, the web proxy, is running and enabled
+ok    proxy: Caddy accepts the proxy's files of the config, every hostname has one owner, and a hostname that no site has is refused
+ok    proxy: a request for a hostname that no site has is refused (tried over http on this machine, with the name no-such-site.hive.invalid)
+ok    media/tunes: it runs and is healthy
+ok    media/tunes: its port 20000 answers on this machine itself (127.0.0.1) and on no other address
+ok    media: nothing of the zone listens on an address that the home network can reach
+ok    media: the kernel holds everything the zone runs to 4G of memory together, and to no swap (memory.max 4294967296, memory.swap.max 0)
+ok    media: as the zone's user, this machine, the home network and hive's socket cannot be reached (tcp/127.0.0.1/22 tcp/127.0.0.1/20000 udp/::1/22 tcp/192.0.2.15/22 udp/2001:db8::15/22 tcp/192.168.7.1/80 path//run/hive)
+ok    media: as the zone's user, names resolve and the internet is reached (dns/registry.example tcp/registry.example/443)
+ok    media: as a user inside a container (one of the zone's sub-IDs), this machine, the home network and hive's socket cannot be reached (tcp/127.0.0.1/22 tcp/127.0.0.1/20000 udp/::1/22 tcp/192.0.2.15/22 udp/2001:db8::15/22 tcp/192.168.7.1/80 path//run/hive)
+ok    media: as a user inside a container (one of the zone's sub-IDs), names resolve and the internet is reached (dns/registry.example tcp/registry.example/443)
+ok    media: as the zone's user, a listener on a port that is not the zone's gets no connection: the zones' table drops its answer (listen/127.0.0.1/61000)
+22 checks, all hold.
