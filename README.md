@@ -1,3 +1,11 @@
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hive-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hive-logo-light.svg" />
+    <img alt="Hive" src="docs/assets/hive-logo.svg" width="80" />
+  </picture>
+</p>
+
 # Hive
 
 Hive runs web apps and background services on one Debian server. Keep each app’s Podman Quadlet and Caddy route in a Git checkout. Preview the changes, apply them as the owner, and check the result.

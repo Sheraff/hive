@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" role="img" aria-label="Hive logo">
+  <!-- Spacer pins -->
+  <rect x="45" y="87" width="8" height="19" fill="#F4EFE6"/>
+  <rect x="203" y="87" width="8" height="19" fill="#F4EFE6"/>
+  <rect x="45" y="150" width="8" height="19" fill="#F4EFE6"/>
+  <rect x="203" y="150" width="8" height="19" fill="#F4EFE6"/>
+
+  <!-- Top tier (with hex V-notch and left slot cutout) -->
+  <path fill="#F4EFE6" fill-rule="evenodd" d="M41 42H215A9 9 0 0 1 224 51V79A9 9 0 0 1 215 88H155.71L128 72L100.29 88H41A9 9 0 0 1 32 79V51A9 9 0 0 1 41 42ZM48 61H64A4 4 0 0 1 64 69H48A4 4 0 0 1 48 61Z"/>
+
+  <!-- Middle tier left wing (with left slot cutout) -->
+  <path fill="#F4EFE6" fill-rule="evenodd" d="M41 105H79.5V151H41A9 9 0 0 1 32 142V114A9 9 0 0 1 41 105ZM48 124H64A4 4 0 0 1 64 132H48A4 4 0 0 1 48 124Z"/>
+
+  <!-- Middle tier right wing (with circular dot cutout) -->
+  <path fill="#F4EFE6" fill-rule="evenodd" d="M176.5 105H215A9 9 0 0 1 224 114V142A9 9 0 0 1 215 151H176.5V105ZM204 121A7 7 0 1 0 204 135A7 7 0 1 0 204 121Z"/>
+
+  <!-- Bottom tier (with hex V-notch, left slot cutout, and circular dot cutout) -->
+  <path fill="#F4EFE6" fill-rule="evenodd" d="M41 168H100.29L128 184L155.71 168H215A9 9 0 0 1 224 177V205A9 9 0 0 1 215 214H41A9 9 0 0 1 32 205V177A9 9 0 0 1 41 168ZM48 187H64A4 4 0 0 1 64 195H48A4 4 0 0 1 48 187ZM204 184A7 7 0 1 0 204 198A7 7 0 1 0 204 184Z"/>
+
+  <!-- Active honey-amber hexagon & top status LED -->
+  <polygon points="128,82 167.84,105 167.84,151 128,174 88.16,151 88.16,105" fill="#E89018"/>
+  <circle cx="204" cy="65" r="7" fill="#E89018"/>
+</svg>
