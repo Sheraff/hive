@@ -1,8 +1,7 @@
-# Every half hour, hive looks for newer images in every zone. It is the
-# fallback: an app whose build tells hive when an image is ready is updated
-# at once (a receiver requests a check of the app's zone), and
-# this timer finds what nobody announced. Without such a signal, a pushed
-# image is live within 30 minutes.
+# A deployment signal requests a check of one eligible app with automatic
+# updates enabled. Every half hour, the timer checks eligible apps in every
+# zone, including those whose builds sent no signal. Neither check guarantees
+# that a new image will be deployed.
 #
 # "hive setup" installs and enables this unit. It starts hive-update.service,
 # which asks hive's service: nothing in a zone starts an update by itself.
