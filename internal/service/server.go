@@ -292,8 +292,6 @@ func (s *Server) Handler() http.Handler {
 	route("GET", wire.Storage, rights.Storage, s.storage)
 	route("GET", wire.Recovery, rights.Recovery, s.recovery)
 	route("POST", wire.Recovery, rights.Recovery, s.recovery)
-	// Never add an optional parameter to /v1/update for this. An older
-	// service could ignore it and update every eligible peer.
 	route("POST", wire.UpdateOnly, rights.Recovery, s.recovery)
 	route("GET", wire.History, rights.History, s.history)
 	route("GET", wire.Logs, rights.Logs, s.logs)
@@ -301,12 +299,10 @@ func (s *Server) Handler() http.Handler {
 	route("POST", wire.Restart, rights.Restart, s.restart)
 	route("POST", wire.Signal, rights.Update, s.update)
 	route("POST", wire.SignalResult, rights.Update, s.update)
-	route("POST", wire.Update, rights.Update, s.update)
 	route("POST", wire.UpdateAll, rights.Recovery, s.update)
 	route("POST", wire.UpdateAllResult, rights.Recovery, s.update)
 	route("POST", wire.UpdateZone, rights.Recovery, s.update)
 	route("POST", wire.UpdateZoneResult, rights.Recovery, s.update)
-	route("POST", wire.UpdateResult, rights.Update, s.update)
 	route("POST", wire.RestartResult, rights.Restart, s.restart)
 	route("POST", wire.Shell, rights.Shell, s.shell)
 	route("POST", wire.PreviewApply, rights.DryRun, s.apply)

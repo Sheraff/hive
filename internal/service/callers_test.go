@@ -106,7 +106,7 @@ func get(path string) string {
 }
 
 func updateOf(app string) string {
-	return post(wire.Update + "?app=" + url.QueryEscape(app))
+	return post(wire.Signal + "?app=" + url.QueryEscape(app))
 }
 
 // unfinished is the head of a request that announces a body, and the
@@ -116,7 +116,7 @@ func unfinished(method, path string) string {
 }
 
 // The requests that change something, each with what it asks about.
-var posts = []string{wire.Apply + "?intent=all", wire.PreviewApply + "?intent=all", wire.Apply + "?intent=refresh&scope=sso", wire.Prune + "?zone=old", wire.Restart + "?app=sso", wire.Update + "?app=sso", wire.Shell + "?app=sso"}
+var posts = []string{wire.Apply + "?intent=all", wire.PreviewApply + "?intent=all", wire.Apply + "?intent=refresh&scope=sso", wire.Prune + "?zone=old", wire.Restart + "?app=sso", wire.Signal + "?app=sso", wire.Shell + "?app=sso"}
 
 // Who may ask is decided before anything else: a caller that is refused
 // is refused as ever when its request announces a body, at once, and the
@@ -151,7 +151,7 @@ func TestARequestWithABodyIsRefused(t *testing.T) {
 		}
 	}
 	w.caller.Store(ssoID)
-	refused("a zone, an update with a body that never comes", w.dial().send(unfinished("POST", wire.Update+"?app=sso")).end())
+	refused("a zone, an update with a body that never comes", w.dial().send(unfinished("POST", wire.Signal+"?app=sso")).end())
 	w.caller.Store(ownerID)
 	for _, path := range posts {
 		refused(path+" with a body that never comes", w.dial().send(unfinished("POST", path)).end())
@@ -160,11 +160,11 @@ func TestARequestWithABodyIsRefused(t *testing.T) {
 
 	// A body that is all there.
 	body := `{"app":"sso"}`
-	refused("a body that is there", w.dial().send(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: hive\r\nContent-Length: %d\r\n\r\n%s", wire.Update, len(body), body)).end())
+	refused("a body that is there", w.dial().send(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: hive\r\nContent-Length: %d\r\n\r\n%s", wire.Signal, len(body), body)).end())
 
 	// A body that comes in pieces, with no end: the answer comes while
 	// the caller is still sending.
-	c := w.dial().send(fmt.Sprintf("POST %s?app=sso HTTP/1.1\r\nHost: hive\r\nTransfer-Encoding: chunked\r\n\r\n", wire.Update))
+	c := w.dial().send(fmt.Sprintf("POST %s?app=sso HTTP/1.1\r\nHost: hive\r\nTransfer-Encoding: chunked\r\n\r\n", wire.Signal))
 	piece := fmt.Sprintf("%x\r\n%s\r\n", 64<<10, strings.Repeat("a", 64<<10))
 	go func() {
 		// Until the service closes the connection.
@@ -238,7 +238,7 @@ func TestTheConnectionsOfOneCaller(t *testing.T) {
 	open[0].send("GET " + wire.Status + " HTTP/1.1\r\nHost: hive\r\nConnection: close\r\n\r\n").end()
 	c := w.dial().send(updateOf("sso"))
 	c.head(200)
-	if answer := c.until(`"exit":`); !strings.Contains(answer, "sso: no newer image") || !strings.Contains(answer, `"exit":0`) {
+	if answer := c.until(`"exit":`); !strings.Contains(answer, "sso: up to date") || !strings.Contains(answer, `"exit":0`) {
 		t.Errorf("an update after a connection was closed:\n%s", answer)
 	}
 }
@@ -270,7 +270,7 @@ func TestEveryConnectionOfACallerMayWait(t *testing.T) {
 	podman.begins(t, "the run that was waited for")
 	podman.ends(t)
 	for _, c := range waiting {
-		if answer := c.until(`"exit":`); !strings.Contains(answer, "worker: no newer image") || !strings.Contains(answer, `"exit":0`) {
+		if answer := c.until(`"exit":`); !strings.Contains(answer, "worker: up to date") || !strings.Contains(answer, `"exit":0`) {
 			t.Errorf("an ask that waited:\n%s", answer)
 		}
 	}
@@ -476,7 +476,7 @@ func TestTheLogIsCut(t *testing.T) {
 	testkit.Wants(t, "the service's log", log,
 		"the owner, ada (ID 1001): GET /v1/status?aaaa", "... (5015 bytes, cut)\n",
 		"REFUSED the zone sso (ID 2001): GET /v1/status?aaaa",
-		"the zone sso (ID 2001): POST /v1/update?app=aaaa", "... (5049 bytes, cut)\n")
+		"the zone sso (ID 2001): POST /v2/update/signal?app=aaaa", "... (5056 bytes, cut)\n")
 	lines := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
 	if len(lines) != 3 {
 		t.Errorf("the log has %d lines for three requests:\n%s", len(lines), log)

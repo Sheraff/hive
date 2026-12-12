@@ -28,7 +28,7 @@ func TestNoImplicitUpdateFallback(t *testing.T) {
 				conn.Close()
 			}
 		}
-		for _, path := range []string{wire.Update, wire.UpdateResult, wire.UpdateZone, wire.UpdateZoneResult} {
+		for _, path := range []string{wire.Signal, wire.SignalResult, wire.UpdateZone, wire.UpdateZoneResult} {
 			for _, query := range []string{"only=1", "ap=demo-clock", "dry-run=1", "app=demo-clock&only=1", "app=demo-clock&digest=sha256:wrong", "app=demo-clock&revision=abc", "app=demo-clock&app=demo-graph"} {
 				conn := w.dial()
 				expected := 400
@@ -89,10 +89,24 @@ func TestZoneUpdateOnlyChecksSelectedZone(t *testing.T) {
 	}
 }
 
-func TestReceiverUpdateCompatibility(t *testing.T) {
+func TestRetiredUpdateRoutes(t *testing.T) {
 	w := releaseWorld(t)
 	w.grant("sso")
-	for _, path := range []string{wire.Update, wire.UpdateResult} {
+	for _, uid := range []int64{ownerID, rootID, ssoID} {
+		w.caller.Store(uid)
+		for _, path := range []string{"/v1/update", "/v1/update/result"} {
+			w.dial().send(post(path + "?app=demo-clock")).head(404)
+		}
+	}
+	if got := w.zones.commands(); len(got) != 0 {
+		t.Fatalf("retired update routes ran %v", got)
+	}
+}
+
+func TestReceiverSignal(t *testing.T) {
+	w := releaseWorld(t)
+	w.grant("sso")
+	for _, path := range []string{wire.Signal, wire.SignalResult} {
 		for _, uid := range []int64{ownerID, rootID} {
 			w.caller.Store(uid)
 			w.dial().send(post(path + "?app=demo-clock")).head(400)
@@ -105,16 +119,16 @@ func TestReceiverUpdateCompatibility(t *testing.T) {
 	if got := w.zones.commands(); len(got) != 0 {
 		t.Fatal(got)
 	}
-	for _, path := range []string{wire.Update, wire.UpdateResult} {
+	for _, path := range []string{wire.Signal, wire.SignalResult} {
 		var out, diag bytes.Buffer
 		code, err := client.New(w.socket).Stream(context.Background(), "POST", path, url.Values{"app": {"demo-clock"}}, &out, &diag)
 		if code != 0 || err != nil || diag.Len() != 0 || strings.Contains(out.String(), "demo-graph") || strings.Contains(out.String(), "shared") {
 			t.Fatal(code, err, out.String(), diag.String())
 		}
-		if path == wire.Update && out.String() != "demo-clock: no newer image\n" {
+		if path == wire.Signal && out.String() != "demo-clock: up to date\n" {
 			t.Fatal(out.String())
 		}
-		if path == wire.UpdateResult {
+		if path == wire.SignalResult {
 			var r map[string]any
 			if json.Unmarshal(out.Bytes(), &r) != nil || len(r) != 3 || r["app"] != "demo-clock" || r["ok"] != true || r["outcome"] != "up_to_date" {
 				t.Fatal(out.String())

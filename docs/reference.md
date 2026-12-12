@@ -195,13 +195,11 @@ Hive authorizes each request using the socket peer and the requested action. To 
 | `POST /v2/update/all` | `hive release update --all` | automatic checks across zones, owner or root |
 | `POST /v2/update/signal?app=` | `hive release update --signal --app APP` | automatic check of one named app by a receiver |
 | `POST /v2/update/{zone,all,signal}/result` | the corresponding command with `--json` | same selector, event stream with a structured result |
-| `POST /v1/update/result?app=` | delegated receiver | one named automatic check, structured response |
 | `GET /v1/storage` | `hive storage --live` | installed volume and folder inventory |
 | `GET /v1/status[?app=][&watch=1][&interval=]` | `hive status` | one JSON document; with `watch`, one per line until the caller leaves |
 | `GET /v1/logs?app=[&lines=][&since=][&follow=1]` | `hive logs --app APP` | a stream of events |
 | `GET /v1/check` | `hive check` | one JSON document |
 | `POST /v1/restart?app=` | `hive restart --app APP` | a stream of events |
-| `POST /v1/update?app=` | delegated receiver | one named automatic check, text response |
 | `POST /v1/shell?app=[&arg=...][&tty=1&rows=&cols=]` | `hive shell --app APP [-- COMMAND ...]` with one `arg` per word | `101`, then frames in both directions |
 | `POST /v2/preview?intent=` | `hive apply TARGET --dry-run` | preview event stream, accepts an absolute `config` path |
 | `POST /v2/apply?intent=` | `hive apply TARGET` | apply event stream, accepts `no-dns-check=1` |
@@ -303,9 +301,10 @@ Volume=/run/hive:/run/hive:ro
 ```
 
 A receiver with the Hive CLI can run `hive release update --signal --app web` or send a bodyless request
-over the socket. For the existing text or structured clients use
-`POST /v1/update?app=web` or `POST /v1/update/result?app=web`. The event
-stream ends with exit 0 only for a successful automatic check of web.
+over the socket. Use `POST /v2/update/signal?app=web` for text or
+`POST /v2/update/signal/result?app=web` for JSON with `app`, `ok` and
+`outcome`. The event stream ends with exit 0 only for a successful
+automatic check of web.
 The owner uses separate endpoints.
 
 - **Scope.** Each request can check one automatic app on the host. A receiver

@@ -8,11 +8,11 @@ import (
 
 func TestRejectUnsupportedSelectors(t *testing.T) {
 	w := start(t)
-	for _, path := range []string{wire.Update, wire.UpdateResult, wire.Restart, wire.RestartResult, wire.Apply, wire.PreviewApply, wire.Prune} {
+	for _, path := range []string{wire.Signal, wire.SignalResult, wire.Restart, wire.RestartResult, wire.Apply, wire.PreviewApply, wire.Prune} {
 		w.dial().send(post(path + "?group=demo")).head(400)
 	}
 	for _, query := range []string{"scope=group:demo", "group=%zz", "group;x=demo"} {
-		w.dial().send(post(wire.Update + "?" + query)).head(400)
+		w.dial().send(post(wire.Signal + "?" + query)).head(400)
 	}
 	for _, query := range []string{"scope=group:demo", "scope=group:", "scope=group:demo&scope=demo", "scope=group:bad/name", "scope=group:demo&group=demo"} {
 		w.dial().send(post(wire.Apply + "?intent=scoped&" + query)).head(400)

@@ -139,7 +139,7 @@ func TestAZoneIsNotToldTheApps(t *testing.T) {
 	// which is hive's and not this machine's. (The hive command refuses
 	// such a name itself; this is the service's answer to another client.)
 	var refused *client.Refused
-	_, err := client.New(w.socket).Stream(context.Background(), "POST", wire.Update, url.Values{"app": {"No_Such"}}, io.Discard, io.Discard)
+	_, err := client.New(w.socket).Stream(context.Background(), "POST", wire.Signal, url.Values{"app": {"No_Such"}}, io.Discard, io.Discard)
 	if !asRefused(err, &refused) || refused.Message != "A deployment signal must name exactly one app." {
 		t.Errorf("a zone, a name that no app can have: %v", err)
 	}

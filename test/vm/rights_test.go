@@ -399,8 +399,8 @@ find / -path /proc -prune -o -name 'hive.sock' -print 2>/dev/null`); got != "" {
 
 	// Any other client: the zone's own user on the machine, with curl. The
 	// answer is the stream that the hive command reads.
-	stream := m.must(t, `in-zone hooks curl -s --unix-socket /run/hive/hive.sock -X POST 'http://hive/v1/update?app=target'`)
-	if stream != `{"out":"target: no newer image\n"}`+"\n"+`{"exit":0}` {
+	stream := m.must(t, `in-zone hooks curl -s --unix-socket /run/hive/hive.sock -X POST 'http://hive/v2/update/signal?app=target'`)
+	if stream != `{"out":"target: up to date\n"}`+"\n"+`{"exit":0}` {
 		t.Errorf("the zone's user, with curl, was answered:\n%s", stream)
 	}
 
@@ -700,7 +700,7 @@ func rightsTakenAway(t *testing.T, m *machine) {
 	if got := m.must(t, `grep -v '^#' /etc/hive/zone-rights | grep . || true`); got != "" {
 		t.Errorf("after the right was taken away, the table gives:\n%s", got)
 	}
-	answer := m.must(t, fmt.Sprintf(`setpriv --reuid %d --regid %d --clear-groups curl -s --unix-socket /run/hive/hive.sock -X POST 'http://hive/v1/update?app=target'`, hooksID, hooksID))
+	answer := m.must(t, fmt.Sprintf(`setpriv --reuid %d --regid %d --clear-groups curl -s --unix-socket /run/hive/hive.sock -X POST 'http://hive/v2/update/signal?app=target'`, hooksID, hooksID))
 	if want := fmt.Sprintf(`{"error":"hive refuses the zone hooks (ID %d): the zone hooks may not ask for \"update\". No right on hive is given to it."}`, hooksID); answer != want {
 		t.Errorf("the zone hooks, without the right, was answered:\n%s\nwant:\n%s", answer, want)
 	}

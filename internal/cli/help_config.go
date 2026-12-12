@@ -49,8 +49,8 @@ Grant access
 
 Request a check
   Send an HTTP POST with an empty body over the socket.
-    /v1/update?app=APP          Stream the result for this app
-    /v1/update/result?app=APP   Receive JSON with app, ok and outcome
+    ` + wire.Signal + `?app=APP          Stream the result for this app
+    ` + wire.SignalResult + `?app=APP   Stream JSON with app, ok and outcome
 
   The receiver can also request JSON by adding --json to the command
   above. Requests are live. Each zone has a limit of 16 connections and

@@ -34,7 +34,7 @@ func (s *Server) askLong(ctx context.Context, uid int, command ...string) (stdou
 func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch r.URL.Path {
-	case wire.Update, wire.UpdateResult, wire.Signal, wire.SignalResult:
+	case wire.Signal, wire.SignalResult:
 		if len(q) != 1 || len(q["app"]) != 1 || !zone.ValidName(q.Get("app")) {
 			fail(w, http.StatusBadRequest, "A deployment signal must name exactly one app.")
 			return
@@ -83,23 +83,12 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request, name string) {
 			contact.Outcome = "busy"
 		}
 	}
-	if r.URL.Path == wire.UpdateResult || r.URL.Path == wire.SignalResult {
+	if r.URL.Path == wire.SignalResult {
 		out.result = &operationResult{App: name, Outcome: contact.Outcome}
 	} else if contact.Outcome == "busy" {
 		fmt.Fprintln(out.Err(), busy)
 	} else {
-		words := releaseWords(contact.Outcome)
-		if r.URL.Path == wire.Update {
-			// The deployed signal receiver interprets these prefixes.
-			// Keep them on its stream until it adopts structured results.
-			switch contact.Outcome {
-			case recovery.Current:
-				words = "no newer image"
-			case recovery.Restored:
-				words = "rolled back, verified image restored"
-			}
-		}
-		fmt.Fprintf(out.Out(), "%s: %s\n", name, words)
+		fmt.Fprintf(out.Out(), "%s: %s\n", name, releaseWords(contact.Outcome))
 	}
 	if contact.OK {
 		out.Exit(0)

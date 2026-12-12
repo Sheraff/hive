@@ -132,7 +132,7 @@ def native():
     old, other = invocation("web.service", "visitor"), invocation("outsider.service", "visitor")
     for message in ["POST /v1/restart?app=outsider", NATIVE + "&app=outsider",
                     "POST /v1/restart/result?app=web", "POST /v2/update/app?app=web",
-                    "POST /v1/update?app=web", "GET /v1/status", "GET /v1/logs?app=web",
+                    "POST /v2/update/signal?app=web", "GET /v1/status", "GET /v1/logs?app=web",
                     "POST /v1/shell?app=web", "POST /v2/apply?intent=all", "POST /v2/preview?intent=all"]:
         ask("dashboard", "hive", message, "403")
     assert invocation("web.service", "visitor") == old

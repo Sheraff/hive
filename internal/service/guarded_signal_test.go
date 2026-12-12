@@ -61,18 +61,15 @@ ExecStartPost=/usr/bin/sleep 5
 		}
 	}
 	if out, _, code := w.hive("release", "update", "--signal", "--app", "demo-clock"); code != 1 || out != "demo-clock: held, automatic updates paused\n" {
-		t.Fatalf("legacy reply: %d %q", code, out)
+		t.Fatalf("signal reply: %d %q", code, out)
 	}
-	// Installed receivers still use the legacy named endpoints. The
-	// installed right must narrow both of them without exposing peers.
-	for _, path := range []string{wire.Update, wire.UpdateResult} {
+	// A receiver learns only the requested app's outcome.
+	for _, path := range []string{wire.Signal, wire.SignalResult} {
 		var out, diag bytes.Buffer
 		code, err := client.New(w.socket).Stream(context.Background(), "POST", path, url.Values{"app": {"demo-clock"}}, &out, &diag)
 		if code != 1 || err != nil || diag.Len() != 0 || !strings.Contains(out.String(), "held") || strings.Contains(out.String(), "demo-graph") || strings.Contains(out.String(), "shared") {
 			t.Fatal(code, err, out.String(), diag.String())
 		}
-	}
-	for _, path := range []string{wire.Update, wire.UpdateResult, wire.Signal, wire.SignalResult} {
 		for _, query := range []string{"", "?app=demo-clock&app=demo-graph", "?app=demo-clock&action=retry", "?app=demo-clock&only=0"} {
 			conn := w.dial().send(post(path + query))
 			conn.head(400)

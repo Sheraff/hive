@@ -35,8 +35,8 @@ func TestGuardedUpdateOnly(t *testing.T) {
 			guardCmd(t, m, "owner hive release update --app one --zone apps", 2, "Choose exactly one target")
 			guardCmd(t, m, "owner hive release update --app two", 1, "has no Hive update policy")
 			guardCmd(t, m, "in-zone hooks podman exec asker /hive release update --app one", 1, "may not ask")
-			const post = "curl -sS --unix-socket /run/hive/hive.sock -X POST -w '[%{http_code}]' http://hive/v1/update"
-			// A stale owner client cannot accidentally check a zone.
+			const post = "curl -sS --unix-socket /run/hive/hive.sock -X POST -w '[%{http_code}]' http://hive/v2/update/signal"
+			// Owner requests cannot use the receiver endpoints.
 			for _, suffix := range []string{"?app=one", "/result?app=one"} {
 				guardCmd(t, m, "owner "+post+suffix, 0, "[400]", "Use hive release update", "as the owner")
 			}
@@ -78,7 +78,7 @@ func TestGuardedUpdateOnly(t *testing.T) {
 			m.runs(t, "timer checks the enrolled peer", "two", later)
 			// Real receivers speak these two routes directly. Neither
 			// response may disclose the rejected peer or the zone name.
-			for suffix, want := range map[string]string{"?app=two": "no newer image", "/result?app=two": "up_to_date"} {
+			for suffix, want := range map[string]string{"?app=two": "up to date", "/result?app=two": "up_to_date"} {
 				reply := guardCmd(t, m, "in-zone hooks "+post+suffix, 0, "[200]", want)
 				if strings.Contains(reply, "one") || strings.Contains(reply, "apps") {
 					t.Fatalf("receiver saw details of its peer: %s", reply)

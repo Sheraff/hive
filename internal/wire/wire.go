@@ -15,7 +15,6 @@
 //	POST /v2/update/zone[/result] ?zone=         automatic checks in one zone (owner)
 //	POST /v2/update/all[/result]                 automatic checks across zones (owner)
 //	POST /v2/update/signal[/result] ?app=        one automatic check (receiver)
-//	POST /v1/update[/result] ?app=               existing receiver protocol
 //	POST /v1/shell    ?app= &arg=... &tty=1 &rows= &cols=   101, then frames both ways
 //	GET  /v1/storage                             look.LiveStorage
 //	POST /v2/preview ?intent= &scope= &new-volume= &json=1 &config=    preview
@@ -63,8 +62,6 @@ const (
 	Signal        = "/v2/update/signal"
 	SignalResult  = "/v2/update/signal/result"
 	UpdateOnly    = "/v2/update/app"
-	UpdateResult  = "/v1/update/result"
-	Update        = "/v1/update"
 	Shell         = "/v1/shell"
 	Prune         = "/v1/prune"
 

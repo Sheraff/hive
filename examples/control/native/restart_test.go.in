@@ -46,7 +46,7 @@ func TestScopedRestart(t *testing.T) {
 	w.install(scopedGrant)
 	for _, path := range []string{
 		"/v1/restart/result?app=sso", "/v2/update/app?app=sso", scopedRequest + "&group=foo",
-		"/v1/restart", scopedRequest + "&app=worker", scopedRequest + "&x=y", scopedRequest + "&", "/v1/restart?app=worker", "/v1/update?app=sso",
+		"/v1/restart", scopedRequest + "&app=worker", scopedRequest + "&x=y", scopedRequest + "&", "/v1/restart?app=worker", "/v2/update/signal?app=sso",
 	} {
 		w.dial().send(post(path)).head(403)
 	}

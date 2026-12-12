@@ -236,7 +236,7 @@ func TestAChangeDoesNotWaitForUpdatesThatWait(t *testing.T) {
 				t.Fatal(code, msg)
 			}
 			w.caller.Store(ssoID)
-			third, fourth := w.dial().send(updateOf("sso")), w.dial().send(post(wire.UpdateResult+"?app=worker"))
+			third, fourth := w.dial().send(updateOf("sso")), w.dial().send(post(wire.SignalResult+"?app=worker"))
 			third.head(200)
 			fourth.head(200)
 			w.queued(ssoID, "sso", 1)
