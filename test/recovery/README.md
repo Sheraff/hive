@@ -5,7 +5,7 @@ configuration, data and secrets. Keep those two operations separate.
 
 ## Rehearse on disposable machines
 
-From the repository root, with Go, Git history including `d22c70d` and the
+From the repository root, with Go, a full Git clone and the
 [VM harness](../vm/vm.sh) prerequisites (Linux x86-64, KVM, QEMU, SSH and
 internet access for image pulls), choose a drill and run it as a regular user.
 
@@ -15,9 +15,15 @@ test/recovery/run.sh postgres            # PostgreSQL over a shared socket
 HIVE_RECOVERY_SCALE=1 test/recovery/run.sh  # also measure 6 and 24 apps
 ```
 
-The script builds the previous version from a Git archive and the candidate
-from the working tree, including local edits. It prints both SHA-256 digests.
-It uses two fresh Debian 13 disks in succession and discards the temporary
+The drills compare the first public Hive commit with the working tree,
+including local edits. They strip debug symbols from the baseline so setup
+replaces the executable even when both builds use the same source. Such a
+run tests replacement and recovery. To check a specific upgrade or use a
+shallow clone, set `HIVE_TEST_PREVIOUS` to the absolute path of a trusted,
+distinct Linux x86-64 Hive binary that supports the current CLI and release
+format. Check the SHA-256 digests printed by the drill.
+
+`run.sh` uses two fresh Debian 13 disks in succession and discards the temporary
 files and guests on exit. The reusable VM base and harness key stay in the
 cache. Use trusted code and images. QEMU's gateway can reach the developer
 machine's loopback. Never supply production archives or credentials to this
@@ -91,7 +97,7 @@ samples. Neither figure measures the entire host. Scaling adds idle workers
 across three zones to the recovered app, so the numbers describe management
 overhead under light load. Registry and DNS latency can affect `hive check`.
 
-An integrated run of `0f98bdc` on 2 vCPUs and 2 GiB produced the following
+An earlier integrated run on 2 vCPUs and 2 GiB produced the following
 medians in milliseconds and single memory samples in MiB. Other disposable
 guests ran at the same time. This is a feasibility check, not a latency
 guarantee. The dry run includes native preflight on the configured folder.
@@ -150,11 +156,10 @@ still available locally.
    cannot guarantee an exact repository digest reference is available.
    If a missing pin cannot be fetched, keep the compatible version and
    restore registry access before retrying.
-3. Before replacing Hive, run `./previous list --config "$config"` as the
-   owner against the complete deployed config. The tested previous version
-   parses locally. Apply and its preview both require matching protocols.
-   With this version and the step 9 binary, a mixed pair returns HTTP 404
-   in either direction. Keep the matching client and service together. Stop on any parse error. A successful parse alone
+3. Before replacing Hive, use the previous binary to parse the complete
+   deployed config as the owner. For versions with offline support run
+   `./previous list --offline --config "$config"`. Keep the matching client
+   and service together. Stop on any parse error. A successful parse alone
    cannot verify installed units or runtime compatibility. Keep all other
    features compatible and rehearse a restart on a disposable machine.
 4. Only then follow the binary rollback checklist. Preserve the pins while
@@ -171,10 +176,12 @@ and `hive wait --app notes --digest "$expected"`. Check the hold, data and clien
 route. Keep it held until the publisher and data are safe. Missing release
 records or image layers require their matching backups.
 
-Run `test/recovery/guarded.sh` separately to rehearse the unsafe transition
-and recovery with a held image and synthetic named-volume data in a
-disposable guest. This intentionally installs an incompatible binary only
-inside that guest.
+Run `test/recovery/guarded.sh` separately with two compatible builds. The
+disposable guest checks that the client detects a different service build,
+then verifies a held rollback across offline reboots. It must refuse a
+missing digest while the registry is unreachable, keep serving the data,
+and install the exact pin once the registry returns. After retirement, it
+checks the pinned image and named-volume data on another offline reboot.
 
 ## What to keep off the machine
 

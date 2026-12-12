@@ -214,12 +214,8 @@ Both apply routes require an explicit `intent`. Use `all` for the whole plan, `s
 
 Upgrade the CLI and service together. The former `/v1/apply` routes are retired. Pairing this build with the earlier v1 apply service or client returns HTTP 404. Verify with `hive version --service` before applying.
 
-In an isolated socket test with clients and services from d22c70d, 15922cd
-and eb4a85c, 134 mismatched calls each made one connection and failed
-without preflight or writes. The matched-version comparison covered 36
-commands, including guard refusals and JSON, before subsequent guidance
-edits. The service tests also reject old routes, invalid or repeated
-selectors, request bodies and attempts from delegated callers. Direct
+The service tests reject old routes, invalid or repeated selectors, request
+bodies and attempts from delegated callers before any changes. Direct
 socket users must update their paths and include the intent explicitly.
 
 A stream of events is one JSON object per line: `{"out":"..."}` for the command's standard output, `{"err":"..."}` for its error output, and `{"exit":N}` last. A refusal is an HTTP status other than 200 with `{"error":"a sentence"}`.

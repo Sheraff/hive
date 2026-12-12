@@ -70,15 +70,12 @@ def run(*cmd, data=b"", binary=False, deny=False):
     return p.stdout if binary else p.stdout.decode().strip()
 
 
-def shell_cmd(app, previous=False):
-    # The pinned previous CLI takes a positional app and forwards the rest.
-    if previous:
-        return [*HIVE, "shell", app]
+def shell_cmd(app):
     return [*HIVE, "shell", "--app", app, "--"]
 
 
-def shell(*cmd, previous=False, **kwargs):
-    return run(*shell_cmd("ledger", previous), *cmd, **kwargs)
+def shell(*cmd, **kwargs):
+    return run(*shell_cmd("ledger"), *cmd, **kwargs)
 
 
 def get():
@@ -97,36 +94,36 @@ def provision_key():
     run("install", "-m", "600", "fixture.key", "/etc/hive/secrets/ledger/verify.key")
 
 
-def apply(previous=False):
+def apply():
     run("chown", "-R", "owner:owner", str(CONFIG))
-    cmd = [*HIVE, "apply"] if previous else [*HIVE, "apply", "--all"]
+    cmd = [*HIVE, "apply", "--all"]
     run(*cmd, "--dry-run")
     run(*cmd)
 
 
-def identity(previous=False):
-    selector = ["ledger"] if previous else ["--app", "ledger"]
-    app = json.loads(run(*HIVE, "status", *selector, "--json"))["zones"][0]["apps"][0]
+def identity():
+    app = json.loads(run(*HIVE, "status", "--app", "ledger", "--json"))["zones"][0]["apps"][0]
     assert app["state"] == "running" and app["health"] == "healthy", app["state"]
     ids = (app["systemd"]["invocation"], app["container"]["id"], app["imageId"])
     assert all(ids), ids
     return ids
 
 
-def verify(binary, expected):
+def verify_binary(binary):
     installed = Path("/usr/local/bin/hive")
     pid = run("systemctl", "show", "hive.service", "-p", "MainPID", "--value")
     assert installed.read_bytes() == Path(binary).read_bytes() == Path(f"/proc/{pid}/exe").read_bytes()
-    if binary == "candidate":
-        versions = json.loads(run(*HIVE, "version", "--service", "--json"))
-        assert versions["match"] is True
-        assert versions["client"]["sha256"] == versions["service"]["sha256"] == hashlib.sha256(installed.read_bytes()).hexdigest()
+    versions = json.loads(run(*HIVE, "version", "--service", "--json"))
+    assert versions["match"] is True
+    assert versions["client"]["sha256"] == versions["service"]["sha256"] == hashlib.sha256(installed.read_bytes()).hexdigest()
+
+
+def verify(binary, expected):
+    verify_binary(binary)
     assert get() == expected
-    previous = binary == "previous"
-    preview = ["apply", "--dry-run"] if previous else ["apply", "--all", "--dry-run"]
-    assert "Nothing to change." in run(*HIVE, *preview)
+    assert "Nothing to change." in run(*HIVE, "apply", "--all", "--dry-run")
     print(binary, run(*HIVE, "check").splitlines()[-1])
-    return identity(previous)
+    return identity()
 
 
 def measure(count, zones):
@@ -166,21 +163,21 @@ def upgrade():
     unit = APP / "ledger.container"
     unit.write_text(IDLE)
     run("./previous", "setup", "--owner", "owner", "--config", str(CONFIG))
-    apply(previous=True)
+    apply()
     shell("python", "-c", """import sqlite3
 db = sqlite3.connect('/data/ledger.db')
 db.execute("CREATE TABLE entries(value TEXT)")
 db.execute("INSERT INTO entries VALUES ('seed')")
-db.commit()""", previous=True)
+db.commit()""")
     provision_key()
     unit.write_text(LIVE)
     (APP / "proxy.caddy").write_text("ledger.hive.test {\n import site\n reverse_proxy 127.0.0.1:20000\n}\n")
-    apply(previous=True)
+    apply()
     record = secrets.token_hex(16)
     shell("python", "-c", """import sqlite3,sys
 db = sqlite3.connect('/data/ledger.db')
 db.execute("UPDATE entries SET value=?", (sys.argv[1],))
-db.commit()""", record, previous=True)
+db.commit()""", record)
     expected = record + "/" + hmac.new(key, (SHARE / "token").read_bytes(), "sha256").hexdigest()
     original = verify("previous", expected)
     settings = Path("/etc/hive/hive.conf").read_bytes()

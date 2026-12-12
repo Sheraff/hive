@@ -12,16 +12,14 @@ if (( $# > 1 )); then echo "usage: $0 [sqlite|postgres]" >&2; exit 2; fi
 vm=test/vm/vm.sh
 tmp=$(mktemp -d)
 export HIVE_VM_NAME="recovery-$$"
-cleanup() {
-    "$vm" stop
-    rm -rf -- "$tmp"
-}
-trap cleanup EXIT
-mkdir "$tmp/old"
-git archive d22c70d -- go.mod go.sum main.go internal | tar -C "$tmp/old" -xf -
-(cd "$tmp/old" && go build -trimpath -buildvcs=false -o "$tmp/previous" .)
-go build -trimpath -buildvcs=false -o "$tmp/candidate" .
+trap 'rm -rf -- "$tmp"' EXIT
+test/recovery/previous.sh "$tmp"
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$tmp/candidate" .
 sha256sum "$tmp"/{previous,candidate}
+if cmp -s "$tmp/previous" "$tmp/candidate"; then
+    echo "Choose a previous binary different from the candidate." >&2
+    exit 1
+fi
 
 start() {
     "$vm" start
@@ -38,6 +36,11 @@ drill() {
     "$vm" ssh "cd /root/drill && python3 -u $script $1"
 }
 
+cleanup() {
+    "$vm" stop
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
 start
 "$vm" push "$tmp/previous" /root/drill/previous
 if [[ $script == guest.py ]]; then

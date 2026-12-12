@@ -255,8 +255,7 @@ done | sed 's|/overlay-containers/[0-9a-f]*/|/overlay-containers/<the container 
 
 // machine is the virtual machine and the config folder that is sent to it.
 type machine struct {
-	script      string // vm.sh
-	previousCLI bool   // TestGuardedDowngrade also installs the previous client.
+	script string // vm.sh
 	// name is the machine's own name for vm.sh (HIVE_VM_NAME).
 	name string
 	// The machine's network (vm.sh says why it has this shape).
@@ -569,9 +568,6 @@ func (m *machine) edit(t *testing.T, file string, change func(content string) st
 
 // apply reconciles the entire machine using the installed CLI.
 func (m *machine) apply() (out string, status int) {
-	if m.previousCLI {
-		return m.sh(hive + " apply")
-	}
 	return m.sh(hive + " apply --all")
 }
 

@@ -11,26 +11,29 @@ import (
 	"github.com/Sheraff/hive/internal/testkit"
 )
 
-// Run via test/recovery/guarded.sh. The old program is built from a
-// fixed Git revision. No live app, host config or actual data enter this test.
+// Run via test/recovery/guarded.sh with a compatible baseline.
+// No live app, host config or actual data enter this test.
 func TestGuardedDowngrade(t *testing.T) {
 	old := os.Getenv("HIVE_TEST_PREVIOUS")
 	if old == "" {
-		t.Skip("run test/recovery/guarded.sh with the previous source available")
+		t.Skip("run test/recovery/guarded.sh")
 	}
-	chain(t, step{"guarded downgrade, recovery and pinned downgrade", func(t *testing.T, m *machine) {
+	chain(t, step{"managed and pinned rollback without registry access", func(t *testing.T, m *machine) {
 		const previous = "/usr/local/bin/hive-test-previous"
 		if out, err := m.vm("push", old, previous).CombinedOutput(); err != nil {
 			t.Fatalf("sending previous build: %v %s", err, out)
 		}
 		m.must(t, "chmod 755 "+previous)
 		t.Log(m.must(t, "sha256sum "+previous+" "+fresh))
+		if _, status := m.sh("cmp -s " + previous + " " + fresh); status == 0 {
+			t.Fatal("choose a previous binary different from the candidate")
+		}
 		install := func(program string) {
 			t.Helper()
 			out := m.must(t, program+" setup")
 			testkit.Wants(t, "setup", out, "service answers")
 			m.must(t, "set -e; cmp "+program+" "+hive+"; cmp "+program+" /proc/$(systemctl show -p MainPID --value hive.service)/exe")
-			m.previousCLI = program == previous
+			guardCmd(t, m, "owner hive version --service --json", 0, `"match": true`)
 			t.Log("installed and running", program)
 		}
 		install(previous)
@@ -44,7 +47,7 @@ func TestGuardedDowngrade(t *testing.T) {
 		m.put(t, site, "one.hive.test {\n\timport site\n\treverse_proxy 127.0.0.1:20400\n}\n")
 		m.sendConfig(t)
 		m.applyOK(t)
-		m.must(t, asOwner+"owner hive shell one sh -ec 'echo proof-unchanged >/www/records/entry' </dev/null")
+		m.must(t, asOwner+"owner hive shell --app one -- sh -ec 'echo proof-unchanged >/www/records/entry' </dev/null")
 		proof := func(when string) {
 			t.Helper()
 			if got := m.https(t, "one.hive.test", "/records/entry"); !strings.Contains(got, "proof-unchanged") || !strings.HasSuffix(got, "[200]") {
@@ -55,38 +58,16 @@ func TestGuardedDowngrade(t *testing.T) {
 		}
 		proof("original ordinary app")
 		stable := m.started(t, "apps", "one")
-		// A mismatched client must be refused even for an ordinary app
-		// with a genuinely actionable plan. Check both directions.
+		// Compatible builds can speak the same protocol. Verify that a
+		// mismatched client detects the running service in both directions.
 		const candidate = "/usr/local/bin/hive-test-current"
 		m.must(t, "install -m 755 "+fresh+" "+candidate)
-		m.put(t, adoptionUnit, strings.Replace(original, "[Container]", "[Container]\nEnvironment=HIVE_DRILL=pending", 1))
-		m.sendConfig(t)
-		refuseMixed := func(client string) {
-			t.Helper()
-			// Both clients must accept their own command line and reach the socket.
-			installedApply, mixedApply := "apply --all", "apply"
-			if m.previousCLI {
-				installedApply, mixedApply = mixedApply, installedApply
-			}
-			guardCmd(t, m, "owner hive "+installedApply+" --dry-run", 0, "one.container")
-			for _, request := range []string{mixedApply + " --dry-run", mixedApply} {
-				guardCmd(t, m, "owner "+client+" "+request, 1, "404")
-			}
-			guardCmd(t, m, "owner hive "+installedApply+" --dry-run", 0, "one.container")
-			m.must(t, "test -f "+unit+" && ! grep -F HIVE_DRILL "+unit)
-			if m.started(t, "apps", "one") != stable {
-				t.Fatal("mismatched client changed the running app")
-			}
-		}
-		refuseMixed(candidate)
+		guardCmd(t, m, "owner "+candidate+" version --service --json", 1, `"match": false`)
 		install(fresh)
-		refuseMixed(previous)
-		m.put(t, adoptionUnit, original)
-		m.sendConfig(t)
+		guardCmd(t, m, "owner "+previous+" version --service --json", 1, `"match": false`)
 		if m.started(t, "apps", "one") != stable {
 			t.Fatal("binary upgrade changed the live app")
 		}
-		guardCmd(t, m, "owner hive version --service --json", 0, `"match": true`)
 		guardCmd(t, m, "owner hive apply --all --dry-run", 0, "Nothing to change.")
 		m.put(t, adoptionUnit, strings.Replace(original, "AutoUpdate=registry\n", "", 1))
 		m.put(t, adoptionConf, guardedConf)
@@ -111,35 +92,18 @@ func TestGuardedDowngrade(t *testing.T) {
 		m.must(t, "systemctl disable --now hive-test-registry.service")
 		offline()
 		stable = m.started(t, "apps", "one")
-		guardCmd(t, m, "owner "+previous+" apply --dry-run", 1, "404")
-		guardCmd(t, m, "owner "+previous+" list --config "+configDir, 1, "[updates]")
-		// Deliberately ignore the incompatible local parse to measure the
-		// failure. Never do this on an installed system.
+		guardCmd(t, m, "owner "+previous+" list --offline --config "+configDir, 0, source)
 		install(previous)
 		if m.started(t, "apps", "one") != stable {
 			t.Fatal("downgrade restarted the app")
 		}
-		proof("unsupported binary before reboot")
-		for _, cmd := range []string{"status one", "apply --dry-run"} {
-			out, status := m.sh(asOwner + "owner hive " + cmd + " 2>&1")
-			t.Logf("after downgrade hive %s -> %d\n%s", cmd, status, out)
-			if status == 0 || !strings.Contains(out, "[updates]") {
-				t.Fatal("old service accepted guarded declaration")
-			}
-		}
+		proof("held rollback before reboot")
+		guardCmd(t, m, "owner hive apply --all --dry-run", 0, "Nothing to change.")
 		m.restart(t)
 		offline()
-		out := m.must(t, "in-zone apps systemctl --user show one.service -p ActiveState -p Result; journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=one.service -n 25")
-		t.Logf("old binary after reboot:\n%s", out)
-		got := m.https(t, "one.hive.test", "/records/entry")
-		t.Log("through Caddy", got)
-		if !strings.HasSuffix(got, "[502]") || !strings.Contains(out, "Result=exec-condition") || !strings.Contains(out, "ActiveState=inactive") {
-			t.Fatal("expected incompatible selector to block startup")
-		}
-		m.runs(t, "ordinary sibling after incompatible reboot", "two", two)
+		proof("held offline reboot on previous Hive")
 		m.must(t, "cmp /root/verified-release "+adoptionRecord)
 		install(fresh)
-		guardCmd(t, m, "owner hive version --service --json", 0, `"match": true`)
 		guardCmd(t, m, "owner hive apply --app one --dry-run", 0)
 		guardCmd(t, m, "owner hive restart --app one --json", 0, `"outcome": "restarted"`)
 		guardCmd(t, m, "owner hive wait --app one --digest "+saved.CurrentDigest+" --timeout 15s --json", 0, `"matched": true`)
@@ -172,13 +136,13 @@ func TestGuardedDowngrade(t *testing.T) {
 		guardCmd(t, m, "owner hive wait --app one --digest "+saved.CurrentDigest+" --timeout 15s --json", 0, `"matched": true`)
 		m.must(t, "set -e; grep -F 'Image="+saved.Pin+"' "+unit+"; ! grep -F 'hive select-release' "+unit)
 		guardCmd(t, m, "owner hive release retire --app one --json", 0, `"outcome": "retired"`)
-		guardCmd(t, m, "owner "+previous+" list --config "+configDir, 0, "one.hive.test")
+		guardCmd(t, m, "owner "+previous+" list --offline --config "+configDir, 0, saved.Pin)
 		install(previous)
-		guardCmd(t, m, "owner hive apply --dry-run", 0, "Nothing to change.")
+		guardCmd(t, m, "owner hive apply --all --dry-run", 0, "Nothing to change.")
 		m.restart(t)
 		offline()
 		proof("pinned offline reboot on old Hive")
 		m.must(t, "test -f "+adoptionRecord+".retired && test ! -f "+adoptionRecord)
-		t.Log("verified pin and named-volume data survived reboot with the legacy binary offline")
+		t.Log("verified pin and named-volume data survived reboot with the previous build offline")
 	}})
 }

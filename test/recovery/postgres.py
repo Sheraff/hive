@@ -7,7 +7,7 @@ import shutil
 import sys
 import time
 
-from guest import CONFIG, HIVE, SHARE, apply, prepare, run, shell_cmd
+from guest import CONFIG, HIVE, SHARE, apply, prepare, run, shell_cmd, verify_binary
 
 # Same public image on both machines. No listener on TCP, even during setup.
 IMAGE = "docker.io/library/postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
@@ -77,8 +77,8 @@ SELECT count(*) FROM pg_constraint WHERE conrelid='books'::regclass AND contype=
 """
 
 
-def sql(text, previous=False):
-    return run(*shell_cmd("reader", previous), "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
+def sql(text):
+    return run(*shell_cmd("reader"), "psql", "-XAtq", "-v", "ON_ERROR_STOP=1",
                "-c", text)
 
 
@@ -98,46 +98,44 @@ def provision(binary, uid):
     run("install", "-d", "-m", "700", "/etc/hive/secrets/books-db")
     run("install", "-m", "600", "/dev/null", "/etc/hive/secrets/books-db/init")
     Path("/etc/hive/secrets/books-db/init").write_text(secrets.token_hex(16))
-    previous = binary == "previous"
-    apply(previous)
-    print("PostgreSQL", sql("SHOW server_version", previous))
-    assert sql("SHOW server_version_num", previous).startswith("17")
+    verify_binary(binary)
+    apply()
+    print("PostgreSQL", sql("SHOW server_version"))
+    assert sql("SHOW server_version_num").startswith("17")
 
 
-def inspect(previous=False):
+def inspect():
     apps = json.loads(run(*HIVE, "status", "--json"))["zones"][0]["apps"]
     assert sorted(a["name"] for a in apps) == ["books-db", "reader"]
     assert all(a["systemd"]["invocation"] and a["container"]["id"] and a["imageId"] for a in apps)
     assert all(a["state"] == "running" and a["health"] == "healthy" for a in apps)
-    assert sql("SELECT inet_client_addr() IS NULL", previous) == "t" and sql("SHOW listen_addresses", previous) == ""
-    assert run(*shell_cmd("reader", previous), "cat", "/library/fixture") == Path("fixture").read_text()
-    error = run(*shell_cmd("reader", previous), "touch", "/library/must-not-write", deny=True)
+    assert sql("SELECT inet_client_addr() IS NULL") == "t" and sql("SHOW listen_addresses") == ""
+    assert run(*shell_cmd("reader"), "cat", "/library/fixture") == Path("fixture").read_text()
+    error = run(*shell_cmd("reader"), "touch", "/library/must-not-write", deny=True)
     assert "Read-only file system" in error, error
     return {a["name"]: (a["systemd"]["invocation"], a["container"]["id"], a["imageId"]) for a in apps}
 
 
-def check_data(previous=False):
-    assert sql(SUMMARY, previous) == Path("expected").read_text()
-    assert sql("SELECT count(*) FROM authors", previous) == "100"
+def check_data():
+    assert sql(SUMMARY) == Path("expected").read_text()
+    assert sql("SELECT count(*) FROM authors") == "100"
     print("PASS matching data, foreign key, sequence and library view")
 
 
 def upgrade():
     Path("fixture").write_text(secrets.token_hex(16))
     provision("previous", 1000)
-    sql(SQL, previous=True)
-    original = inspect(previous=True)
-    baseline = sql(SUMMARY, previous=True)
+    sql(SQL)
+    original = inspect()
+    baseline = sql(SUMMARY)
     assert baseline.startswith("80000|80000|") and baseline.endswith("80000|t\n1"), baseline
     Path("expected").write_text(baseline)
     for binary in ("candidate", "previous", "candidate"):
         run("./" + binary, "setup")
-        previous = binary == "previous"
-        assert inspect(previous) == original
-        check_data(previous)
-        if binary == "candidate":
-            run(*HIVE, "version", "--service")
-            assert not json.loads(run(*HIVE, "apply", "--all", "--dry-run", "--json"))["changes"]
+        verify_binary(binary)
+        assert inspect() == original
+        check_data()
+        assert not json.loads(run(*HIVE, "apply", "--all", "--dry-run", "--json"))["changes"]
     print("PASS upgrade, downgrade, upgrade with same container IDs and invocations")
     dump = run(*shell_cmd("books-db"), "pg_dump", "--format=custom", "--no-owner",
                "--no-acl", "postgres", binary=True)
