@@ -336,7 +336,7 @@ func checkReleases(d *plan.Desired, store recovery.Store) (refusals, notes []str
 			if r.Pending != "" {
 				refusals = append(refusals, a.Name+": keep the same image source. "+r.Guidance())
 			} else if a.RecoveryPin != r.Pin() {
-				refusals = append(refusals, fmt.Sprintf("%s: retained managed release for %s. To change source or leave the policy, first pin Image=%s without AutoUpdate or [updates], apply, then run hive release status --app %s --retire.", a.Name, r.Source, r.Pin(), a.Name))
+				refusals = append(refusals, fmt.Sprintf("%s: retained managed release for %s. To change source or leave the policy, first pin Image=%s without AutoUpdate or [updates], apply, then run hive release retire --app %s.", a.Name, r.Source, r.Pin(), a.Name))
 			} else {
 				notes = append(notes, fmt.Sprintf("%s: replacing the managed unit requires the exact pin in the local store. Apply pulls it by digest if missing. Preview does not contact the registry.", a.Name))
 			}

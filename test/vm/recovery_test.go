@@ -244,7 +244,7 @@ in-zone apps test ! -w `+record+` && in-zone hooks test ! -r `+record)
 	original := managedRegistryApp("one", portOne, 18)
 	m.put(t, unit, strings.Replace(original, source, registryAt+"/different:latest", 1))
 	m.sendConfig(t)
-	guardCmd(t, m, "owner hive apply --all --dry-run", 1, "retained managed release", info.Pin)
+	guardCmd(t, m, "owner hive apply --all --dry-run", 1, "retained managed release", info.Pin, "hive release retire --app one")
 	guardCmd(t, m, "owner hive release update --app one", 1, "installed unit is missing or differs")
 	m.runs(t, "blocked source switch", "one", one)
 

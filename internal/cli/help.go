@@ -10,6 +10,7 @@ Inspect
   hive logs --app APP -n 50                Read recent messages
   hive diagnose --app APP --path /         Test GET / through the local proxy
   hive release status --app APP            See saved images and update rules
+  hive shell --app APP -- id               Run a command inside the container
 
 Prepare a change
   hive new --help                          Learn how to add an app
