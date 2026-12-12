@@ -22,6 +22,10 @@ on:
         description: Optional startup check inside the image, e.g. 8080/internal/health
         type: string
         default: ''
+      notify:
+        description: Request an update check when HIVE_UPDATER_URL is set
+        type: boolean
+        default: true
       self-update:
         description: Only the updater itself can acknowledge a request before restarting
         type: boolean
@@ -124,7 +128,7 @@ jobs:
   # No checkout, package access or third-party actions in the job that can mint a token.
   tell:
     needs: image
-    if: vars.HIVE_UPDATER_URL != ''
+    if: inputs.notify && vars.HIVE_UPDATER_URL != ''
     runs-on: ubuntu-latest
     permissions:
       id-token: write

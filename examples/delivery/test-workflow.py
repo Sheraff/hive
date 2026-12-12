@@ -137,6 +137,15 @@ class Workflow(unittest.TestCase):
         self.assertIn("build -f Dockerfile", log)
         self.assertIn("http://127.0.0.1:8080/ready", log)
 
+    def test_manual_updates(self):
+        (self.root / "Dockerfile").touch()
+        for mode in [(), ("--shared", "Team/hive@" + sha)]:
+            with self.subTest(mode=mode):
+                _, caller, output = self.draft("--updates", "manual", *mode)
+                self.assertEqual(caller["jobs"]["deploy"]["with"]["notify"], "false")
+                self.assertIn("publish without notifying Hive", output)
+                self.assertIn("--health /internal/health --updates manual", output)
+
     def test_draft_refusals(self):
         self.draft(valid=False)
         (self.root / "Containerfile").touch()
@@ -208,7 +217,9 @@ esac
         self.assertEqual(image["steps"][0]["with"]["persist-credentials"], "false")
         self.assertEqual(tell["permissions"], {"id-token": "write"})
         self.assertEqual(tell["needs"], "image")
-        self.assertEqual(tell["if"], "vars.HIVE_UPDATER_URL != ''")
+        notify = config["on"]["workflow_call"]["inputs"]["notify"]
+        self.assertEqual((notify["type"], notify["default"]), ("boolean", "true"))
+        self.assertEqual(tell["if"], "inputs.notify && vars.HIVE_UPDATER_URL != ''")
         self.assertEqual(len(tell["steps"]), 1)
         self.assertNotIn("uses", tell["steps"][0])
 

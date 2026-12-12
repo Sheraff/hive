@@ -16,6 +16,8 @@ p.add_argument("--port", required=True, type=int, help="HTTP port in the contain
 p.add_argument("--app", help="defaults to lowercase repository name")
 p.add_argument("--health", default="/internal/health", help="HTTP path for wget in CI and Hive")
 p.add_argument("--branch", default="main", help="served branch (default main, GHCR tag always :main)")
+p.add_argument("--updates", choices=("automatic", "manual"), default="automatic",
+               help="manual skips notifications and requests owner-only updates in hive new")
 recipes = ("Containerfile", "Dockerfile")
 p.add_argument("--file", choices=recipes, help="required if both exist")
 p.add_argument("--shared", metavar="OWNER/REPO@SHA", help="use a reviewed 40-digit Hive pin instead of a copy")
@@ -97,6 +99,8 @@ jobs:
       file: {files[0]}
       probe: '{args.port}{args.health}'
 """
+if args.updates == "manual":
+    caller += "      notify: false\n"
 out = Path.cwd() if args.install else Path(tempfile.mkdtemp(prefix="hive-delivery-", dir="/tmp"))
 workflows = (out / deploy).parent
 if workflows.parent.is_symlink():
@@ -126,9 +130,13 @@ else:
     print(f"Review .github/workflows in this draft and copy into {args.repository}. Check for existing publishers.")
 if args.shared:
     print("Public callers need a public workflow. Check access and inputs. Only the pin format was checked.")
-print(f"Push to {args.branch} with HIVE_UPDATER_URL unset. Confirm the zone can pull {image}.")
+if args.updates == "manual":
+    print(f"Push to {args.branch} to publish without notifying Hive. Confirm the zone can pull {image}.")
+else:
+    print(f"Push to {args.branch} with HIVE_UPDATER_URL unset. Confirm the zone can pull {image}.")
 print("After publication, run these as the owner on the host for an existing zone.")
-print(f"hive new --app {app} --zone {args.zone} --image {image} --port {args.port} --health {args.health}{ingress}")
+updates = " --updates manual" if args.updates == "manual" else ""
+print(f"hive new --app {app} --zone {args.zone} --image {image} --port {args.port} --health {args.health}{ingress}{updates}")
 print("hive validate")
 print(f"hive apply --app {app} --dry-run")
 print(f"Review the plan before running hive apply --app {app}. Then run the Actions summary check for both commit and digest.")

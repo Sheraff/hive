@@ -26,6 +26,7 @@ The first line names a fresh directory under `/tmp`. Review its `.github/workflo
 
 Both modes print the matching `hive new` command and a scoped preview.
 
+- For owner-only updates, pass `--updates manual`. The caller publishes images without notifying Hive, and the printed `hive new` command sets the manual policy on the host. For a shared workflow choose a revision that accepts `notify`.
 - By default it copies Hive's current `deploy.yml`. Add `--shared "Team/hive@$HIVE_SHA"` for only the caller. Supply a reviewed, pushed 40-character commit. The helper checks the pin format. Check access and workflow inputs separately.
 - Use `--app notes` if the lowercase repository name is unsuitable. `--branch release/v2` sets both the trigger and served branch. The tag stays `:main`. Choose `--file Dockerfile` if both build files exist. The helper selects root build files. A manual caller can set `file: server/Dockerfile`. The build context stays at the repository root, including for `COPY` paths.
 - Omit the hostname option for no ingress. Use `--public demo.example.com` for public routing or `--private` with a configured private hostname. The startup check defaults to `/internal/health`. If CI fails there, check `wget`, UID 1000 and the read-only root. Set `--health /ready` to change the path in both places. Apps requiring runtime secrets or other services need a tailored check.
@@ -52,6 +53,7 @@ The build runs at the repository root. It receives the app commit as the `REVISI
 | `file` | Defaults to `Dockerfile`. The demo uses `Containerfile`. |
 | `probe` | Optional `port/path` for a startup check before pushing. The example uses `8080/internal/health`. |
 | `fetch-depth` | Defaults to one commit. Use `0` for a build using the full Git history. |
+| `notify` | Defaults to true. Set `notify: false` under `with` to skip the update request even when `HIVE_UPDATER_URL` is set. |
 | `self-update` | Defaults to false. Enable only for the receiver itself, which replies before restarting. |
 
 The probe starts the image as UID and GID 1000 with a read-only root and no capabilities. It uses `wget` inside the container. Keep the probe and Hive's `--port` and `--health` aligned. For an app that requires a database or mounted secrets at startup, omit the probe and run suitable tests in the caller before the deploy job.
@@ -99,8 +101,9 @@ The job can pass even if the app is held or the update later fails.
 [Verify the running build](#check-the-live-revision) separately.
 
 Verify the installed service first. Older implementations could update the
-whole zone. For `manual`, pinned or unmanaged apps leave the notification
-variable unset. To keep an automatic release out of the timer and signals,
+whole zone. For `manual`, pinned or unmanaged apps set `notify: false`.
+This skips the notification job. The host's update policy still determines
+what its timer can install. To keep an automatic release out of the timer and signals,
 [hold the app](../../docs/recovery.md) before publication. An explicit
 owner request (`hive release update --app demo`) can deploy even while held.
 
