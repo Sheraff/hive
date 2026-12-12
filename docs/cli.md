@@ -7,13 +7,27 @@ same page. See `hive help rollout` for a deployment walkthrough.
 
 ## Terminal output
 
-On an interactive terminal, `status`, `list` and `history` fit their tables
-to the window. Extra fields appear beneath each row. Only `status --watch`
-redraws the screen. Set `NO_COLOR` to any nonempty value to turn off styling
-while keeping that layout and redraw. Use `--plain` on any command to get
-full text tables with no styling or redraw, even in a pseudo-terminal.
+On an interactive terminal, start with the outcome and the app or zone
+it concerns. Cyan marks section headings and commands. Green marks a
+confirmed success, amber calls for attention and red flags a failure or
+refusal. The words carry the same meaning without color. **Next steps**
+explains what each suggested command will tell you or change.
 
-Hive uses plain text for redirected output, an unset or empty `TERM`,
+Help, reports and tables adapt to the window. When space is tight,
+`status`, `list` and `history` put extra fields beneath each row.
+Hive keeps paths, digests and suggested commands intact for copying.
+In `status --app notes`, **Runtime** shows the live networks Podman
+reports. **Configuration** lists the declared networks, ports, hostnames
+and mounts.
+
+Only `status --watch` redraws the screen. Set `NO_COLOR` to any nonempty
+value to turn off styling while keeping that layout and redraw. Use `--plain`
+on any command for fixed text without styling or redraw, even in a
+pseudo-terminal.
+
+Hive checks standard output and standard error separately. Redirecting
+one leaves the other interactive. Hive uses plain text for redirected
+output, an unset or empty `TERM`,
 `TERM=dumb`, or a nonempty `CODEX_THREAD_ID`. It also uses plain text if
 any of `CODEX_CI`, `GEMINI_CLI`, `CLAUDECODE`, `CI`, `GITHUB_ACTIONS`,
 `GITLAB_CI`, `BUILDKITE`, `TF_BUILD` or `CIRCLECI` is `1` or `true`.

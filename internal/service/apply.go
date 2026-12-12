@@ -92,7 +92,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.DryRun {
-		out := newStream(w)
+		out := newStream(w, r)
 		out.Exit(reconcile.Apply(s.host(r.Context(), out), req))
 		return
 	}
@@ -115,13 +115,14 @@ func (s *Server) change(w http.ResponseWriter, r *http.Request, verb string, per
 		s.known.changed()
 		s.gate.changed()
 	}
-	out := newStream(w)
+	out := newStream(w, r)
 	if len(going) > 0 {
 		progress := out.Out()
 		if r.URL.Query().Has(wire.JSON) {
 			progress = out.Err()
 		}
-		fmt.Fprintf(progress, "hive %s waits for %s to end, and begins then. No other update and no restart begins meanwhile.\n", verb, strings.Join(going, ", and for "))
+		message := fmt.Sprintf("hive %s waits for %s to end, and begins then. No other update and no restart begins meanwhile.", verb, strings.Join(going, ", and for "))
+		fmt.Fprintln(progress, look.Muted(progress, look.Prose(progress, message, 0)))
 		select {
 		case <-idle:
 		case <-r.Context().Done():

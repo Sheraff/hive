@@ -31,7 +31,11 @@ type diagnosis struct {
 	Hostnames  []string      `json:"hostnames,omitempty"`
 	Release    *look.Release `json:"release,omitempty"`
 	Route      *routeCheck   `json:"route,omitempty"`
+
+	latestCheckFailed bool
 }
+
+const latestCheckWarning = "The most recent health check failed."
 
 type routeCheck struct {
 	Host     string `json:"host,omitempty"`
@@ -99,6 +103,7 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 	a := z.Apps[0]
 	d.Time, d.Zone, d.Quadlet = p.Time, z.Name, a.Quadlet
 	d.State, d.Health, d.Restarts = a.State, a.Health, a.Restarts
+	d.latestCheckFailed = a.LatestCheckFailed()
 	d.Release = a.Release
 	var proxyProblem string
 	if detail := a.Detail; detail != nil {
@@ -273,6 +278,8 @@ func (d *diagnosis) finish() {
 // Name only an observed runtime state. A failed configuration or route
 // check does not imply a failed container, and a stale sample is inconclusive.
 func (d diagnosis) print(w io.Writer) {
+	_, interactive := w.(look.Terminal)
+	warnProbe := interactive && d.Health == "healthy" && d.latestCheckFailed
 	target, state := d.App, strings.ToUpper(d.State)
 	if d.Zone != "" {
 		target = d.Zone + "/" + target
@@ -281,6 +288,7 @@ func (d diagnosis) print(w io.Writer) {
 		state = "UNKNOWN"
 	}
 	var message, health string
+	meaning := "UNKNOWN"
 	for _, c := range d.Checks {
 		if c.Part == "health" && c.OK {
 			health = c.What
@@ -290,6 +298,14 @@ func (d diagnosis) print(w io.Writer) {
 		}
 		if c.Part == "zone" || c.Part == "runtime" && d.State == look.Running {
 			state = "UNKNOWN"
+		}
+		// A skipped request and an unfinished probe leave the answer open.
+		// Configuration and route failures matter even on a healthy app.
+		switch {
+		case c.Part == "config", c.Part == "proxy", c.Part == "route" && d.RouteState == "failed",
+			c.Part == "health" && d.Health == "unhealthy",
+			c.Part == "updates" && (d.Release == nil || !d.Release.InProgress):
+			meaning = "FAILED"
 		}
 		if message == "" {
 			switch c.Part {
@@ -305,6 +321,9 @@ func (d diagnosis) print(w io.Writer) {
 				message = "Hive could not verify the installed routes."
 			case "route":
 				message = "The local HTTPS check did not pass."
+				if interactive && d.RouteState == "skipped" {
+					message = "The local HTTPS check was skipped."
+				}
 			default:
 				message = "Hive could not inspect the app."
 			}
@@ -312,35 +331,74 @@ func (d diagnosis) print(w io.Writer) {
 	}
 	if r := d.Release; r != nil && (r.Pending || r.RecoveryRequired) && !r.InProgress {
 		message = "Recovery required."
+		meaning = "FAILED"
 	}
 	if message == "" {
 		message = health
+		if warnProbe {
+			message = latestCheckWarning
+		}
 	}
-	look.Headline(w, state, target, message)
-	fmt.Fprintln(w)
+	if state == "FAILED" {
+		meaning = "FAILED"
+	} else if d.OK && state == "RUNNING" && d.Health == "healthy" && !warnProbe {
+		meaning = "HEALTHY"
+	}
+	look.HeadlineAs(w, state, target, message, meaning)
+	var fields [][2]string
+	add := func(part, text string) {
+		if interactive {
+			fields = append(fields, [2]string{part, text})
+		} else {
+			fmt.Fprintln(w, text)
+		}
+	}
+	if !interactive {
+		fmt.Fprintln(w)
+	}
 	for _, c := range d.Checks {
 		switch {
 		case c.Part == "route" && !c.OK:
 			if d.RouteState == "skipped" {
-				fmt.Fprintln(w, "Local HTTPS check skipped.", strings.TrimPrefix(c.Problem, "Skipped. "))
+				add(c.Part, look.Warning(w, "Local HTTPS check skipped. "+strings.TrimPrefix(c.Problem, "Skipped. ")))
 			} else {
-				fmt.Fprintf(w, "GET https://%s%s through the local proxy failed. %s\n", d.Route.Host, d.Route.Path, c.Problem)
+				add(c.Part, look.Bad(w, fmt.Sprintf("GET https://%s%s through the local proxy failed. %s", d.Route.Host, d.Route.Path, c.Problem)))
 			}
 		case !c.OK:
-			fmt.Fprintln(w, c.Problem)
+			add(c.Part, look.Bad(w, c.Problem))
 			if c.Part == "updates" && d.Release != nil && d.Release.Held {
-				fmt.Fprintln(w, updatePolicy(d.Release.Policy, !d.Release.Local))
+				add("", updatePolicy(d.Release.Policy, !d.Release.Local))
 			}
 		case c.Part == "runtime":
 			if d.Restarts > 0 {
-				fmt.Fprintf(w, "Automatic restarts   %d\n", d.Restarts)
+				add(c.Part, fmt.Sprintf("Automatic restarts   %d", d.Restarts))
+			}
+		case c.Part == "health" && warnProbe:
+			if !d.OK {
+				add(c.Part, look.Warning(w, latestCheckWarning))
 			}
 		case c.What != message:
-			fmt.Fprintln(w, c.What)
+			add(c.Part, c.What)
 		}
 	}
 	if d.Route == nil {
-		fmt.Fprintln(w, "Local HTTPS check skipped. No --path supplied. Hive made no HTTPS request.")
+		add("route", look.Muted(w, "Local HTTPS check skipped. No --path supplied. Hive made no HTTPS request."))
+	}
+	if len(fields) > 0 {
+		look.Section(w, "Checks", "")
+		describeFields(w, fields)
 	}
 	printSuggestions(w, d.Next)
+}
+
+// Only flow explanatory prose. Identifiers, digests and paths use Fields directly.
+func describeFields(w io.Writer, fields [][2]string) {
+	width := 0
+	for _, field := range fields {
+		width = max(width, len(field[0]))
+	}
+	for i := range fields {
+		fields[i][1] = look.Prose(w, fields[i][1], width+4)
+	}
+	look.Fields(w, fields)
 }

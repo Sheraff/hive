@@ -29,6 +29,8 @@
 // A stream is what a command prints, as it prints it: lines of JSON, each
 // an Event, the last one with the exit status. An answer that is not 200
 // (or 101) is {"error": "..."}, a sentence for the person who asked.
+// For human-readable operations the CLI can request a terminal layout
+// independently for each stream. These optional headers only affect text.
 //
 // The service learns who calls from the kernel, when the connection is
 // made, and decides by that alone (package rights). Nothing in a request
@@ -40,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 )
 
 // Socket is where the service listens. systemd makes the socket and keeps
@@ -71,6 +74,22 @@ const (
 	UpdateZone       = "/v2/update/zone"
 	UpdateZoneResult = "/v2/update/zone/result"
 )
+
+// The header value is the width in columns, optionally followed by
+// ";color". An absent header requests the original plain text.
+const (
+	StdoutTerminal = "Hive-Stdout-Terminal"
+	StderrTerminal = "Hive-Stderr-Terminal"
+)
+
+// TextOperation excludes logs, deployment signals and structured replies.
+func TextOperation(path string, q url.Values) bool {
+	switch path {
+	case PreviewApply, Apply, Prune, Restart, UpdateAll, UpdateZone:
+		return !q.Has(JSON)
+	}
+	return false
+}
 
 // Error is the body of an answer that is not a success.
 type Error struct {

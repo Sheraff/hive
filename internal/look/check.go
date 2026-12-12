@@ -53,6 +53,10 @@ func (r Report) PrintFailures(w io.Writer) {
 }
 
 func (r Report) print(w io.Writer, all bool) {
+	if t, ok := w.(Terminal); ok {
+		r.terminal(t, all)
+		return
+	}
 	failed := 0
 	for _, c := range r.Checks {
 		mark := "ok  "
@@ -75,5 +79,58 @@ func (r Report) print(w io.Writer, all bool) {
 		fmt.Fprintf(w, "%d checks, all hold.\n", len(r.Checks))
 	default:
 		fmt.Fprintf(w, "%d checks, %d FAILED.\n", len(r.Checks), failed)
+	}
+}
+
+// Keep the service's order within each group. A long run of passing checks
+// should never push the first failure off the screen.
+func (r Report) terminal(t Terminal, all bool) {
+	n, failed := len(r.Checks), 0
+	for _, c := range r.Checks {
+		if !c.OK {
+			failed++
+		}
+	}
+	switch {
+	case n == 0:
+		Headline(t, "UNKNOWN", "HOST", "Nothing was checked.")
+		return
+	case failed > 0:
+		Headline(t, "FAILED", "HOST", fmt.Sprintf("%d of %d checks failed.", failed, n))
+	case n == 1:
+		Headline(t, "OK", "HOST", "One check passed.")
+	default:
+		Headline(t, "OK", "HOST", fmt.Sprintf("All %d checks passed.", n))
+	}
+	if failed > 0 || all {
+		fmt.Fprintln(t)
+	}
+	group := func(passed bool, mark string) {
+		for _, c := range r.Checks {
+			if c.OK != passed {
+				continue
+			}
+			fmt.Fprintf(t, "  %s  %s\n", mark, Prose(t, Bold(t, c.Part)+"  "+c.What, 8))
+			if !c.OK {
+				// Problems can contain inline commands and multiline diagnostics.
+				fmt.Fprintln(t, "        "+Bad(t, strings.ReplaceAll(c.Problem, "\n", "\n        ")))
+			}
+		}
+	}
+	if failed > 0 {
+		group(false, Bad(t, "FAIL"))
+	}
+	if all && failed < n {
+		if failed > 0 {
+			Section(t, "Passed checks", fmt.Sprint(n-failed))
+		}
+		group(true, Good(t, "ok")+"  ")
+		if failed > 0 {
+			count := fmt.Sprintf("%d checks", failed)
+			if failed == 1 {
+				count = "1 check"
+			}
+			fmt.Fprintln(t, "\n"+Bad(t, Prose(t, count+" failed. See failures above.", 0)))
+		}
 	}
 }

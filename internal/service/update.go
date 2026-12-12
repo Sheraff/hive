@@ -72,7 +72,7 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request, name string) {
 		fail(w, http.StatusBadRequest, "Use hive release update --app APP as the owner.")
 		return
 	}
-	out := newStream(w)
+	out := newStream(w, r)
 	result := s.automatic(r.Context(), z, a, caller)
 	contact := result.release
 	if result.err != nil {
@@ -180,7 +180,7 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 		}
 		targets = targets[i : i+1]
 	}
-	out := newStream(w)
+	out := newStream(w, r)
 	scope, label := "all", "HOST"
 	if selected != "" {
 		scope, label = "zone", "Zone "+selected
@@ -188,10 +188,12 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 	summary := operationResult{Action: "update", Intent: "automatic_check", Scope: scope, Zone: selected, Outcome: "completed", Zones: []zoneResult{}}
 	if r.URL.Path == wire.UpdateAllResult || r.URL.Path == wire.UpdateZoneResult {
 		out.result = &summary
-	} else if selected != "" {
-		fmt.Fprintf(out.Out(), "CHECKING   %s   Automatic updates in this zone only.\n", label)
 	} else {
-		fmt.Fprintln(out.Out(), "CHECKING   HOST   Automatic updates across all zones.")
+		message := "Automatic updates across all zones."
+		if selected != "" {
+			message = "Automatic updates in this zone only."
+		}
+		look.Headline(out.Out(), "CHECKING", label, message)
 	}
 	results := make([][]updateResult, len(targets))
 	cleanup := make([]error, len(targets))

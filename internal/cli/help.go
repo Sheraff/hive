@@ -86,7 +86,7 @@ come from your configuration.
   --app APP           Include mounts, limits, health output and unit messages
   --watch, -w         Refresh every 2 seconds until Ctrl-C
   --interval SECONDS  Choose a watch interval from 0.5 to 3600 seconds
-  --plain             Keep earlier samples and use the full text table
+  --plain             Keep earlier samples and use fixed text without color
   --json              Write one document per sample, one line when watching
 
 If restarts keep climbing, check the last 50 lines of app output.

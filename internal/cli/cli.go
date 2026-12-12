@@ -101,7 +101,7 @@ func (env Env) direct(changes bool) {
 	if changes {
 		does = "changes the machine directly"
 	}
-	fmt.Fprintf(env.Stderr, "hive's service is not set up on this machine (there is no socket %s): this command %s, which needs root. \"sudo hive setup\" sets the service up.\n", env.Socket, does)
+	look.Warn(env.Stderr, fmt.Sprintf("hive's service is not set up on this machine (there is no socket %s): this command %s, which needs root. \"sudo hive setup\" sets the service up.", env.Socket, does))
 }
 
 // options is the command line, read.
@@ -325,6 +325,7 @@ func optionValue(name, value string, given bool) error {
 // Run validates the entire invocation before touching the configured host.
 func Run(args []string, env Env) int {
 	if len(args) == 1 && args[0] == "--version" || len(args) == 2 && slices.Contains(args, "--version") && slices.Contains(args, "--plain") {
+		env.presentation(options{plain: len(args) == 2}, "version")
 		return version(env, options{}, nil)
 	}
 	o, err := parse(args)
@@ -338,9 +339,11 @@ func Run(args []string, env Env) int {
 		env.command = "release update --signal"
 	}
 	if err != nil {
-		if o.json || requestsJSON(args) {
+		if o.json || requests(args, "--json") {
 			return jsonUsage(env, err.Error())
 		}
+		o.plain = o.plain || requests(args, "--plain", "--signal", "--next")
+		env.presentation(o, verb)
 		return usage(env, err.Error())
 	}
 	env.presentation(o, verb)
@@ -467,15 +470,19 @@ func oneSelector(a, b string, all bool) bool {
 func named(env Env, what, name string) bool {
 	refusal := zone.NotAName(what, name)
 	if refusal != "" {
-		fmt.Fprintln(env.Stderr, refusal)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, refusal))
 	}
 	return refusal == ""
 }
 
 func usage(env Env, message string) int {
-	fmt.Fprintln(env.Stderr, message)
+	fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, look.Prose(env.Stderr, message, 0)))
 	if !strings.Contains(message, "--help") && !strings.Contains(message, "hive help ") {
-		fmt.Fprintln(env.Stderr, usageHint(env))
+		if _, ok := env.Stderr.(look.Terminal); ok {
+			printSuggestions(env.Stderr, usageSteps(env))
+		} else {
+			fmt.Fprintln(env.Stderr, usageHint(env))
+		}
 	}
 	return exitUsage
 }
@@ -532,7 +539,14 @@ func apply(env Env, o options, rest []string) int {
 	}
 	if o.config != "" && !o.dryRun {
 		flags := reconcile.Request{Scope: o.scope, NewVolume: o.newVolume}.ScopeFlags()
-		return usage(env, fmt.Sprintf("hive apply takes no --config: it changes this machine, from the config folder that %s names.\nTo preview this draft, run hive apply%s --dry-run --config %s", env.SettingsPath, flags, draftArgument(o.config)))
+		message := fmt.Sprintf("hive apply takes no --config: it changes this machine, from the config folder that %s names.", env.SettingsPath)
+		preview := "hive apply" + flags + " --dry-run --config " + draftArgument(o.config)
+		if t, ok := env.Stderr.(look.Terminal); ok {
+			fmt.Fprintln(t, look.Bad(t, message))
+			printSuggestions(t, []suggestion{{"Preview this draft without changing the host.", preview}})
+			return exitUsage
+		}
+		return usage(env, message+"\nTo preview this draft, run "+preview)
 	}
 	if c := env.service(); c != nil {
 		return applyRemote(env, c, o)
@@ -594,11 +608,15 @@ func printPorts(env Env, o options, m *reconcile.Model, zones []ports.Zone, aske
 		return portJSON(env, zones, asked, o.offline)
 	}
 	if o.offline {
-		fmt.Fprintln(env.Stderr, offlinePorts)
+		look.Warn(env.Stderr, offlinePorts)
 	}
 	if asked == "" && len(zones) == 0 {
-		fmt.Fprintf(env.Stdout, "There are no zones: %s/zones is empty.\n", m.Folder)
+		fmt.Fprintln(env.Stdout, look.Muted(env.Stdout, fmt.Sprintf("There are no zones: %s/zones is empty.", m.Folder)))
 		return exitDone
+	}
+	t, interactive := env.Stdout.(look.Terminal)
+	if interactive && !o.next {
+		fmt.Fprintln(t, look.Heading(t, "Ports"), " ", look.Muted(t, "declared host -> container"))
 	}
 	for _, z := range zones {
 		if asked != "" && z.Name != asked {
@@ -606,7 +624,11 @@ func printPorts(env Env, o options, m *reconcile.Model, zones []ports.Zone, aske
 		}
 		if !o.next {
 			z.Provisional = o.offline
-			ports.Write(env.Stdout, z)
+			if interactive {
+				printPortBlock(t, z)
+			} else {
+				ports.Write(env.Stdout, z)
+			}
 			continue
 		}
 		next, ok := z.Next()
@@ -658,8 +680,7 @@ func listCommand(env Env, o options, rest []string) int {
 				}
 			}
 		}
-		fmt.Fprintf(env.Stderr, "There is no zone %s in %s. %s\n", asked, m.Folder, zones)
-		return exitRefused
+		return failed(env, fmt.Errorf("There is no zone %s in %s. %s", asked, m.Folder, zones))
 	}
 	adapt := env.Adapt
 	if adapt == nil {
@@ -728,7 +749,7 @@ func (o options) suggestList(env Env, folder, message string, step suggestion) i
 		}
 		document(env, result)
 	} else {
-		fmt.Fprintln(env.Stderr, message)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, message))
 		printSuggestions(env.Stderr, next)
 	}
 	return exitRefused

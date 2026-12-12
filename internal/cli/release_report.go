@@ -243,41 +243,77 @@ func (d releaseReport) print(w io.Writer) {
 	}
 	look.Headline(w, d.headline, target, d.Message)
 	if d.detail != "" {
-		fmt.Fprintf(w, "\n%s\n", d.detail)
+		detail := look.Prose(w, d.detail, 0)
+		switch {
+		case d.Outcome == recovery.Failed:
+			detail = look.Bad(w, detail)
+		case d.Pending != "", d.Outcome == recovery.Reverted, d.Outcome == recovery.Recovered:
+			detail = look.Warning(w, detail)
+		}
+		fmt.Fprintf(w, "\n%s\n", detail)
 	}
-	if d.Outcome == recovery.Status {
+	d.images(w)
+	printSuggestions(w, d.Next)
+}
+
+func (d releaseReport) images(w io.Writer) {
+	if d.Outcome == recovery.Rejected && d.AttemptedDigest != "" {
+		imageFields(w, 10, [][2]string{{"Skipped", look.Warning(w, d.AttemptedDigest)}})
+	}
+	if d.Outcome != recovery.Status {
+		return
+	}
+	var fields [][2]string
+	if _, ok := w.(look.Terminal); ok {
+		look.Section(w, "Saved images", "")
+		if !d.Pinned {
+			fields = append(fields, [2]string{"Source tag", d.Source})
+		}
+	} else {
 		fmt.Fprintln(w)
 		if !d.Pinned {
 			fmt.Fprintln(w, "Source tag", d.Source)
 		}
-		if recovery.ValidLocalSource(d.Source) {
-			fmt.Fprintln(w, "Digests below identify releases in the zone's image store.")
-		}
-		if d.CurrentDigest != "" {
-			fmt.Fprintln(w, "Verified  ", d.CurrentDigest)
-		}
-		if d.PreviousDigest != "" {
-			fmt.Fprintln(w, "Previous  ", d.PreviousDigest)
-		}
-		if d.PendingDigest != "" {
-			fmt.Fprintln(w, "Pending   ", d.PendingDigest)
-		}
-		if d.State == "pending" && d.RestoreDigest != "" {
-			fmt.Fprintln(w, "Restore   ", d.RestoreDigest)
-		}
-		for _, img := range d.Rejected {
-			if img.ID != d.Pending {
-				fmt.Fprintln(w, "Rejected  ", img.Digest)
-			}
-		}
-		if d.PinImage != "" && d.Pending == "" {
-			fmt.Fprintln(w, "Pin value ", d.PinImage)
-			if recovery.ValidLocalSource(d.Source) {
-				fmt.Fprintln(w, "The pin is the image ID shared by the owner and zone at import. Use Pull=never.")
-			}
-		}
-	} else if d.Outcome == recovery.Rejected && d.AttemptedDigest != "" {
-		fmt.Fprintln(w, "Skipped   ", d.AttemptedDigest)
 	}
-	printSuggestions(w, d.Next)
+	local := recovery.ValidLocalSource(d.Source)
+	if local {
+		fmt.Fprintln(w, look.Muted(w, look.Prose(w, "Digests below identify releases in the zone's image store.", 0)))
+	}
+	if d.CurrentDigest != "" {
+		fields = append(fields, [2]string{"Verified", d.CurrentDigest})
+	}
+	if d.PreviousDigest != "" {
+		fields = append(fields, [2]string{"Previous", d.PreviousDigest})
+	}
+	if d.PendingDigest != "" {
+		fields = append(fields, [2]string{"Pending", look.Warning(w, d.PendingDigest)})
+	}
+	if d.State == "pending" && d.RestoreDigest != "" {
+		fields = append(fields, [2]string{"Restore", d.RestoreDigest})
+	}
+	for _, img := range d.Rejected {
+		if img.ID != d.Pending {
+			fields = append(fields, [2]string{"Rejected", look.Warning(w, img.Digest)})
+		}
+	}
+	pin := d.PinImage != "" && d.Pending == ""
+	if pin {
+		fields = append(fields, [2]string{"Pin value", d.PinImage})
+	}
+	imageFields(w, 10, fields)
+	if local && pin {
+		fmt.Fprintln(w, look.Prose(w, "The pin is the image ID shared by the owner and zone at import. Use Pull=never.", 0))
+	}
+}
+
+// Wait and release status historically use different fixed label widths.
+// The terminal instead fits each group to its labels and the available space.
+func imageFields(w io.Writer, plainWidth int, fields [][2]string) {
+	if _, ok := w.(look.Terminal); ok {
+		look.Fields(w, fields)
+		return
+	}
+	for _, field := range fields {
+		fmt.Fprintf(w, "%-*s %s\n", plainWidth, field[0], field[1])
+	}
 }

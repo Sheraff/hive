@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/wire"
 )
 
@@ -63,10 +65,13 @@ func (c *Client) unreachable(err error) error {
 }
 
 // do sends one request. A success is returned with its body open.
-func (c *Client) do(ctx context.Context, method, path string, query url.Values) (*http.Response, error) {
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, headers http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target(path, query), nil)
 	if err != nil {
 		return nil, err
+	}
+	if headers != nil {
+		req.Header = headers
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -103,7 +108,7 @@ func refusal(resp *http.Response) error {
 
 // JSON sends a request and reads the answer into v.
 func (c *Client) JSON(ctx context.Context, method, path string, query url.Values, v any) error {
-	resp, err := c.do(ctx, method, path, query)
+	resp, err := c.do(ctx, method, path, query, nil)
 	if err != nil {
 		return err
 	}
@@ -123,7 +128,13 @@ var errCut = errors.New("hive's service closed the connection before the command
 // Stream sends a request whose answer is what a command prints, writes that
 // to stdout and stderr as it comes, and returns the command's exit status.
 func (c *Client) Stream(ctx context.Context, method, path string, query url.Values, stdout, stderr io.Writer) (int, error) {
-	resp, err := c.do(ctx, method, path, query)
+	var headers http.Header
+	if wire.TextOperation(path, query) {
+		headers = make(http.Header)
+		terminalHeader(headers, wire.StdoutTerminal, stdout)
+		terminalHeader(headers, wire.StderrTerminal, stderr)
+	}
+	resp, err := c.do(ctx, method, path, query, headers)
 	if err != nil {
 		return 0, err
 	}
@@ -146,6 +157,18 @@ func (c *Client) Stream(ctx context.Context, method, path string, query url.Valu
 	}
 }
 
+// Only the CLI knows which destinations are interactive. Forward that
+// choice to the renderer without buffering or interpreting its progress.
+func terminalHeader(h http.Header, key string, w io.Writer) {
+	if t, ok := w.(look.Terminal); ok && t.Width > 0 {
+		value := strconv.Itoa(t.Width)
+		if t.Color {
+			value += ";color"
+		}
+		h.Set(key, value)
+	}
+}
+
 // cut says why a stream ended without its last line: what came is not what
 // the service sends, or the connection was closed.
 func cut(err error) error {
@@ -160,7 +183,7 @@ func cut(err error) error {
 // Watch sends a request whose answer is a document per line, and calls each
 // for every one until the service ends the answer.
 func (c *Client) Watch(ctx context.Context, path string, query url.Values, each func(document []byte) error) error {
-	resp, err := c.do(ctx, "GET", path, query)
+	resp, err := c.do(ctx, "GET", path, query, nil)
 	if err != nil {
 		return err
 	}

@@ -21,7 +21,7 @@ func (s Status) Suggestions() []Suggestion {
 	}
 	var next []Suggestion
 	if a.Release != nil {
-		next = append(next, Suggestion{"Review saved images and any unfinished deployment.", "hive release status --app " + a.Name})
+		next = append(next, reviewRelease(a.Name))
 	}
 	switch {
 	case s.ConfigError != "":
@@ -38,10 +38,25 @@ func (s Status) Suggestions() []Suggestion {
 	return next
 }
 
+func reviewRelease(app string) Suggestion {
+	return Suggestion{"Review saved images and any unfinished deployment.", "hive release status --app " + app}
+}
+
 // PrintSuggestions puts the purpose immediately above each copyable command.
 func PrintSuggestions(w io.Writer, next []Suggestion) {
+	if len(next) == 0 {
+		return
+	}
+	_, interactive := w.(Terminal)
+	if interactive {
+		Section(w, "Next steps", "")
+	}
 	for _, step := range next {
-		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, Command(w, step.Command))
+		if interactive {
+			fmt.Fprintf(w, "  %s\n  %s\n", Muted(w, Prose(w, step.Purpose, 2)), Command(w, step.Command))
+		} else {
+			fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, step.Command)
+		}
 	}
 }
 
@@ -59,6 +74,25 @@ func quadletWarning(a App) string {
 	return ""
 }
 
+// An inspection problem takes the headline, so an interrupted deployment
+// still needs its full recovery warning in the updates section.
+func (a App) showsRecovery() bool {
+	if a.Release == nil || !(a.Release.Pending || a.Release.RecoveryRequired) || a.Release.InProgress || a.State == "" {
+		return false
+	}
+	return a.State != Running || a.Container != nil && a.Container.State == "running" && a.InspectionProblem() == ""
+}
+
+// LatestCheckFailed reports a failed probe even while Podman still reports
+// the container as healthy, before enough consecutive checks have failed.
+func (a App) LatestCheckFailed() bool {
+	if a.Detail == nil || a.Detail.HealthCheck == nil {
+		return false
+	}
+	h := a.Detail.HealthCheck
+	return h.FailingStreak > 0 || h.LastAt > 0 && h.LastExitCode != 0
+}
+
 func appHeadline(a App) (string, string) {
 	if a.State == Running {
 		if a.Container == nil || a.Container.State != "running" {
@@ -72,13 +106,16 @@ func appHeadline(a App) (string, string) {
 		}
 	}
 	state := strings.ToUpper(a.State)
-	if r := a.Release; r != nil && (r.Pending || r.RecoveryRequired) && !r.InProgress && state != "" {
+	if a.showsRecovery() {
 		return state, "Recovery required."
 	}
 	switch a.State {
 	case Running:
 		switch a.Health {
 		case "healthy":
+			if a.LatestCheckFailed() {
+				return state, "The most recent health check failed."
+			}
 			return state, "The container passed its health check."
 		case "unhealthy":
 			return state, "The container failed its health check."
@@ -106,20 +143,36 @@ func appHeadline(a App) (string, string) {
 }
 
 func appIntro(w io.Writer, s Status, z Zone, a App) {
+	t, interactive := w.(Terminal)
 	state, message := appHeadline(a)
-	Headline(w, state, z.Name+"/"+a.Name, message)
-	var stats []string
+	target := z.Name + "/" + a.Name
+	var stats []part
 	if a.Since > 0 {
-		stats = append(stats, "Uptime "+Uptime(s.Time.Unix()-a.Since))
+		stats = append(stats, part{"Uptime", Uptime(s.Time.Unix() - a.Since), bold})
 	}
 	if a.Systemd.Load != "" && a.Systemd.Load != "not-found" {
-		stats = append(stats, fmt.Sprintf("Automatic restarts %d", a.Restarts))
+		stats = append(stats, part{"Automatic restarts", fmt.Sprint(a.Restarts), bold})
 	}
 	if a.CPUPercent != nil {
-		stats = append(stats, fmt.Sprintf("CPU %.1f%%", *a.CPUPercent))
+		stats = append(stats, part{"CPU", fmt.Sprintf("%.1f%%", *a.CPUPercent), bold})
 	}
-	if len(stats) != 0 {
-		fmt.Fprintln(w, strings.Join(stats, "   "))
+	if interactive {
+		t.appHeader(a, state, target, message)
+		if a.MemoryBytes != nil {
+			stats = append(stats, part{"Memory", Bytes(*a.MemoryBytes), bold})
+		}
+		if len(stats) > 0 {
+			t.line("", 0, stats)
+		}
+	} else {
+		Headline(w, state, target, message)
+		var values []string
+		for _, stat := range stats {
+			values = append(values, stat.label+" "+stat.value)
+		}
+		if len(values) > 0 {
+			fmt.Fprintln(w, strings.Join(values, "   "))
+		}
 	}
 	notes := append([]string{}, s.Notes...)
 	if s.ConfigError != "" {
@@ -133,7 +186,7 @@ func appIntro(w io.Writer, s Status, z Zone, a App) {
 	if a.Detail != nil && a.Detail.ProxyProblem != "" {
 		notes = append(notes, a.Detail.ProxyProblem)
 	}
-	if a.Quadlet != "" && (len(a.Ports)+len(a.Hostnames) > 0 || a.Network != "" || a.Detail != nil && len(a.Detail.Secrets)+len(a.Detail.Volumes) > 0) {
+	if !interactive && a.Quadlet != "" && (len(a.Ports)+len(a.Hostnames) > 0 || a.Network != "" || a.Detail != nil && len(a.Detail.Secrets)+len(a.Detail.Volumes) > 0) {
 		notes = append(notes, "Ports, hostnames, networks, mounts and secret names come from the config.")
 	}
 	// A running app's only Verdict note is its failed health check, already
@@ -143,5 +196,11 @@ func appIntro(w io.Writer, s Status, z Zone, a App) {
 			notes = append(notes, a.Unit+"   "+note)
 		}
 	}
-	under(w, notes)
+	if interactive {
+		for _, note := range notes {
+			Warn(t, note)
+		}
+	} else {
+		under(w, notes)
+	}
 }

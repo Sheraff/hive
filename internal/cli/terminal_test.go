@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sheraff/hive/internal/execute"
+	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/testkit"
 	"golang.org/x/sys/unix"
 )
 
@@ -101,8 +104,11 @@ func TestStatusTerminal(t *testing.T) {
 		t.Helper()
 		watch := strings.Contains(flags, "--watch")
 		body := sample
+		if strings.Contains(flags, "--app") {
+			body = statusWeb
+		}
 		if watch {
-			body += "\n" + sample + "\n"
+			body += "\n" + body + "\n"
 		}
 		env := statusReply(t, 200, body)
 		var diag bytes.Buffer
@@ -148,8 +154,23 @@ func TestStatusTerminal(t *testing.T) {
 	if got := read(42, "", ""); strings.Contains(got, clear) || !strings.Contains(got, "\x1b[31mfailed") {
 		t.Fatalf("single frame: %q", got)
 	}
-	if got := read(42, "", "--json"); !json.Valid([]byte(got)) || got != read(0, "", "--json") {
-		t.Fatalf("JSON: %q", got)
+
+	const app = "--app web"
+	plain := read(0, "", app)
+	if strings.Contains(plain, "\x1b") || plain != read(42, "", app+" --plain") || plain != read(42, "CODEX_THREAD_ID=test", app) {
+		t.Fatalf("plain app status: %q", plain)
+	}
+	styled, nocolor = read(42, "", app), read(42, "NO_COLOR=1", app)
+	if !strings.Contains(styled, "31mFAILED") || strings.Contains(nocolor, "\x1b") || !strings.Contains(nocolor, "Next steps") || nocolor == plain {
+		t.Fatalf("interactive app status: %q, %q", styled, nocolor)
+	}
+	if got := read(42, "", app+" --watch"); strings.Count(got, clear+styled) != 2 {
+		t.Fatalf("app watch: %q", got)
+	}
+	for _, flags := range []string{"--json", app + " --json"} {
+		if got := read(42, "", flags); !json.Valid([]byte(got)) || got != read(0, "", flags) {
+			t.Fatalf("%s: %q", flags, got)
+		}
 	}
 }
 
@@ -167,4 +188,129 @@ func TestStreamsKeepFileDescriptors(t *testing.T) {
 			t.Errorf("%s must receive the original descriptors", verb)
 		}
 	}
+}
+
+func runTerminal(t *testing.T, width uint16, hint string, args ...string) (string, string, int) {
+	t.Helper()
+	out, readOut := testOutput(t, width)
+	diag, readDiag := testOutput(t, width)
+	env := Env{Stdout: out, Stderr: diag, Getenv: func(key string) string {
+		switch key {
+		case "TERM":
+			return "xterm"
+		case hint:
+			return "1"
+		}
+		return ""
+	}}
+	code := Run(args, env)
+	return readOut(), readDiag(), code
+}
+
+func TestHelpTerminal(t *testing.T) {
+	style := look.Terminal{Color: true}
+	for _, tc := range []struct{ args, heading, command string }{
+		{"", "Inspect", "hive status"},
+		{"--help", "Configure", "new"},
+		{"help rollout", "Require fresh storage", "hive apply --app APP --require-new-volume NAME --dry-run"},
+		{"help release", "Control automatic updates", "hold"},
+		{"release update --help", "One zone or the whole host", "hive release status --app APP"},
+		{"setup --help", "sudo hive setup", "sudo ./hive setup --owner USER --config DIR"},
+		{"new --help", "hive new --app APP", "--host HOST --health /ready --volume /data --dry-run"},
+	} {
+		args := strings.Fields(tc.args)
+		out, diag, code := runTerminal(t, 80, "", args...)
+		if code != 0 || diag != "" || !strings.Contains(out, "1;36m"+tc.heading) || !strings.Contains(out, look.Command(style, tc.command)) {
+			t.Errorf("%s: %d %q %q", tc.args, code, out, diag)
+		}
+	}
+	plain, _, _ := runTerminal(t, 42, "", "--plain")
+	agent, _, _ := runTerminal(t, 42, "CODEX_THREAD_ID")
+	narrow, _, _ := runTerminal(t, 42, "NO_COLOR")
+	if plain != helpStart || agent != plain || strings.Contains(narrow, "\x1b") || !strings.Contains(narrow, "hive release update --app APP --dry-run\n    Check") {
+		t.Fatal(plain, agent, narrow)
+	}
+	status, _, _ := runTerminal(t, 44, "NO_COLOR", "help", "status")
+	if strings.Join(strings.Fields(status), " ") != strings.Join(strings.Fields(helpStatus), " ") {
+		t.Fatal(status)
+	}
+	for line := range strings.SplitSeq(status, "\n") {
+		if len(line) > 44 {
+			t.Errorf("status help overflow: %q", line)
+		}
+	}
+}
+
+func TestUsageTerminal(t *testing.T) {
+	for _, args := range [][]string{{"apply", "--missing"}, {"apply"}, {"apply", "--app", "bad.name"}} {
+		out, diag, code := runTerminal(t, 60, "", args...)
+		if code != exitUsage || out != "" || !strings.Contains(diag, "31m") || !strings.Contains(diag, "Next steps") || !strings.Contains(diag, "hive apply --help") {
+			t.Fatal(code, out, diag)
+		}
+		_, narrow, _ := runTerminal(t, 44, "NO_COLOR", args...)
+		for line := range strings.SplitSeq(narrow, "\n") {
+			if len(line) > 44 {
+				t.Errorf("usage overflow: %q", line)
+			}
+		}
+		_, plain, _ := runTerminal(t, 0, "", args...)
+		_, late, _ := runTerminal(t, 60, "", append(args, "--plain")...)
+		if plain != late || strings.Contains(late, "\x1b") {
+			t.Fatal(plain, late)
+		}
+		out, diag, code = runTerminal(t, 60, "", append(args, "--json")...)
+		if code != exitUsage || diag != "" || !json.Valid([]byte(out)) || strings.Contains(out, "\\u001b") {
+			t.Fatal(code, out, diag)
+		}
+	}
+}
+
+func TestDraftTerminal(t *testing.T) {
+	dir := testkit.Config(t, map[string]string{
+		"Caddyfile":                    "import sites/*.caddy\n",
+		"zones/apps/web/web.container": "[Container]\nUser=1000:1000\nEnvironment=TOKEN=existing-value\nPublishPort=0.0.0.0:20000:9090\n",
+	})
+	base := []string{"--offline", "--config", dir}
+	for line, want := range map[string][]string{
+		"validate": {"32mVALID", "Notes", "33m! Offline draft", "Next steps", "hive validate --config " + draftArgument(dir)},
+		"ports":    {"provisional ID 2000", "33m0.0.0.0:20000 -> 9090", "open to the network", "next free", "20001"},
+		"share --app web /home/ada/Books --at /books --dry-run":                          {"36mPREVIEW", "Files", "32m+books = /home/ada/Books", "33m! The whole zone", "36mhive apply --share web/books --dry-run"},
+		"new --app book --zone apps --image example.org/book:main --port 8080 --dry-run": {"36mPREVIEW", "Files", "2m@@", "32m+Image=example.org/book:main"},
+	} {
+		out, diag, code := runTerminal(t, 60, "", append(base, strings.Fields(line)...)...)
+		if code != 0 || strings.Contains(out+diag, "existing-value") {
+			t.Fatalf("%s: %d %q %q", line, code, out, diag)
+		}
+		testkit.Wants(t, line, out, want...)
+	}
+	out, diag, code := runTerminal(t, 60, "", append(base, "ports", "--zone", "apps", "--next")...)
+	if code != 0 || out != "20001\n" || diag != offlinePorts+"\n" {
+		t.Fatal(code, out, diag)
+	}
+}
+
+func TestServiceTerminal(t *testing.T) {
+	_, diag, code := runTerminal(t, 60, "", "status")
+	if code != exitRefused || !strings.Contains(diag, "31mREFUSED") || !strings.Contains(diag, "36msudo hive setup --owner USER --config DIR") {
+		t.Fatal(code, diag)
+	}
+	for _, line := range []string{"shell --app web", "logs --app web", "release update --app web --signal"} {
+		_, diag, code := runTerminal(t, 60, "", strings.Fields(line)...)
+		if code != exitRefused || strings.Contains(diag, "\x1b") {
+			t.Fatal(code, diag)
+		}
+	}
+	var output bytes.Buffer
+	env := Env{Root: true, SettingsPath: t.TempDir() + "/missing", ResolvConf: resolvConf(t, "nameserver 192.0.2.1\n"),
+		Stdout: look.Terminal{Writer: &output, Width: 56, Color: true}, Stderr: &output,
+		Install: func(s execute.Setup, say func(string)) error {
+			say("installation progress")
+			return nil
+		},
+	}
+	if code := Run([]string{"setup", "--owner", "ada", "--config", "/srv/hive"}, env); code != exitDone {
+		t.Fatal(code, output.String())
+	}
+	testkit.Wants(t, "setup", output.String(), "36mHive setup", "192.0.2.1", "Default memory", "installation progress",
+		`sudo hive setup --dns "ADDRESSES" --change`, "sudo hive setup --memory AMOUNT --change", "36mhive apply --all --dry-run")
 }

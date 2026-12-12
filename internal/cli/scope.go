@@ -52,7 +52,7 @@ func updateScope(env Env, o options, scope, target string) int {
 			document(env, reply)
 		} else {
 			look.Headline(env.Stderr, "REFUSED", label, "Cannot preview this update.")
-			fmt.Fprintf(env.Stderr, "\n%s\n", reason)
+			fmt.Fprintf(env.Stderr, "\n%s\n", look.Bad(env.Stderr, reason))
 			printSuggestions(env.Stderr, next)
 		}
 		return exitRefused
@@ -115,48 +115,57 @@ func updateScope(env Env, o options, scope, target string) int {
 		}
 		return document(env, reply)
 	}
+	w := env.Stdout
+	_, interactive := w.(look.Terminal)
 	if scope == "app" {
-		look.Headline(env.Stdout, "PREVIEW", label, fmt.Sprintf("Owner trial for this app only (%s policy).", zones[0].Apps[0].AutoUpdate))
+		look.Headline(w, "PREVIEW", label, fmt.Sprintf("Owner trial for this app only (%s policy).", zones[0].Apps[0].AutoUpdate))
 	} else {
-		look.Headline(env.Stdout, "PREVIEW", label, "Automatic update check.")
+		look.Headline(w, "PREVIEW", label, "Automatic update check.")
 	}
+	source := "Declared policy"
 	if o.offline {
-		fmt.Fprintf(env.Stdout, "\nOffline draft in %s. No changes made.\n", m.Folder)
-	} else {
-		fmt.Fprintf(env.Stdout, "\nDeclared policy in %s. No changes made.\n", m.Folder)
+		source = "Offline draft"
 	}
-	fmt.Fprintln(env.Stdout, "Hive did not check installed units, pauses, rejected images or the registry.")
+	if interactive {
+		look.Section(w, source, "No changes made.")
+		look.Fields(w, [][2]string{{"Config", m.Folder}})
+	} else {
+		fmt.Fprintf(w, "\n%s in %s. No changes made.\n", source, m.Folder)
+	}
+	look.Warn(w, "Hive did not check installed units, pauses, rejected images or the registry.")
+	note := func(text string) { fmt.Fprintln(w, look.Prose(w, text, 0)) }
 	if localSource != "" {
 		fields := [][2]string{{"Local image", localSource}}
 		if localID != "" {
 			fields = append(fields, [2]string{"Owner image ID", localID})
 		} else {
-			fields = append(fields, [2]string{"Owner image ID", "Not inspected offline."})
+			fields = append(fields, [2]string{"Owner image ID", look.Muted(w, "Not inspected offline.")})
 		}
-		fmt.Fprintln(env.Stdout)
-		look.Fields(env.Stdout, fields)
-		fmt.Fprintln(env.Stdout, "The update checks the tag again. If startup fails, you choose what runs next.")
+		fmt.Fprintln(w)
+		look.Fields(w, fields)
+		note("The update checks the tag again. If startup fails, you choose what runs next.")
 		return exitDone
 	}
 	if scope == "app" {
-		fmt.Fprintln(env.Stdout, "A live trial can install an image even if you paused automatic updates.")
-		fmt.Fprintln(env.Stdout, "The pause stays in place. If startup fails, you choose what runs next.")
+		note("A live trial can install an image even if you paused automatic updates.")
+		note("The pause stays in place. If startup fails, you choose what runs next.")
 		return exitDone
 	}
 	if len(zones) == 0 {
-		fmt.Fprintln(env.Stdout, "No zones declared.")
+		note("No zones declared.")
 		return exitDone
 	}
-	fmt.Fprintln(env.Stdout, "Hive skips paused apps and images that failed to start or that you rolled back.")
-	fmt.Fprintln(env.Stdout, "If startup fails, Hive tries to restore the last verified image.")
+	note("Hive skips paused apps and images that failed to start or that you rolled back.")
+	note("If startup fails, Hive tries to restore the last verified image.")
 	if scope == "all" {
-		fmt.Fprintln(env.Stdout, "A successful machine-wide check also removes dangling images in idle managed zones.")
+		note("A successful machine-wide check also removes dangling images in idle managed zones.")
 	}
 	for _, z := range zones {
-		fmt.Fprintf(env.Stdout, "\nZone %s\n", z.Name)
+		look.Section(w, "Zone "+z.Name, "")
 		if len(z.Apps) == 0 {
-			fmt.Fprintln(env.Stdout, "  No apps declared.")
+			fmt.Fprintln(w, "  No apps declared.")
 		}
+		var fields [][2]string
 		for _, app := range z.Apps {
 			policy := "skip, no Hive update policy"
 			switch app.AutoUpdate {
@@ -167,8 +176,16 @@ func updateScope(env Env, o options, scope, target string) int {
 			case "local", "registry", "unknown":
 				policy = "skip, native AutoUpdate= is outside Hive"
 			}
-			fmt.Fprintf(env.Stdout, "  %s  %s\n", app.Name, policy)
+			if interactive {
+				if !app.Eligible {
+					policy = look.Muted(w, policy)
+				}
+				fields = append(fields, [2]string{app.Name, policy})
+			} else {
+				fmt.Fprintf(w, "  %s  %s\n", app.Name, policy)
+			}
 		}
+		describeFields(w, fields)
 	}
 	return exitDone
 }

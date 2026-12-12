@@ -71,11 +71,15 @@ func ReadSettings(env Env) SettingsFile {
 	return SettingsFile{Settings: s, Problems: problems}
 }
 
+func (env Env) problem(format string, args ...any) {
+	fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, fmt.Sprintf(format, args...)))
+}
+
 // Broken says what is wrong with a settings file, if anything is.
 func (f SettingsFile) Broken(env Env) bool {
 	switch {
 	case f.Err != nil:
-		fmt.Fprintf(env.Stderr, "%s cannot be read: %v\n", env.SettingsPath, f.Err)
+		env.problem("%s cannot be read: %v", env.SettingsPath, f.Err)
 	case len(f.Problems) > 0:
 		List(env.Stderr, "The settings of hive have", "problem", f.Problems)
 	default:
@@ -90,18 +94,30 @@ func configFolder(env Env, o Request, set SettingsFile) (string, bool) {
 	if o.Config != "" {
 		folder, err := filepath.Abs(o.Config)
 		if err != nil {
-			fmt.Fprintf(env.Stderr, "--config %s: %v\n", o.Config, err)
+			env.problem("--config %s: %v", o.Config, err)
 			return "", false
 		}
 		return folder, true
 	}
 	if errors.Is(set.Err, fs.ErrNotExist) {
 		// What changes the machine takes no --config (mayChange).
+		env.problem("hive does not know where the config folder is: %s is missing.", env.SettingsPath)
+		if t, ok := env.Stderr.(look.Terminal); ok {
+			if !o.changes {
+				fmt.Fprintln(t, look.Prose(t, "Use --config DIR to name the configuration folder for this command.", 0))
+			}
+			look.PrintSuggestions(t, []look.Suggestion{{
+				Purpose: "Review how to set up Hive and choose the installed configuration folder.",
+				Command: "hive setup --help",
+			}})
+			return "", false
+		}
 		advice := "Name the folder with --config <folder>, or set hive up on this machine, which writes that file:"
 		if o.changes {
 			advice = "This command changes the machine, and only from the folder that file names. hive is not set up on this machine until the file is written, and \"hive setup\" writes it:"
 		}
-		fmt.Fprintf(env.Stderr, "hive does not know where the config folder is: %s is missing.\n%s\n    sudo hive setup --owner <your user name> --config <config folder>\n", env.SettingsPath, advice)
+		fmt.Fprintln(env.Stderr, advice)
+		fmt.Fprintln(env.Stderr, "    sudo hive setup --owner <your user name> --config <config folder>")
 		return "", false
 	}
 	if set.Broken(env) {
@@ -135,7 +151,8 @@ func loadConfig(env Env, o Request, set SettingsFile) (*Model, bool) {
 		if o.changes {
 			advice = "Correct " + env.SettingsPath + "."
 		}
-		fmt.Fprintf(env.Stderr, "The config folder %s does not exist or is not a folder.\n%s\n", folder, advice)
+		env.problem("The config folder %s does not exist or is not a folder.", folder)
+		fmt.Fprintln(env.Stderr, advice)
 		return nil, false
 	}
 	m := &Model{Folder: folder, Created: map[string]bool{}}
@@ -324,14 +341,14 @@ func addZone(env Env, m *Model, name string, users []state.User, groups []state.
 		return false
 	}
 	if _, _, hasPorts := zone.Ports(with[name]); !hasPorts {
-		fmt.Fprintf(env.Stderr, "A zone %s would get the user ID %d, which has no block of ports: the blocks end at ID %d.\n", name, with[name], zone.LastUIDWithPorts())
+		env.problem("A zone %s would get the user ID %d, which has no block of ports: the blocks end at ID %d.", name, with[name], zone.LastUIDWithPorts())
 		return false
 	}
 	for _, other := range m.Config.ZoneNames() {
 		if with[other] != m.IDs[other] && m.Created != nil {
 			first, last, _ := zone.Ports(with[other])
-			fmt.Fprintf(env.Stderr, "Careful: the zone %s is not created yet and publishes no port, so its ID is the first free one, in the order of the names. With a folder zones/%s, %s would get ID %d and the ports %d-%d.\n",
-				other, name, other, with[other], first, last)
+			look.Warn(env.Stderr, fmt.Sprintf("Careful: the zone %s is not created yet and publishes no port, so its ID is the first free one, in the order of the names. With a folder zones/%s, %s would get ID %d and the ports %d-%d.",
+				other, name, other, with[other], first, last))
 		}
 	}
 	m.Extra = name
@@ -345,13 +362,13 @@ func HasZone(cfg *config.Config, name string) bool {
 
 func configProblems(env Env, folder string, problems []string) {
 	List(env.Stderr, "The config in "+folder+" has", "problem", problems)
-	fmt.Fprintln(env.Stderr, "Nothing was changed.")
+	fmt.Fprintln(env.Stderr, look.Muted(env.Stderr, "Nothing was changed."))
 }
 
 // unreadable prints why the machine could not be read. It returns false, for
 // the caller to return.
 func unreadable(env Env, err error) bool {
-	fmt.Fprintf(env.Stderr, "The machine could not be read: %v\n", err)
+	env.problem("The machine could not be read: %v", err)
 	if errors.Is(err, fs.ErrPermission) {
 		fmt.Fprintln(env.Stderr, "Run it with sudo: this can be read by root only.")
 	}
@@ -360,9 +377,9 @@ func unreadable(env Env, err error) bool {
 
 // List prints a counted list: "<intro> 2 problems:" and one line each.
 func List(w io.Writer, intro, noun string, lines []string) {
-	fmt.Fprintf(w, "%s %s:\n", intro, count(len(lines), noun))
+	fmt.Fprintln(w, look.Bad(w, intro+" "+count(len(lines), noun)+":"))
 	for _, line := range lines {
-		fmt.Fprintf(w, "  %s\n", strings.ReplaceAll(line, "\n", "\n  "))
+		fmt.Fprintln(w, "  "+look.Bad(w, strings.ReplaceAll(line, "\n", "\n  ")))
 	}
 }
 
@@ -380,12 +397,12 @@ func count(n int, noun string) string {
 func InspectDraft(env Env, folder, asked string) (*Model, bool) {
 	abs, err := filepath.Abs(folder)
 	if err != nil {
-		fmt.Fprintf(env.Stderr, "--config %s: %v\n", folder, err)
+		env.problem("--config %s: %v", folder, err)
 		return nil, false
 	}
 	root, err := os.OpenRoot(abs)
 	if err != nil {
-		fmt.Fprintf(env.Stderr, "Cannot open the draft config folder: %v\n", err)
+		env.problem("Cannot open the draft config folder: %v", err)
 		return nil, false
 	}
 	defer root.Close()
@@ -421,6 +438,13 @@ func (m *Model) withNotes(compared []string) []string {
 
 func PrintNotes(w io.Writer, notes []string) {
 	if len(notes) == 0 {
+		return
+	}
+	if _, ok := w.(look.Terminal); ok {
+		look.Section(w, "Notes", "")
+		for _, note := range notes {
+			look.Warn(w, note)
+		}
 		return
 	}
 	fmt.Fprintln(w, "Notes")

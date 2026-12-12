@@ -23,6 +23,19 @@ The tests above change nothing and need no rights. The tests that change a machi
 
 The CLI and the socket service share [typed host operations](../internal/reconcile/). Command-line parsing stays in the client. A preview emits a summary of the planned changes. The executor alone runs native validation and writes config or host state. The service authenticates callers and serializes changes. Changes to the host plan must preserve those boundaries.
 
+## Terminal rendering
+
+Use the [shared renderers](../internal/look/terminal.go) for headings,
+outcomes, fields, warnings and suggestions. Keep facts and exit codes
+independent of layout. Test a narrow terminal with and without color
+as well as the plain output.
+
+The CLI selects the layout for each writer. When the service renders
+progress for an operation, the CLI sends that choice in optional
+[terminal headers](../internal/wire/wire.go). Without a hint, a stream
+uses plain text. JSON results, deployment signals, logs and shell
+sessions ignore these hints. Keep commands and raw output intact.
+
 ## Draft a config offline
 
 Build the CLI from the repository root with `go build -o hive .`. For

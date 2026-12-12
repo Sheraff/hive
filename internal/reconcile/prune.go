@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"cmp"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/state"
 	"github.com/Sheraff/hive/internal/zone"
 )
@@ -32,7 +34,7 @@ func Prune(env Env, names []string) int {
 	}
 	candidates, err := GoneZones(m.Config, users, names)
 	if err != nil {
-		fmt.Fprintf(env.Stderr, "hive prune refuses: %v. Nothing was deleted.\n", err)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, fmt.Sprintf("hive prune refuses: %v. Nothing was deleted.", err)))
 		return exitRefused
 	}
 	gone := map[string]state.User{} // by zone name
@@ -56,12 +58,12 @@ func Prune(env Env, names []string) int {
 		}
 		if len(problems) > 0 {
 			List(env.Stderr, "hive prune refuses, for", "reason", problems)
-			fmt.Fprintln(env.Stderr, "Nothing was deleted.")
+			fmt.Fprintln(env.Stderr, look.Bold(env.Stderr, "Nothing was deleted."))
 			return exitRefused
 		}
 	} else {
 		if len(order) == 0 {
-			fmt.Fprintf(out, "Nothing to delete: every zone on this machine has its folder in %s/zones.\n", m.Folder)
+			NothingToPrune(out, m.Folder)
 			return exitDone
 		}
 		var candidates []GoneZone
@@ -80,15 +82,41 @@ func Prune(env Env, names []string) int {
 		delete(gone, name)
 		if err := env.Machine.DeleteZone(u); err != nil {
 			failed++
-			fmt.Fprintf(env.Stderr, "FAILED: the zone %s was not deleted, or not all of it: %v\nLook at what is left of %s, then run \"hive prune --zone %s\" again.\n", name, err, u.Name, name)
+			if w, ok := env.Stderr.(look.Terminal); ok {
+				look.Headline(w, "FAILED", name, "The zone may be partially deleted.")
+				fmt.Fprintln(w, err)
+				look.PrintSuggestions(w, []look.Suggestion{{
+					Purpose: "Only after checking what remains of " + u.Name + " and reviewing backups, retry permanent deletion without a prompt.",
+					Command: "hive prune --zone " + name,
+				}})
+			} else {
+				fmt.Fprintf(env.Stderr, "FAILED: the zone %s was not deleted, or not all of it: %v\nLook at what is left of %s, then run \"hive prune --zone %s\" again.\n", name, err, u.Name, name)
+			}
 			continue
 		}
-		fmt.Fprintf(out, "Deleted the zone %s: the user %s (ID %d), its containers, its settings and %s.\n", name, u.Name, u.UID, u.Home)
+		if _, ok := out.(look.Terminal); ok {
+			look.Headline(out, "DELETED", name, "Removed the account, containers, settings and home.")
+			pruneFields(out, u.Name, u.UID, u.Home)
+		} else {
+			fmt.Fprintf(out, "Deleted the zone %s: the user %s (ID %d), its containers, its settings and %s.\n", name, u.Name, u.UID, u.Home)
+		}
 	}
 	if failed > 0 {
 		return exitRefused
 	}
 	return exitDone
+}
+
+// NothingToPrune is shared by the local and service-backed commands.
+func NothingToPrune(w io.Writer, folder string) {
+	fmt.Fprintf(w, "Nothing to delete: every zone on this machine has its folder in %s.\n", look.Bold(w, folder+"/zones"))
+}
+
+func pruneFields(w io.Writer, user string, uid int, home string) {
+	look.Fields(w, [][2]string{
+		{"Account", fmt.Sprintf("%s (ID %d)", user, uid)},
+		{"Home", home},
+	})
 }
 
 // GoneZones checks a whole requested batch before offering or deleting
@@ -126,15 +154,22 @@ func AskWhich(env Env, candidates []GoneZone, command string) []string {
 	var names []string
 	answers := bufio.NewReader(env.Stdin)
 	for _, z := range candidates {
-		fmt.Fprintf(out, "%s (ID %d) has no folder zones/%s any more.\nDeleting it deletes its containers, images and volumes, and its home, %s. This cannot be undone.\nType the zone's name to delete it, or nothing to keep it: ", z.User, z.UID, z.Name, z.Home)
+		if _, ok := out.(look.Terminal); ok {
+			look.Headline(out, "PRUNE", z.Name, "The folder zones/"+z.Name+" is gone.")
+			pruneFields(out, z.User, z.UID, z.Home)
+			look.Warn(out, "This removes the zone's containers, images, volumes and home.\nThis cannot be undone.")
+			fmt.Fprint(out, look.Bold(out, look.Prose(out, "Type the zone's name to delete it, or nothing to keep it: ", 0)))
+		} else {
+			fmt.Fprintf(out, "%s (ID %d) has no folder zones/%s any more.\nDeleting it deletes its containers, images and volumes, and its home, %s. This cannot be undone.\nType the zone's name to delete it, or nothing to keep it: ", z.User, z.UID, z.Name, z.Home)
+		}
 		answer, err := answers.ReadString('\n')
 		switch {
 		case strings.TrimSpace(answer) == z.Name:
 			names = append(names, z.Name)
 		case err != nil && strings.TrimSpace(answer) == "":
-			fmt.Fprintf(out, "\nNo answer: %s was kept. Review backups before running %s again.\n", z.Name, command)
+			fmt.Fprintf(out, "\nNo answer: %s was kept. Review backups before running %s again.\n", look.Bold(out, z.Name), look.Command(out, command))
 		default:
-			fmt.Fprintf(out, "%s was kept.\n", z.Name)
+			fmt.Fprintf(out, "%s was kept.\n", look.Bold(out, z.Name))
 		}
 	}
 	return names

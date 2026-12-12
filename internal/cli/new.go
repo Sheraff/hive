@@ -345,9 +345,15 @@ func newCommand(env Env, o options, rest []string) int {
 	} else {
 		look.Headline(env.Stdout, "CREATED", opt.zone+"/"+name, "No service changed.")
 	}
-	if opt.localImage != "" {
-		fields := [][2]string{{"Local image", opt.localImage}, {"Updates", "Manual. First apply imports the owner's build."}}
-		if opt.port != "" {
+	_, interactive := env.Stdout.(look.Terminal)
+	if opt.localImage != "" || interactive && !o.dryRun {
+		fields := [][2]string{{"Image", opt.image}}
+		if opt.localImage != "" {
+			fields = [][2]string{{"Local image", opt.localImage}, {"Updates", "Manual. First apply imports the owner's build."}}
+		} else if app.Policy.Valid() {
+			fields = append(fields, [2]string{"Updates", string(app.Policy)})
+		}
+		if opt.localImage != "" && opt.port != "" {
 			source := " (from --port)"
 			if build.id != "" {
 				source = " (from image EXPOSE, override with --port)"
@@ -355,28 +361,34 @@ func newCommand(env Env, o options, rest []string) int {
 			fields = append(fields, [2]string{"HTTP port", opt.port + source})
 		}
 		fields = append(fields, [2]string{"Health", check}, [2]string{"Runtime", "UID 1000 with a read-only root. Check image compatibility."})
-		fmt.Fprintln(env.Stdout)
+		if interactive {
+			look.Section(env.Stdout, "Configuration", "")
+		} else {
+			fmt.Fprintln(env.Stdout)
+		}
 		look.Fields(env.Stdout, fields)
-		fmt.Fprintln(env.Stdout)
+		if !interactive {
+			fmt.Fprintln(env.Stdout)
+		}
 	}
 	for _, warning := range notes {
-		fmt.Fprintln(env.Stderr, warning)
+		look.Warn(env.Stderr, warning)
 	}
 	if o.dryRun {
-		fmt.Fprintln(env.Stdout, "Omit --dry-run to edit the files without deploying.")
+		printEditHint(env.Stdout)
 	}
 	printNewFiles(env.Stdout, m.Folder, files)
 	if o.dryRun {
 		return exitDone
 	}
-	if opt.localImage == "" {
+	if opt.localImage == "" && !interactive {
 		fmt.Fprintf(env.Stdout, "\nCheck that the image runs as UID 1000 with a read-only root.\nHealth command inside the container: %s\n", check)
 		if app.Policy.Valid() {
 			fmt.Fprintf(env.Stdout, "Updates: %s.\n", app.Policy)
 		}
 	}
 	if o.config != "" {
-		fmt.Fprintln(env.Stdout, "Before previewing deployment, put the reviewed files in the target’s configured directory and run hive validate there.")
+		look.Warn(env.Stdout, "Before previewing deployment, put the reviewed files in the target’s configured directory and run hive validate there.")
 	}
 	printSuggestions(env.Stdout, next)
 	return exitDone
@@ -424,7 +436,7 @@ func draftConflict(env Env, o options, zone, app, code, reason string, next sugg
 		document(env, reply)
 	} else {
 		look.Headline(env.Stderr, "REFUSED", zone+"/"+app, "No files written.")
-		fmt.Fprintln(env.Stderr, reason)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, reason))
 		printSuggestions(env.Stderr, []suggestion{next})
 	}
 	return exitRefused
@@ -465,7 +477,7 @@ func writeFailed(env Env, o options, zone, app, folder string, err error) int {
 			"app": app, "zone": zone, "error": err.Error(), "next": next})
 	} else {
 		look.Headline(env.Stderr, "FAILED", zone+"/"+app, "Could not finish writing the configuration.")
-		fmt.Fprintln(env.Stderr, err)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, err.Error()))
 		printSuggestions(env.Stderr, next)
 	}
 	return exitRefused

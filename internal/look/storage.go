@@ -1,6 +1,7 @@
 package look
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"path"
@@ -150,34 +151,55 @@ func directoryPrefix(name string) string {
 
 // Write lists each declared source beside its access and retention notes.
 func (s Storage) Write(w io.Writer) {
+	t, interactive := w.(Terminal)
+	if interactive {
+		state := "DECLARED"
+		if s.Offline {
+			state = "DRAFT"
+		}
+		t.headline(state, cmp.Or(s.App, "HOST"), "Configured storage.", accent)
+		Fields(w, [][2]string{{"Config", s.Config}})
+	}
 	for _, note := range s.Notes {
-		fmt.Fprintln(w, note)
+		fmt.Fprintln(w, Muted(w, Prose(w, note, 0)))
 	}
 	if len(s.Mounts) == 0 {
-		fmt.Fprintln(w, "No storage declarations found.")
+		fmt.Fprintln(w, Prose(w, "No storage declarations found.", 0))
 	}
+	lastApp := ""
 	for _, m := range s.Mounts {
-		source := m.Path
-		if m.Name != "" {
-			source = m.Name
+		app := m.Zone + "/" + m.App
+		source, target := cmp.Or(m.Name, m.Path, "?"), cmp.Or(m.Target, "-")
+		if interactive {
+			if app != lastApp {
+				Section(w, app, "declared host -> container")
+				lastApp = app
+			}
+			access := "[" + m.Access + "]"
+			if m.Access == "unknown" || m.Access == "unused" {
+				access = Warning(w, access)
+			}
+			t.line(m.Kind, 9, []part{{value: source, color: bold}, {"->", target, ""}, {value: access}})
+		} else {
+			fmt.Fprintf(w, "\n%s  %s  %s -> %s  [%s]\n", app, m.Kind, source, target, m.Access)
 		}
-		if source == "" {
-			source = "?"
-		}
-		target := m.Target
-		if target == "" {
-			target = "-"
-		}
-		fmt.Fprintf(w, "\n%s/%s  %s  %s -> %s  [%s]\n", m.Zone, m.App, m.Kind, source, target, m.Access)
 		if m.Name != "" && m.Path != "" {
-			fmt.Fprintf(w, "  Expected at %s\n", m.Path)
+			if interactive {
+				t.line("expected", 9, []part{{value: m.Path}})
+			} else {
+				fmt.Fprintf(w, "  Expected at %s\n", m.Path)
+			}
 		}
 		if m.View != "" {
-			fmt.Fprintf(w, "  View at %s [%s]\n", m.View, m.ViewAccess)
+			if interactive {
+				t.line("view", 9, []part{{value: m.View}, {value: "[" + m.ViewAccess + "]"}})
+			} else {
+				fmt.Fprintf(w, "  View at %s [%s]\n", m.View, m.ViewAccess)
+			}
 		}
 		if len(m.AlsoUsedBy) > 0 {
-			fmt.Fprintln(w, "  Also declared by", strings.Join(m.AlsoUsedBy, ", "))
+			fmt.Fprintln(w, "  "+Warning(w, Prose(w, "Also declared by "+strings.Join(m.AlsoUsedBy, ", "), 2)))
 		}
-		fmt.Fprintln(w, " ", m.Removal)
+		fmt.Fprintln(w, "  "+Muted(w, Prose(w, m.Removal, 2)))
 	}
 }

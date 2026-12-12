@@ -55,24 +55,89 @@ func terminalWidth(f *os.File) int {
 	return width
 }
 
-// Decorate only the index headings, synopsis and example commands in
-// Hive's own help. The same text is used verbatim for plain and JSON help.
+// Help is authored as blocks separated by blank lines. The first is a
+// title or synopsis. A flush-left heading introduces an indented block.
+// Plain and JSON callers keep the original page verbatim.
 func printHelp(w io.Writer, page string) {
-	if t, ok := w.(look.Terminal); !ok || !t.Color {
+	t, ok := w.(look.Terminal)
+	if !ok {
 		fmt.Fprint(w, page)
 		return
 	}
-	for i, line := range strings.Split(strings.TrimSuffix(page, "\n"), "\n") {
-		switch {
-		case i == 0, line == "Inspect", line == "Prepare a change", line == "Configure", line == "Operate", line == "Administer":
-			line = look.Heading(w, line)
-		case strings.HasPrefix(line, "  hive "), strings.HasPrefix(line, "  sudo hive "):
-			command, rest, found := strings.Cut(line[2:], "  ")
-			line = "  " + look.Command(w, command)
-			if found {
-				line += "  " + rest
-			}
+	for i, block := range strings.Split(strings.TrimSuffix(page, "\n"), "\n\n") {
+		if i > 0 {
+			fmt.Fprintln(t)
 		}
-		fmt.Fprintln(w, line)
+		lines := strings.Split(block, "\n")
+		if i == 0 && helpCommand(block) {
+			// A synopsis is a usage pattern. Actual examples below stay copyable.
+			for _, line := range lines {
+				fmt.Fprintln(t, look.Heading(t, look.Prose(t, line, 0)))
+			}
+			continue
+		}
+		title := len(lines) > 1 && !strings.HasPrefix(lines[0], " ") && !strings.HasSuffix(lines[0], ".") && strings.HasPrefix(lines[1], " ")
+		if i == 0 || title {
+			fmt.Fprintln(t, look.Heading(t, look.Prose(t, lines[0], 0)))
+			lines = lines[1:]
+		}
+		helpBody(t, lines)
+	}
+}
+
+func helpCommand(text string) bool {
+	return strings.HasPrefix(text, "hive ") || strings.HasPrefix(text, "sudo ")
+}
+
+// Keep examples and config snippets intact. Flow prose with the same
+// indentation together when the authored lines don't fit the window.
+func helpBody(t look.Terminal, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	base := len(lines[0]) - len(strings.TrimLeft(lines[0], " "))
+	narrow := false
+	for _, line := range lines {
+		narrow = narrow || t.Width > 0 && len(line) > t.Width
+	}
+	paragraph := func(text string, indent int) string {
+		for narrow && len(lines) > 0 {
+			next := strings.TrimLeft(lines[0], " ")
+			if len(lines[0])-len(next) != indent || helpCommand(next) || strings.Contains(next, "  ") {
+				break
+			}
+			text += " " + next
+			lines = lines[1:]
+		}
+		return text
+	}
+	for len(lines) > 0 {
+		line := lines[0]
+		lines = lines[1:]
+		text := strings.TrimLeft(line, " ")
+		indent := len(line) - len(text)
+		prefix := line[:indent]
+		// Two or more spaces separate a command, option or term from its description.
+		label, rest, columns := strings.Cut(text, "  ")
+		switch {
+		case indent > 0 && columns:
+			description := strings.TrimLeft(rest, " ")
+			start := len(line) - len(description)
+			description = paragraph(description, start)
+			gap := line[indent+len(label) : start]
+			if narrow && start*2 > t.Width {
+				start = indent + 2
+				gap = "\n" + strings.Repeat(" ", start)
+			}
+			fmt.Fprintln(t, prefix+look.Command(t, label)+gap+look.Muted(t, look.Prose(t, description, start)))
+		case indent > 0 && helpCommand(text), indent > 2 && strings.HasPrefix(text, "--"):
+			fmt.Fprintln(t, prefix+look.Command(t, text))
+		case indent >= 4 && indent != base+2:
+			// A two-space step under an example is prose. Other deep
+			// indentation belongs to the literal configuration.
+			fmt.Fprintln(t, line)
+		default:
+			fmt.Fprintln(t, prefix+look.Prose(t, paragraph(text, indent), indent))
+		}
 	}
 }

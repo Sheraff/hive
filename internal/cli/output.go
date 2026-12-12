@@ -3,8 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/Sheraff/hive/internal/look"
@@ -15,36 +15,42 @@ import (
 type suggestion look.Suggestion
 
 func printSuggestions(w io.Writer, next []suggestion) {
-	for _, step := range next {
-		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, look.Command(w, step.Command))
+	steps := make([]look.Suggestion, len(next))
+	for i, step := range next {
+		steps[i] = look.Suggestion(step)
 	}
+	look.PrintSuggestions(w, steps)
 }
 
-// Parsing can fail before --json is reached. A child's flags after --
+// Parsing can fail before output flags are reached. A child's flags after --
 // must never change how Hive reports an invocation.
-func requestsJSON(args []string) bool {
+func requests(args []string, flags ...string) bool {
 	for _, a := range args {
 		if a == "--" {
 			break
 		}
-		if a == "--json" {
+		if slices.Contains(flags, a) {
 			return true
 		}
 	}
 	return false
 }
 
-func jsonUsage(env Env, message string) int {
+func usageSteps(env Env) []suggestion {
 	help := "hive --help"
 	if env.command != "" {
 		help = "hive " + env.command + " --help"
 	}
+	return []suggestion{{"Check the accepted arguments.", help}}
+}
+
+func jsonUsage(env Env, message string) int {
 	// Keep usage errors on a single line even if parsing failed before
 	// reaching --watch. A script reading JSON lines can still read it.
 	message = strings.TrimSuffix(strings.TrimSpace(message), "\n"+usageHint(env))
 	if err := json.NewEncoder(env.Stdout).Encode(map[string]any{
 		"ok": false, "outcome": "usage", "code": "invalid_arguments", "error": message, "changed": false,
-		"next": []suggestion{{"Check the accepted arguments.", help}},
+		"next": usageSteps(env),
 	}); err != nil {
 		return failed(env, err)
 	}

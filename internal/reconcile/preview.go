@@ -143,30 +143,38 @@ func preview(env Env, o Request) int {
 func (p previewResult) report(env Env) int {
 	out := env.Stdout
 	if len(p.Refusals) > 0 {
-		refused(env.Stderr, p.ApplyTarget, p.Refusals)
+		refused(env.Stderr, p.ApplyTarget, p.Refusals, p.Guard)
 		if len(p.Changes) == 0 {
 			return exitRefused
 		}
 	} else {
-		fmt.Fprintf(out, "PREVIEW   %s   No changes made.\n", p.label())
+		look.Headline(out, "PREVIEW", p.label(), "No changes made.")
 	}
 	switch p.Preflight {
 	case "passed":
-		fmt.Fprintln(out, "Preflight passed for nft, Quadlet and Caddy. DNS and live checks run during apply.")
+		const passed = "Preflight passed for nft, Quadlet and Caddy."
+		const later = "DNS and live checks run during apply."
+		if t, ok := out.(look.Terminal); ok && t.Width > 0 && len(passed)+1+len(later) > t.Width {
+			fmt.Fprintln(out, look.Good(out, look.Prose(out, passed, 0)))
+			fmt.Fprintln(out, look.Muted(out, look.Prose(out, later, 0)))
+		} else {
+			fmt.Fprintln(out, look.Good(out, passed), look.Muted(out, later))
+		}
 	case "skipped":
-		fmt.Fprintln(out, "Comparison only. Native checks require the installed configuration and service.")
+		look.Warn(out, "Comparison only. Native checks require the installed configuration and service.")
 	}
-	fmt.Fprintf(out, "Config folder: %s\n", p.Config)
+	configField(out, p.Config)
 	if len(p.Changes) == 0 {
-		fmt.Fprintln(out, "Nothing to change.")
+		fmt.Fprintln(out, look.Muted(out, "Nothing to change."))
 	} else {
-		fmt.Fprintf(out, "Planned changes (%d)\n", len(p.Changes))
+		title := fmt.Sprintf("Planned changes (%d)", len(p.Changes))
+		if _, ok := out.(look.Terminal); ok {
+			look.Section(out, title, "")
+		} else {
+			fmt.Fprintln(out, title)
+		}
 		for _, change := range p.Changes {
-			if change.Effect != "" {
-				fmt.Fprintf(out, "  [%s] %s: %s\n", change.Effect, change.Scope, change.Text)
-			} else {
-				fmt.Fprintf(out, "  %s: %s\n", change.Scope, change.Text)
-			}
+			printChange(out, change.Kind, change.Scope, change.Text, change.Effect)
 		}
 	}
 	if len(p.Refusals) > 0 {

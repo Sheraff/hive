@@ -27,9 +27,19 @@ func TestOneSeparatesStatusFromAdvice(t *testing.T) {
 		{"changed health", func(a *App) {
 			a.Detail.HealthCheck.Status = "unhealthy"
 		}, []string{"RUNNING   alpha/web   Container health changed", "hive diagnose --app web"}, []string{"passed its health check"}},
+		{"latest probe failed", func(a *App) {
+			a.Detail.HealthCheck.LastExitCode = 1
+		}, []string{"The most recent health check failed.", "failed with status 1"}, []string{"passed its health check"}},
+		{"unknown process start", func(a *App) {
+			a.Systemd.StartedAt = 0
+		}, []string{"startup timeout"}, []string{"1970-01-01"}},
 		{"container gone", func(a *App) {
 			a.Detail.InspectedState = "exited"
 		}, []string{"UNKNOWN   alpha/web", "hive diagnose --app web"}, []string{"passed its health check"}},
+		{"container gone during recovery", func(a *App) {
+			a.Detail.InspectedState = "exited"
+			a.Release = &Release{Pending: true, RecoveryRequired: true}
+		}, []string{"UNKNOWN   alpha/web", "Recovery required.", "changed data"}, []string{"passed its health check"}},
 		{"interrupted", func(a *App) {
 			a.Release = &Release{Policy: "automatic", Held: true, Pending: true, RecoveryRequired: true}
 		}, []string{"RUNNING   alpha/web   Recovery required.", "Automatic updates on hold", "changed data", "hive release status --app web"}, []string{"hive release restore", "hive release retry"}},
@@ -45,22 +55,24 @@ func TestOneSeparatesStatusFromAdvice(t *testing.T) {
 			s := oneApp(t)
 			tt.change(&s.Zones[0].Apps[0])
 			s.Next = s.Suggestions()
-			var b bytes.Buffer
-			One(&b, s)
-			text := b.String()
-			for _, want := range tt.want {
-				if strings.Count(text, want) != 1 {
-					t.Errorf("wanted %q exactly once: %s", want, text)
+			var plain, interactive bytes.Buffer
+			One(&plain, s)
+			One(Terminal{Writer: &interactive, Width: 140}, s)
+			for _, text := range []string{plain.String(), interactive.String()} {
+				for _, want := range tt.want {
+					if strings.Count(text, want) != 1 {
+						t.Errorf("wanted %q exactly once: %s", want, text)
+					}
 				}
-			}
-			for _, omit := range append(tt.omit, "ZONE   APP") {
-				if strings.Contains(text, omit) {
-					t.Errorf("unexpected %q in %s", omit, text)
+				for _, omit := range append(tt.omit, "ZONE   APP") {
+					if strings.Contains(text, omit) {
+						t.Errorf("unexpected %q in %s", omit, text)
+					}
 				}
-			}
-			for _, step := range s.Next {
-				if step.Purpose == "" || !strings.Contains(text, step.Purpose+"\n  "+step.Command+"\n") {
-					t.Errorf("suggestion missing its purpose: %+v", step)
+				for _, step := range s.Next {
+					if step.Purpose == "" || !strings.Contains(text, step.Purpose+"\n  "+step.Command+"\n") {
+						t.Errorf("suggestion missing its purpose: %+v", step)
+					}
 				}
 			}
 		})

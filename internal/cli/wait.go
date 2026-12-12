@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"regexp"
 	"slices"
@@ -35,6 +34,8 @@ type observation struct {
 	Problem                string       `json:"problem,omitempty"`
 	ImageDigest            string       `json:"imageDigest,omitempty"`
 	Next                   []suggestion `json:"next,omitempty"`
+
+	latestCheckFailed bool
 }
 
 func (o *observation) observe(p look.Status) error {
@@ -47,6 +48,7 @@ func (o *observation) observe(p look.Status) error {
 		return fmt.Errorf("unexpected zone in the status snapshot of %s", o.App)
 	}
 	o.Zone, o.State, o.Health = z.Name, a.State, a.Health
+	o.latestCheckFailed = a.LatestCheckFailed()
 	o.Problem, o.Next = a.InspectionProblem(), nil
 	if o.Problem != "" {
 		o.Health = ""
@@ -164,28 +166,46 @@ func (o observation) finish(env Env, asJSON bool, duration time.Duration) int {
 			return exitRefused
 		}
 	} else if o.Matched {
-		message := "The requested build is running."
-		if o.Health == "healthy" {
+		w := env.Stdout
+		_, interactive := w.(look.Terminal)
+		message, meaning := "The requested build is running.", "READY"
+		if interactive && o.Health == "healthy" && o.latestCheckFailed {
+			message += " " + latestCheckWarning
+			meaning = "UNKNOWN"
+		} else if o.Health == "healthy" {
 			message += " Its health check passed."
 		}
-		look.Headline(env.Stdout, "READY", target, message)
-		o.printIdentity(env.Stdout, o.Revision, o.ImageDigest, o.VerifiedDigest)
+		look.HeadlineAs(w, "READY", target, message, meaning)
+		if interactive {
+			look.Section(w, "Running build", "")
+		}
+		imageFields(w, 8, o.identity(o.Revision, o.ImageDigest, o.VerifiedDigest))
 	} else {
 		w := env.Stderr
 		look.Headline(w, "TIMEOUT", target, fmt.Sprintf("Hive waited %s for the requested build.", duration))
-		fmt.Fprintln(w, "\nExpected")
-		o.printIdentity(w, o.Requested, o.RequestedDigest, o.RequestedReleaseDigest)
+		look.Section(w, "Expected", "")
+		imageFields(w, 8, o.identity(o.Requested, o.RequestedDigest, o.RequestedReleaseDigest))
 		if o.State == "" {
-			fmt.Fprintln(w, "\nHive received no status for this app.")
+			fmt.Fprintln(w)
+			look.Warn(w, "Hive received no status for this app.")
 		} else {
-			fmt.Fprintf(w, "\nLast observation\nState    %s\n", o.State)
-			if o.Health != "" {
-				fmt.Fprintf(w, "Health   %s\n", o.Health)
+			fields := [][2]string{{"State", look.State(w, o.State)}}
+			_, interactive := w.(look.Terminal)
+			warnProbe := interactive && o.Health == "healthy" && o.latestCheckFailed
+			if warnProbe {
+				fields = append(fields, [2]string{"Health", look.Warning(w, o.Health)})
+			} else if o.Health != "" {
+				fields = append(fields, [2]string{"Health", look.State(w, o.Health)})
 			}
-			o.printIdentity(w, o.Revision, o.ImageDigest, o.VerifiedDigest)
+			look.Section(w, "Last observation", "")
+			imageFields(w, 8, append(fields, o.identity(o.Revision, o.ImageDigest, o.VerifiedDigest)...))
+			if warnProbe {
+				look.Warn(w, latestCheckWarning)
+			}
 		}
 		if o.Problem != "" {
-			fmt.Fprintln(w, "\n"+o.Problem)
+			fmt.Fprintln(w)
+			look.Warn(w, o.Problem)
 		}
 		printSuggestions(w, o.Next)
 	}
@@ -196,23 +216,25 @@ func (o observation) finish(env Env, asJSON bool, duration time.Duration) int {
 }
 
 // Only report the kinds of identity the caller asked to verify.
-func (o observation) printIdentity(w io.Writer, revision, digest, release string) {
+func (o observation) identity(revision, digest, release string) [][2]string {
+	var fields [][2]string
 	if o.Requested != "" {
 		if revision == "" {
 			revision = "full revision label unavailable"
 		}
-		fmt.Fprintf(w, "Revision %s\n", revision)
+		fields = append(fields, [2]string{"Revision", revision})
 	}
 	if o.RequestedDigest != "" {
 		if !imageDigest.MatchString(digest) {
 			digest = "image digest unavailable"
 		}
-		fmt.Fprintf(w, "Image    %s\n", digest)
+		fields = append(fields, [2]string{"Image", digest})
 	}
 	if o.RequestedReleaseDigest != "" {
 		if !imageDigest.MatchString(release) {
 			release = "verified release unavailable"
 		}
-		fmt.Fprintf(w, "Release  %s\n", release)
+		fields = append(fields, [2]string{"Release", release})
 	}
+	return fields
 }

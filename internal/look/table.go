@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/zone"
 )
 
 // Table prints the status as one table, and under it what does not fit in
@@ -17,18 +18,29 @@ func Table(w io.Writer, s Status) {
 	rows := [][]string{{"ZONE", "APP", "STATE", "HEALTH", "UPTIME", "RESTARTS", "CPU", "MEMORY", "IMAGE", "PORT", "HOSTNAME"}}
 	notes := append([]string{}, s.Notes...)
 	if s.ConfigError != "" && len(s.Zones) == 0 {
-		fmt.Fprintln(w, "UNKNOWN   HOST   No installed zones found. Hive could not read the configuration.")
+		Headline(w, "UNKNOWN", "HOST", "No installed zones found. Hive could not read the configuration.")
 		under(w, append(notes, s.ConfigError))
 		return
 	}
 	if s.ConfigError != "" {
 		notes = append(notes, "Showing installed apps only. "+s.ConfigError)
 	}
+	_, interactive := w.(Terminal)
+	var next []Suggestion
 	declared, storage := false, false
 	for _, z := range s.Zones {
 		switch z.State {
 		case ZoneMissing:
-			notes = append(notes, fmt.Sprintf("Zone %s has no account %s. Preview host changes with hive apply --all --dry-run.", z.Name, z.User))
+			note := fmt.Sprintf("Zone %s has no account %s.", z.Name, z.User)
+			if interactive {
+				preview := Suggestion{"Preview host changes.", "hive apply --all --dry-run"}
+				if !slices.Contains(next, preview) {
+					next = append(next, preview)
+				}
+			} else {
+				note += " Preview host changes with hive apply --all --dry-run."
+			}
+			notes = append(notes, note)
 		case ZoneStopped:
 			notes = append(notes, fmt.Sprintf("Zone %s is stopped. %s", z.Name, z.Note))
 		case ZoneUnknown:
@@ -38,7 +50,7 @@ func Table(w io.Writer, s Status) {
 			rows = append(rows, []string{z.Name, "-", z.State, "-", "-", "-", "-", "-", "-", "-", "-"})
 		}
 		for _, a := range z.Apps {
-			rows = append(rows, row(s.Time, a))
+			rows = append(rows, row(w, s.Time, a))
 			networks.add("NETWORK", networkCell(a.Network, a.NetworkAliases), len(rows)-1)
 			if a.Quadlet != "" {
 				declared = declared || len(a.Ports)+len(a.Hostnames) > 0 || a.Network != ""
@@ -49,7 +61,14 @@ func Table(w io.Writer, s Status) {
 				notes = append(notes, label+warning)
 			}
 			if g := a.Release; g != nil && (g.Policy == "manual" || g.Held || g.Pending || len(g.Rejected) > 0 || g.Problem != "") {
-				notes = append(notes, label+g.Summary(a.Name))
+				if interactive {
+					notes = append(notes, label+g.Description())
+					if zone.ValidName(a.Name) {
+						next = append(next, reviewRelease(a.Name))
+					}
+				} else {
+					notes = append(notes, label+g.Summary(a.Name))
+				}
 			}
 			for _, note := range a.Notes {
 				notes = append(notes, label+note)
@@ -66,12 +85,19 @@ func Table(w io.Writer, s Status) {
 	}
 	networks.appendTo(rows)
 	Columns(w, rows)
-	if storage {
-		notes = append(notes, "Ports, hostnames, networks, mounts and secret names come from the config.")
-	} else if declared {
-		notes = append(notes, "Ports, hostnames and networks come from the config.")
+	if storage || declared {
+		hint := "Ports, hostnames and networks come from the config."
+		if storage {
+			hint = "Ports, hostnames, networks, mounts and secret names come from the config."
+		}
+		if interactive {
+			fmt.Fprintln(w, Muted(w, Prose(w, hint, 0)))
+		} else {
+			notes = append(notes, hint)
+		}
 	}
 	under(w, notes)
+	PrintSuggestions(w, next)
 }
 
 // Hide a column until at least one app has a value for it.
@@ -106,20 +132,24 @@ func networkCell(network string, aliases []string) string {
 
 // noZones is the one sentence in place of a table without a row.
 func noZones(w io.Writer, folder string) {
-	fmt.Fprintf(w, "There are no zones: %s/zones is empty.\n", folder)
+	fmt.Fprintf(w, "There are no zones: %s is empty.\n", Bold(w, folder+"/zones"))
 }
 
 // under prints what does not fit in a row, after an empty line.
 func under(w io.Writer, notes []string) {
 	if len(notes) > 0 {
-		fmt.Fprintln(w)
+		if _, ok := w.(Terminal); ok {
+			Section(w, "Notes", "")
+		} else {
+			fmt.Fprintln(w)
+		}
 		for _, note := range notes {
-			fmt.Fprintln(w, note)
+			Warn(w, note)
 		}
 	}
 }
 
-func row(now time.Time, a App) []string {
+func row(w io.Writer, now time.Time, a App) []string {
 	uptime, cpu, memory, image, health := "-", "-", "-", "-", "-"
 	if a.Since > 0 {
 		uptime = Uptime(now.Unix() - a.Since)
@@ -132,6 +162,11 @@ func row(now time.Time, a App) []string {
 	}
 	if a.Health != "" {
 		health = a.Health
+		// The summary normally has only a single sample. If a detailed
+		// inspection is available, respect any later evidence of failure.
+		if health == "healthy" && (!a.Up() || a.Detail != nil && (a.InspectionProblem() != "" || a.LatestCheckFailed())) {
+			health = Warning(w, health)
+		}
 	}
 	switch {
 	case a.Version != "":
@@ -191,7 +226,7 @@ func Columns(w io.Writer, rows [][]string) error {
 	width := make([]int, len(head))
 	for _, row := range rows {
 		for i, cell := range row {
-			width[i] = max(width[i], len([]rune(cell)))
+			width[i] = max(width[i], textWidth(cell))
 		}
 	}
 	t, interactive := w.(Terminal)
@@ -221,7 +256,7 @@ func Columns(w io.Writer, rows [][]string) error {
 			}
 			line.WriteString(text)
 			if i+1 < count {
-				line.WriteString(strings.Repeat(" ", width[i]-len([]rune(cell))+2))
+				line.WriteString(strings.Repeat(" ", width[i]-textWidth(cell)+2))
 			}
 		}
 		if count > 0 {
@@ -279,85 +314,168 @@ func Bytes(n int64) string {
 // One prints the runtime observation, warnings, details and next steps.
 func One(w io.Writer, s Status) {
 	if len(s.Zones) != 1 || len(s.Zones[0].Apps) != 1 || s.App != "" && s.App != s.Zones[0].Apps[0].Name {
-		fmt.Fprintln(w, "UNKNOWN   Hive did not return a single matching app.")
+		fmt.Fprintln(w, State(w, "UNKNOWN")+"   Hive did not return a single matching app.")
 		return
 	}
 	a := s.Zones[0].Apps[0]
 	appIntro(w, s, s.Zones[0], a)
-	where := s.Time.Location()
-	when := func(seconds int64) string {
-		return time.Unix(seconds, 0).In(where).Format("2006-01-02 15:04:05")
+	t, interactive := w.(Terminal)
+	d := a.Detail
+	if d == nil {
+		d = &Detail{}
 	}
-	var lines [][2]string
-	add := func(name, format string, args ...any) {
-		lines = append(lines, [2]string{name, fmt.Sprintf(format, args...)})
-	}
+	page := appView{a, d, s.Time.Location(), interactive}
+	service, build := page.service(), page.build()
+	network, podman := page.networks()
+	health, memory, access := page.health(), page.memory(), page.access()
 
+	if interactive {
+		t.appFields("Runtime", "", slices.Concat(health, service, memory, podman))
+		t.appFields("Image & updates", "", build)
+		hint := ""
+		if len(a.Ports)+len(d.Volumes) > 0 {
+			hint = "declared host -> container"
+		}
+		t.appFields("Configuration", hint, slices.Concat(network, access))
+	} else {
+		slices.Concat(service, build, network, podman, health, memory, access).plain(w)
+	}
+	if len(d.Recent) > 0 {
+		if interactive {
+			Section(t, "Recent output", a.Unit)
+		} else {
+			fmt.Fprintf(w, "\nRecent output from %s\n", a.Unit)
+		}
+		for _, line := range d.Recent {
+			fmt.Fprintf(w, "  %s\n", line.format(w, page.where))
+		}
+	}
+	next := s.Next
+	if next == nil {
+		next = s.Suggestions()
+	}
+	PrintSuggestions(w, next)
+}
+
+// appView collects the same facts for both layouts. The terminal groups
+// observations separately from configuration, while plain text keeps the
+// existing field order and wording.
+type appView struct {
+	app         App
+	detail      *Detail
+	where       *time.Location
+	interactive bool
+}
+
+func (v appView) when(seconds int64) string {
+	return time.Unix(seconds, 0).In(v.where).Format("2006-01-02 15:04:05")
+}
+
+func (v appView) service() appFields {
+	a := v.app
+	var service appFields
 	if u := a.Systemd; u.Load != "" {
-		unit := fmt.Sprintf("%s: %s (%s)", a.Unit, u.Active, u.Sub)
+		unit := service.add("unit", fmt.Sprintf("%s: %s (%s)", a.Unit, u.Active, u.Sub))
 		if u.Active == "active" && u.ActiveSince > 0 {
-			unit += " since " + when(u.ActiveSince)
+			if v.interactive {
+				unit.more("since", v.when(u.ActiveSince), muted)
+			} else {
+				unit.parts[0].value += " since " + v.when(u.ActiveSince)
+			}
 		}
 		if u.Result != "" && u.Result != "success" {
-			unit += ", result " + u.Result
+			unit.more("result", u.Result, bad)
 		}
-		add("unit", "%s", unit)
 		if u.MainPID > 0 {
 			limit := "no limit"
 			if u.TimeoutStartSec > 0 {
 				limit = Uptime(u.TimeoutStartSec)
 			}
-			add("", "main process %d, started %s, startup timeout %s", u.MainPID, when(u.StartedAt), limit)
+			var process *appField
+			if v.interactive {
+				process = service.add("main PID", fmt.Sprint(u.MainPID))
+			} else {
+				process = service.add("", fmt.Sprintf("main process %d", u.MainPID))
+			}
+			if u.StartedAt > 0 {
+				process.more("started", v.when(u.StartedAt), muted)
+			}
+			process.more("startup timeout", limit, "")
 		}
-	}
-	d := a.Detail
-	if d == nil {
-		d = &Detail{}
 	}
 	if c := a.Container; c != nil {
-		line := fmt.Sprintf("%s, %s", short(c.ID), c.Status)
+		container := service.add("container", short(c.ID))
+		container.more("", c.Status, "")
 		if c.StartedAt > 0 {
-			line += ", started " + when(c.StartedAt)
+			container.more("started", v.when(c.StartedAt), muted)
 		}
-		if d.Processes > 0 {
-			line += fmt.Sprintf(", %d processes", d.Processes)
-		}
-		add("container", "%s", line)
-		add("image", "%s", c.Image)
-		image := "id " + short(c.ImageID)
-		if d.ImageCreated > 0 {
-			image += ", built " + when(d.ImageCreated)
-		}
-		if a.Version != "" {
-			image += ", version " + a.Version
-		}
-		if d.Revision != "" {
-			image += ", revision " + d.Revision
-		}
-		add("", "%s", image)
-		if d.ImageDigest != "" {
-			add("", "%s", d.ImageDigest)
+		if v.detail.Processes > 0 {
+			container.more("", fmt.Sprintf("%d processes", v.detail.Processes), "")
 		}
 	} else if a.Systemd.Load != "" {
-		add("container", "none: Podman has no container of that name")
+		service.prose("container", "none: Podman has no container of that name", muted)
 	}
-	if r := a.Release; r != nil {
-		updates := r.Description()
-		if (r.RecoveryRequired || r.Pending) && !r.InProgress {
-			updates = r.interruption()
+	return service
+}
+
+func (v appView) build() appFields {
+	a, d := v.app, v.detail
+	var build appFields
+	if c := a.Container; c != nil {
+		build.add("image", c.Image)
+		imageID := short(c.ImageID)
+		var image *appField
+		if v.interactive {
+			image = build.add("image ID", imageID)
+		} else {
+			image = build.add("", "id "+imageID)
 		}
-		add("updates", "%s", updates)
-		if saved := a.Release.VerifiedDigest; saved != "" && saved != d.ImageDigest {
-			add("", "saved release digest %s", saved)
-			if d.ImageDigest != "" {
-				add("", "The container digest above can identify an index. Use --release-digest for the saved release.")
+		if d.ImageCreated > 0 {
+			image.more("built", v.when(d.ImageCreated), muted)
+		}
+		if a.Version != "" {
+			image.more("version", a.Version, "")
+		}
+		if d.Revision != "" {
+			image.more("revision", d.Revision, "")
+		}
+		if d.ImageDigest != "" {
+			digest := build.add("", d.ImageDigest)
+			if v.interactive {
+				digest.label = "digest"
 			}
 		}
 	}
+	if r := a.Release; r != nil {
+		updates := r.Description()
+		if a.showsRecovery() {
+			updates = r.interruption()
+		}
+		build.prose("updates", updates, updateColor(r))
+		if saved := r.VerifiedDigest; saved != "" && saved != d.ImageDigest {
+			if v.interactive {
+				build.add("saved", saved)
+			} else {
+				build.add("", "saved release digest "+saved)
+			}
+			if d.ImageDigest != "" {
+				build.prose("", "The container digest above can identify an index. Use --release-digest for the saved release.", muted)
+			}
+		}
+	}
+	return build
+}
+
+func (v appView) networks() (network, podman appFields) {
+	a := v.app
 	if a.Network != "" {
-		add("network", "%s in the config", networkCell(a.Network, a.NetworkAliases))
+		names := networkCell(a.Network, a.NetworkAliases)
+		if !v.interactive {
+			names += " in the config"
+		}
+		network.add("network", names)
 		if a.Network == config.NetworkFile {
-			add("", "Members can reach each other's listening ports directly. Published ports may hide the caller's address.")
+			network.prose("", "Members can reach each other's listening ports directly. Published ports may hide the caller's address.", warning)
 		}
 	}
 	if c := a.Container; c != nil && (a.Network == config.NetworkFile || len(c.Networks) > 0) {
@@ -365,53 +483,103 @@ func One(w io.Writer, s Status) {
 		if names == "" {
 			names = "none"
 		}
-		add("Podman", "named networks: %s", names)
+		podman.add("Podman", "named networks: "+names)
 	}
+	return network, podman
+}
+
+func (v appView) health() appFields {
+	a, d := v.app, v.detail
+	var health appFields
 	if h := d.HealthCheck; h != nil {
-		line := h.Status
+		check := health.add("health", h.Status)
+		check.parts[0].color = appHealthColor(a)
 		if h.LastAt > 0 {
-			result := "passed"
+			result, color := "passed", ""
 			if h.LastExitCode != 0 {
-				result = fmt.Sprintf("failed with status %d", h.LastExitCode)
+				result, color = fmt.Sprintf("failed with status %d", h.LastExitCode), bad
 			}
-			line += fmt.Sprintf(", last check at %s %s in %d ms", time.Unix(h.LastAt, 0).In(where).Format("15:04:05"), result, h.LastMillis)
+			at := time.Unix(h.LastAt, 0).In(v.where).Format("15:04:05")
+			if v.interactive {
+				check.more("last check", at, muted)
+				check.more("", fmt.Sprintf("%s in %d ms", result, h.LastMillis), color)
+			} else {
+				check.more("", fmt.Sprintf("last check at %s %s in %d ms", at, result, h.LastMillis), "")
+			}
 		}
 		if h.FailingStreak > 0 {
-			line += fmt.Sprintf(", %d failed in a row", h.FailingStreak)
+			check.more("", fmt.Sprintf("%d failed in a row", h.FailingStreak), bad)
 		}
-		add("health", "%s", line)
 		if h.LastExitCode != 0 && h.LastOutput != "" {
-			add("", "it said: %s", h.LastOutput)
+			if v.interactive {
+				health.add("output", h.LastOutput)
+			} else {
+				health.add("", "it said: "+h.LastOutput)
+			}
 		}
 	} else if a.Container != nil && a.Health != "" {
-		add("health", "%s in the initial sample", a.Health)
+		health.add("health", a.Health+" in the initial sample").parts[0].color = warning
 	}
+	return health
+}
+
+func (v appView) memory() appFields {
+	a, d := v.app, v.detail
+	var memory appFields
 	if a.MemoryBytes != nil {
 		// Podman gives the limit of the container itself, and the memory
 		// of the machine for a container that has none. The zone's limit
 		// is the one that holds then.
-		line := Bytes(*a.MemoryBytes) + " now"
-		switch {
-		case d.ZoneMemory > 0 && (d.MemoryLimit == 0 || d.ZoneMemory <= d.MemoryLimit):
-			line += "; everything its zone runs may take " + Bytes(d.ZoneMemory) + " together"
-		case d.MemoryLimit > 0:
-			line += ", of " + Bytes(d.MemoryLimit) + " allowed"
+		zoneLimit := d.ZoneMemory > 0 && (d.MemoryLimit == 0 || d.ZoneMemory <= d.MemoryLimit)
+		if v.interactive {
+			limits := appField{label: "memory"}
+			if zoneLimit {
+				limits.more("shared zone limit", Bytes(d.ZoneMemory), "")
+			} else if d.MemoryLimit > 0 {
+				limits.more("limit", Bytes(d.MemoryLimit), "")
+			}
+			if a.Systemd.MemoryPeak > 0 {
+				limits.more("unit peak (+ Podman helpers)", Bytes(a.Systemd.MemoryPeak), "")
+			}
+			if len(limits.parts) > 0 {
+				memory = append(memory, limits)
+			}
+		} else {
+			line := Bytes(*a.MemoryBytes) + " now"
+			if zoneLimit {
+				line += "; everything its zone runs may take " + Bytes(d.ZoneMemory) + " together"
+			} else if d.MemoryLimit > 0 {
+				line += ", of " + Bytes(d.MemoryLimit) + " allowed"
+			}
+			if a.Systemd.MemoryPeak > 0 {
+				line += "; the unit's peak, Podman's helpers included: " + Bytes(a.Systemd.MemoryPeak)
+			}
+			memory.add("memory", line)
 		}
-		if a.Systemd.MemoryPeak > 0 {
-			line += "; the unit's peak, Podman's helpers included: " + Bytes(a.Systemd.MemoryPeak)
-		}
-		add("memory", "%s", line)
 	}
+	return memory
+}
+
+func (v appView) access() appFields {
+	a, d := v.app, v.detail
+	var access appFields
 	for i, p := range a.Ports {
 		name := ""
 		if i == 0 {
 			name = "ports"
 		}
-		line := fmt.Sprintf("%s:%d on this machine -> %d in the container", p.Address, p.Host, p.Container)
-		if p.Open() {
-			line += ", declared open on all IPv4 and IPv6 addresses"
+		if v.interactive {
+			port := access.add(name, fmt.Sprintf("%s:%d -> %d", p.Address, p.Host, p.Container))
+			if p.Open() {
+				port.more("", "open on all IPv4 and IPv6 addresses", warning)
+			}
+		} else {
+			line := fmt.Sprintf("%s:%d on this machine -> %d in the container", p.Address, p.Host, p.Container)
+			if p.Open() {
+				line += ", declared open on all IPv4 and IPv6 addresses"
+			}
+			access.add(name, line)
 		}
-		add(name, "%s", line)
 	}
 	for i, host := range a.Hostnames {
 		name := ""
@@ -421,54 +589,62 @@ func One(w io.Writer, s Status) {
 		if slices.Contains(a.PrivateHostnames, host) {
 			host += " (private)"
 		}
-		add(name, "%s", host)
+		access.add(name, host)
 	}
 	if len(d.Secrets) > 0 {
 		// The names only: hive never shows what a secret holds.
-		add("secrets", "%s (declared in config, from %s)", strings.Join(d.Secrets, ", "), d.SecretsFrom)
+		names := strings.Join(d.Secrets, ", ")
+		if v.interactive {
+			access.add("secrets", names).more("from", d.SecretsFrom, "")
+		} else {
+			access.add("secrets", fmt.Sprintf("%s (declared in config, from %s)", names, d.SecretsFrom))
+		}
 	}
-	for i, v := range d.Volumes {
+	for i, volume := range d.Volumes {
+		if v.interactive {
+			access.mount(volume)
+			continue
+		}
 		name := ""
 		if i == 0 {
 			name = "volumes"
 		}
-		line, where := volumeLines(v)
-		add(name, "%s", line)
+		line, where := volumeLines(volume)
+		access.add(name, line)
 		if where != "" {
-			add("", "  %s", where)
+			access.add("", "  "+where)
 		}
 	}
 	if d.Source != "" {
-		add("config", "%s", d.Source)
+		access.add("config", d.Source)
 	}
 	if d.Installed != "" {
-		if d.Source != "" && (a.Quadlet == "" || a.Quadlet == QuadletMatching) {
-			add("", "installed as %s", d.Installed)
+		if !v.interactive && d.Source != "" && (a.Quadlet == "" || a.Quadlet == QuadletMatching) {
+			access.add("", "installed as "+d.Installed)
 		} else {
-			add("installed", "%s", d.Installed)
+			access.add("installed", d.Installed)
 		}
 	}
+	return access
+}
+
+func (lines appFields) plain(w io.Writer) {
 	if len(lines) > 0 {
 		fmt.Fprintln(w)
 	}
-	if _, interactive := w.(Terminal); interactive {
-		Fields(w, lines)
-	} else {
-		for _, line := range lines {
-			fmt.Fprintf(w, "  %-10s %s\n", line[0], line[1])
+	for _, line := range lines {
+		fmt.Fprintf(w, "  %-10s ", line.label)
+		for i, p := range line.parts {
+			if i > 0 {
+				fmt.Fprint(w, ", ")
+			}
+			if p.label != "" {
+				fmt.Fprint(w, p.label, " ")
+			}
+			fmt.Fprint(w, p.value)
 		}
+		fmt.Fprintln(w)
 	}
-	if len(d.Recent) > 0 {
-		fmt.Fprintf(w, "\nRecent output from %s\n", a.Unit)
-		for _, line := range d.Recent {
-			fmt.Fprintf(w, "  %s\n", line.Format(where))
-		}
-	}
-	next := s.Next
-	if next == nil {
-		next = s.Suggestions()
-	}
-	PrintSuggestions(w, next)
 }
 
 // volumeLines says one thing an app has mounted: what it is and where the

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Sheraff/hive/internal/buildinfo"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/wire"
 )
 
@@ -43,21 +44,37 @@ func version(env Env, o options, rest []string) int {
 			return exitRefused
 		}
 	} else {
+		w := env.Stdout
 		show := func(label string, b buildinfo.Info) {
-			fmt.Fprintf(env.Stdout, "%s SHA-256 %s\n", label, b.SHA256)
+			if _, ok := w.(look.Terminal); ok {
+				fmt.Fprintln(w, look.Heading(w, label))
+				fields := [][2]string{{"SHA-256", b.SHA256}}
+				if b.Revision != "" {
+					fields = append(fields, [2]string{"Git", b.Revision})
+					if b.Modified {
+						fields = append(fields, [2]string{"Checkout", look.Warning(w, "modified")})
+					}
+				}
+				look.Fields(w, fields)
+				return
+			}
+			fmt.Fprintf(w, "%s SHA-256 %s\n", label, b.SHA256)
 			if b.Revision != "" {
 				suffix := ""
 				if b.Modified {
 					suffix = " (modified checkout)"
 				}
-				fmt.Fprintf(env.Stdout, "  Git %s%s\n", b.Revision, suffix)
+				fmt.Fprintf(w, "  Git %s%s\n", b.Revision, suffix)
 			}
 		}
 		show("Client", info)
 		if result.Service != nil {
+			if _, ok := w.(look.Terminal); ok {
+				fmt.Fprintln(w)
+			}
 			show("Service", *result.Service)
 			if *result.Match {
-				fmt.Fprintln(env.Stdout, "Client and service binaries match.")
+				fmt.Fprintln(w, look.Good(w, look.Prose(w, "Client and service binaries match.", 0)))
 			}
 		}
 	}

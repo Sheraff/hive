@@ -44,7 +44,7 @@ func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 		answer(w, err)
 		return
 	}
-	out := newStream(w)
+	out := newStream(w, r)
 	if r.URL.Path == wire.RestartResult {
 		out.result = &operationResult{App: app.Name, Zone: z.Name, Outcome: "failed"}
 	}
@@ -82,7 +82,8 @@ func (s *Server) waitToRestart(ctx context.Context, out *stream, z *plan.Zone, a
 			return release
 		}
 		if !said {
-			fmt.Fprintf(out.Out(), "The zone %s is updating right now. The restart of %s begins when that update has ended.\n", z.Name, app.Name)
+			message := fmt.Sprintf("The zone %s is updating right now. The restart of %s begins when that update has ended.", z.Name, app.Name)
+			fmt.Fprintln(out.Out(), look.Muted(out.Out(), look.Prose(out.Out(), message, 0)))
 			said = true
 		}
 		if going := s.updates.going(z.UID); going != nil {
@@ -106,8 +107,26 @@ func restartProblem(w io.Writer, result *operationResult, z *plan.Zone, app *pla
 		result.Outcome, result.Error, result.Next = outcome, problem, next
 		return
 	}
-	fmt.Fprintf(w, "%s   %s/%s   %s\n", strings.ToUpper(outcome), z.Name, app.Name, problem)
+	look.Headline(w, strings.ToUpper(outcome), z.Name+"/"+app.Name, problem)
 	look.PrintSuggestions(w, next)
+}
+
+func printRestarted(w io.Writer, target string, now look.App, took time.Duration) {
+	meaning := "UNKNOWN"
+	message := fmt.Sprintf("Running after %s. Health is unconfirmed.", took)
+	switch now.Health {
+	case "healthy":
+		if _, ok := w.(look.Terminal); ok && now.LatestCheckFailed() {
+			message = fmt.Sprintf("Running after %s. The most recent health check failed.", took)
+		} else {
+			message, meaning = fmt.Sprintf("Running and healthy after %s.", took), "HEALTHY"
+		}
+	case "":
+		message = fmt.Sprintf("Running after %s. No health check is configured.", took)
+	case "starting":
+		message = fmt.Sprintf("Running after %s. The health check has not passed yet.", took)
+	}
+	look.HeadlineAs(w, "RESTARTED", target, message, meaning)
 }
 
 // busy is what a restart, an update and a second change of the setup are
@@ -174,16 +193,7 @@ func (s *Server) afterRestart(ctx context.Context, stdout, stderr io.Writer, l *
 	}
 	if status == 0 && now.Up() && looped == 0 {
 		took := s.Now().Sub(began).Round(100 * time.Millisecond)
-		message := fmt.Sprintf("Running after %s. Health is unconfirmed.", took)
-		switch now.Health {
-		case "healthy":
-			message = fmt.Sprintf("Running and healthy after %s.", took)
-		case "":
-			message = fmt.Sprintf("Running after %s. No health check is configured.", took)
-		case "starting":
-			message = fmt.Sprintf("Running after %s. The health check has not passed yet.", took)
-		}
-		fmt.Fprintf(stdout, "RESTARTED   %s/%s   %s\n", z.Name, app.Name, message)
+		printRestarted(stdout, z.Name+"/"+app.Name, now, took)
 		return 0
 	}
 	var problem string
@@ -216,13 +226,17 @@ func (s *Server) afterRestart(ctx context.Context, stdout, stderr io.Writer, l *
 	}
 	restartProblem(stderr, nil, z, app, outcome, problem)
 	for _, note := range now.Notes {
-		fmt.Fprintf(stderr, "  %s\n", note)
+		fmt.Fprintf(stderr, "  %s\n", look.Warning(stderr, look.Prose(stderr, note, 2)))
 	}
 	if said = strings.TrimSpace(said); said != "" {
-		fmt.Fprintf(stderr, "\nsystemd output\n  %s\n", strings.ReplaceAll(said, "\n", "\n  "))
+		fmt.Fprintf(stderr, "\n%s\n  %s\n", look.Heading(stderr, "systemd output"), strings.ReplaceAll(said, "\n", "\n  "))
 	}
 	if now.Detail != nil && len(now.Detail.Recent) > 0 {
-		fmt.Fprintf(stderr, "\nRecent output from %s\n", app.Unit)
+		if _, ok := stderr.(look.Terminal); ok {
+			look.Section(stderr, "Recent output", app.Unit)
+		} else {
+			fmt.Fprintf(stderr, "\nRecent output from %s\n", app.Unit)
+		}
 		for _, line := range now.Detail.Recent {
 			fmt.Fprintf(stderr, "  %s\n", line.Format(picture.Time.Location()))
 		}

@@ -46,7 +46,10 @@ func TestDiagnoseScope(t *testing.T) {
 		{"older service", func(_ *look.Status, a *look.App, _ *diagnosis) { a.Detail.ProxyChecked = false }, false, false},
 		{"no host", func(_ *look.Status, a *look.App, _ *diagnosis) { a.Hostnames = nil }, false, false},
 		{"ambiguous", func(_ *look.Status, a *look.App, _ *diagnosis) { a.Hostnames = append(a.Hostnames, "two.example.org") }, false, false},
-		{"bad health", func(_ *look.Status, a *look.App, _ *diagnosis) { a.Health = "unhealthy" }, true, false},
+		{"health changed", func(_ *look.Status, a *look.App, _ *diagnosis) { a.Health = "unhealthy" }, true, false},
+		{"bad health", func(_ *look.Status, a *look.App, _ *diagnosis) {
+			a.Health, a.Detail.HealthCheck.Status = "unhealthy", "unhealthy"
+		}, true, false},
 		{"no container", func(_ *look.Status, a *look.App, _ *diagnosis) { a.Container = nil }, true, false},
 		{"wrong status", func(_ *look.Status, _ *look.App, d *diagnosis) { d.Route.Expected = 200 }, true, false},
 	} {
@@ -83,6 +86,18 @@ func TestDiagnoseScope(t *testing.T) {
 			}
 			if test.label == "wrong status" && (!strings.Contains(b.String(), "HTTP 302 instead of 200") || !strings.Contains(b.String(), "hive logs --app web -n 50")) {
 				t.Errorf("Missing expected or observed status or log command: %s", b.String())
+			}
+			b.Reset()
+			d.print(look.Terminal{Writer: &b, Width: 50, Color: true})
+			want := "33m"
+			switch test.label {
+			case "healthy", "no route by default":
+				want = "32mRUNNING"
+			case "broken config", "unreadable sites", "unapplied", "moved", "changed site", "bad health", "wrong status":
+				want = "31mRUNNING"
+			}
+			if first, _, _ := strings.Cut(b.String(), "\n"); !strings.Contains(first, want) {
+				t.Errorf("unexpected headline for %s: %q", test.label, first)
 			}
 		})
 	}

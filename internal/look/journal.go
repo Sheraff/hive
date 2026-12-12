@@ -3,6 +3,7 @@ package look
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -78,12 +79,16 @@ func (b *bytesOf) UnmarshalJSON(data []byte) error {
 // then the text. A text of several lines keeps them, each after the first
 // moved in under the text.
 func (l LogLine) Format(where *time.Location) string {
+	return l.format(nil, where)
+}
+
+func (l LogLine) format(w io.Writer, where *time.Location) string {
 	when := time.UnixMicro(l.Time).In(where).Format("2006-01-02 15:04:05")
 	text := l.Text
 	if l.By != "" {
 		text = "[" + l.By + "] " + text
 	}
-	return when + " " + strings.ReplaceAll(text, "\n", "\n                    ")
+	return Muted(w, when) + " " + strings.ReplaceAll(text, "\n", "\n                    ")
 }
 
 // LostReady reports whether the end of a unit's journal shows Podman's

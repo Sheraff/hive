@@ -264,62 +264,113 @@ func (v LiveVolume) compare() string {
 }
 
 func (s LiveStorage) Write(w io.Writer) {
-	if s.App != "" {
-		fmt.Fprintf(w, "Named volumes declared by %s or used by its same-named container. Omit the app to see retained data.\n", s.App)
+	t, interactive := w.(Terminal)
+	if interactive {
+		state, color := "LIVE", accent
+		if !s.Complete {
+			state, color = "PARTIAL", bad
+		}
+		t.headline(state, cmp.Or(s.App, "HOST"), "Live storage inventory.", color)
+		Section(w, "Named volumes", "Podman")
 	}
-	fmt.Fprintln(w, "Podman named volumes. A reference can belong to a stopped container.")
-	fmt.Fprintln(w, "No sizes or file inspection. Unclaimed or retained volumes may still be needed.")
+	note := func(text string) { fmt.Fprintln(w, Muted(w, Prose(w, text, 0))) }
+	if s.App != "" {
+		note(fmt.Sprintf("Named volumes declared by %s or used by its same-named container. Omit the app to see retained data.", s.App))
+	}
+	if interactive {
+		note("A reference can belong to a stopped container.")
+	} else {
+		note("Podman named volumes. A reference can belong to a stopped container.")
+	}
+	note("No sizes or file inspection. Unclaimed or retained volumes may still be needed.")
 	if s.Problem != "" {
-		fmt.Fprintln(w, s.Problem)
+		Warn(w, s.Problem)
 	}
 	for _, z := range s.Zones {
 		if z.Problem != "" {
-			fmt.Fprintf(w, "%s  UNKNOWN  %s\n", z.Zone, z.Problem)
+			fmt.Fprintln(w, Prose(w, Bold(w, z.Zone)+"  "+Warning(w, "UNKNOWN")+"  "+z.Problem, 0))
 			continue
 		}
 		if len(z.Volumes) == 0 {
+			message := "No named volumes."
 			if s.App != "" {
-				fmt.Fprintf(w, "%s  No recognized named volumes for %s.\n", z.Zone, s.App)
-			} else {
-				fmt.Fprintf(w, "%s  No named volumes.\n", z.Zone)
+				message = "No recognized named volumes for " + s.App + "."
 			}
+			fmt.Fprintln(w, Prose(w, Bold(w, z.Zone)+"  "+message, 0))
 		}
 		for _, v := range z.Volumes {
-			fmt.Fprintf(w, "%s/%q  %s\n", z.Zone, v.Name, v.Comparison)
+			comparison := Warning(w, v.Comparison)
+			if v.Comparison == "matching" {
+				comparison = Good(w, v.Comparison)
+			}
+			fmt.Fprintln(w, Prose(w, Bold(w, fmt.Sprintf("%s/%q", z.Zone, v.Name))+"  "+comparison, 0))
 			switch v.Comparison {
 			case "unattached":
-				fmt.Fprintln(w, "  Already exists. Starting the app can reuse old data.")
+				fmt.Fprintln(w, "  "+Warning(w, Prose(w, "Already exists. Starting the app can reuse old data.", 2)))
 			case "missing":
-				fmt.Fprintln(w, "  Absent at inspection. Check again before starting the app.")
+				fmt.Fprintln(w, "  "+Warning(w, Prose(w, "Absent at inspection. Check again before starting the app.", 2)))
 			}
 			for _, ref := range v.References {
-				fmt.Fprintf(w, "  Podman    %s  %s  %q  %s\n", ref.Container, ref.State, ref.Target, ref.Access)
+				ref.print(w, true)
 			}
 			if v.Comparison != "matching" {
 				for _, c := range v.Claims {
-					fmt.Fprintf(w, "  Declared  %s  %q  %s\n", c.Container, c.Target, c.Access)
+					c.print(w, false)
 				}
 			}
 		}
 	}
 
-	fmt.Fprintln(w, "Shared folder views on the host (app/folder). Other mounts and open files may still give access.")
+	if interactive {
+		Section(w, "Shared folder views", "host, app/folder")
+		note("Other mounts and open files may still give access.")
+	} else {
+		note("Shared folder views on the host (app/folder). Other mounts and open files may still give access.")
+	}
 	if s.ViewProblem != "" {
-		fmt.Fprintln(w, "UNKNOWN  "+s.ViewProblem)
+		fmt.Fprintln(w, Warning(w, Prose(w, "UNKNOWN  "+s.ViewProblem, 0)))
 	} else if len(s.Views) == 0 {
-		fmt.Fprintln(w, "No shared folder views mounted in this selection.")
+		note("No shared folder views mounted in this selection.")
 	}
 	for _, v := range s.Views {
-		extra := ""
-		if v.Unused {
-			extra = "  no declared Volume=, zone access possible"
+		const unused = "no declared Volume=, zone access possible"
+		if interactive {
+			color := ""
+			if v.Access != v.DeclaredAccess || v.Access == "unknown" {
+				color = warning
+			}
+			t.line("", 0, []part{{value: v.View, color: bold}, {"host", v.Access, color}, {"declared", v.DeclaredAccess, ""}})
+			if v.Unused {
+				fmt.Fprintln(w, "  "+Warning(w, Prose(w, unused, 2)))
+			}
+		} else {
+			extra := ""
+			if v.Unused {
+				extra = "  " + unused
+			}
+			fmt.Fprintf(w, "%s  host %s  declared %s%s\n", v.View, v.Access, v.DeclaredAccess, extra)
 		}
-		fmt.Fprintf(w, "%s  host %s  declared %s%s\n", v.View, v.Access, v.DeclaredAccess, extra)
 	}
 	if slices.ContainsFunc(s.Views, func(v LiveView) bool { return v.DeclaredAccess == "none" }) {
-		fmt.Fprintln(w, "Undeclared views remain mounted. Review hive apply --all --dry-run. If a zone is missing, restore its config and revoke the share before removing the zone.")
+		Warn(w, "Undeclared views remain mounted. Review hive apply --all --dry-run. If a zone is missing, restore its config and revoke the share before removing the zone.")
 	}
 	if len(s.Views) > 0 {
-		fmt.Fprintln(w, "Mount flags alone cannot identify the source. Use hive check for configured views.")
+		note("Mount flags alone cannot identify the source. Use hive check for configured views.")
+	}
+}
+
+func (u VolumeUse) print(w io.Writer, observed bool) {
+	if t, ok := w.(Terminal); ok {
+		label := "Declared"
+		parts := []part{{value: u.Container}}
+		if observed {
+			label = "Podman"
+			parts = append(parts, part{value: State(w, u.State)})
+		}
+		t.line(label, len("Declared"), append(parts, part{value: fmt.Sprintf("%q", u.Target)}, part{value: u.Access}))
+	} else if observed {
+		fmt.Fprintf(w, "  Podman    %s  %s  %q  %s\n", u.Container, u.State, u.Target, u.Access)
+	} else {
+		fmt.Fprintf(w, "  Declared  %s  %q  %s\n", u.Container, u.Target, u.Access)
 	}
 }

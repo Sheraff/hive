@@ -113,7 +113,7 @@ func releaseError(env Env, o options, app, action, outcome string, err error, ne
 		document(env, reply)
 	} else {
 		look.Headline(env.Stderr, strings.ToUpper(outcome), app, message)
-		fmt.Fprintf(env.Stderr, "\n%s\n", err)
+		fmt.Fprintf(env.Stderr, "\n%s\n", look.Bad(env.Stderr, err.Error()))
 		printSuggestions(env.Stderr, next)
 	}
 	return exitRefused

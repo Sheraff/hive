@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/wire"
 )
 
@@ -17,15 +20,35 @@ type stream struct {
 	w      http.ResponseWriter
 	closed bool
 	result *operationResult
+	stdout io.Writer
+	stderr io.Writer
 }
 
 // newStream starts the answer. From here on the caller is not refused with
 // a sentence and a status any more: what goes wrong is an event.
-func newStream(w http.ResponseWriter) *stream {
+func newStream(w http.ResponseWriter, r *http.Request) *stream {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	http.NewResponseController(w).Flush()
-	return &stream{w: w}
+	s := &stream{w: w}
+	s.stdout, s.stderr = streamWriter{s, false}, streamWriter{s, true}
+	if wire.TextOperation(r.URL.Path, r.URL.Query()) {
+		s.stdout = streamOutput(s.stdout, r.Header.Get(wire.StdoutTerminal))
+		s.stderr = streamOutput(s.stderr, r.Header.Get(wire.StderrTerminal))
+	}
+	return s
+}
+
+func streamOutput(w io.Writer, hint string) io.Writer {
+	if hint == "" {
+		return w
+	}
+	columns, color := strings.CutSuffix(hint, ";color")
+	width, err := strconv.ParseUint(columns, 10, 16)
+	if err != nil || width == 0 {
+		return w
+	}
+	return look.Terminal{Writer: w, Width: int(width), Color: color}
 }
 
 func (s *stream) send(e wire.Event) {
@@ -47,9 +70,9 @@ func (s *stream) Out() io.Writer {
 	if s.result != nil {
 		return io.Discard
 	}
-	return streamWriter{s, false}
+	return s.stdout
 }
-func (s *stream) Err() io.Writer { return streamWriter{s, true} }
+func (s *stream) Err() io.Writer { return s.stderr }
 
 type streamWriter struct {
 	s   *stream

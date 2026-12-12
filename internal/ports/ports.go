@@ -82,7 +82,7 @@ func (z Zone) Next() (port int, ok bool) {
 
 // Write prints one zone's block.
 func Write(w io.Writer, z Zone) {
-	fmt.Fprintf(w, "%s: ports %d-%d (%s)\n", z.Name, z.First, z.Last, z.who())
+	fmt.Fprintf(w, "%s: ports %d-%d (%s)\n", z.Name, z.First, z.Last, z.Account())
 	for _, u := range z.Used {
 		open := ""
 		if u.Open {
@@ -100,7 +100,8 @@ func Write(w io.Writer, z Zone) {
 	}
 }
 
-func (z Zone) who() string {
+// Account describes the zone ID and whether it is provisional or installed.
+func (z Zone) Account() string {
 	switch {
 	case z.Provisional:
 		return fmt.Sprintf("provisional ID %d", z.UID)

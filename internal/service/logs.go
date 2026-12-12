@@ -51,7 +51,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out := newStream(w)
+	out := newStream(w, r)
 	where := s.Now().Location()
 	sent, container := 0, ""
 	reader := &lines{each: func(line string) {

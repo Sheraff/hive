@@ -40,7 +40,13 @@ func shareCommand(env Env, o options, rest []string) int {
 	}
 	plan, err := m.Config.PreviewShare(m.Folder, app, source, o.shareAt)
 	if err != nil {
-		return failed(env, err)
+		message := err.Error()
+		// The source can include spaces. Keep it intact in path diagnostics.
+		if !strings.Contains(source, " ") || !strings.Contains(message, source) {
+			message = look.Prose(env.Stderr, message, 0)
+		}
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, message))
+		return exitRefused
 	}
 	outcome, inputProblem, code := "preview", "", exitDone
 	if o.dryRun {
@@ -59,8 +65,14 @@ func shareCommand(env Env, o options, rest []string) int {
 		"Add any new proxy route separately after startup. If storage must be fresh, keep --require-new-volume NAME on both preview and apply.",
 	}
 	next := []suggestion{}
+	_, interactive := env.Stdout.(look.Terminal)
 	if o.dryRun && inputProblem == "" {
-		notes = append(notes, "After writing the files, preview the folder and app together with hive apply --share "+app+o.shareAt+" --dry-run on the target.")
+		preview := "hive apply --share " + app + o.shareAt + " --dry-run"
+		if interactive {
+			next = append(next, suggestion{"After writing the files, preview the folder and app together on the target.", preview})
+		} else {
+			notes = append(notes, "After writing the files, preview the folder and app together with "+preview+" on the target.")
+		}
 	} else if !o.dryRun {
 		next = []suggestion{
 			{"Check the edited files.", "hive validate" + o.fileFlags()},
@@ -90,19 +102,23 @@ func shareCommand(env Env, o options, rest []string) int {
 	target := plan.Zone + "/" + app
 	if inputProblem != "" {
 		look.Headline(env.Stdout, "REFUSED", target, "No files changed.")
-		fmt.Fprintln(env.Stdout, inputProblem)
+		fmt.Fprintln(env.Stdout, look.Bad(env.Stdout, inputProblem))
 	} else if o.dryRun {
 		look.Headline(env.Stdout, "PREVIEW", target, "No files changed.")
-		fmt.Fprintln(env.Stdout, "Omit --dry-run to edit the files without deploying.")
+		printEditHint(env.Stdout)
 	} else {
 		look.Headline(env.Stdout, "UPDATED", target, "No service changed.")
 	}
-	fmt.Fprintf(env.Stdout, "\nIn %s\n", m.Folder)
+	printEditFolder(env.Stdout, m.Folder)
 	printAdditions(env.Stdout, plan.Conf.File, plan.Conf.Before, plan.Conf.After)
 	printAdditions(env.Stdout, plan.Container.File, plan.Container.Before, plan.Container.After)
-	fmt.Fprintln(env.Stdout)
-	for _, note := range notes {
-		fmt.Fprintln(env.Stdout, note)
+	if interactive {
+		reconcile.PrintNotes(env.Stdout, notes)
+	} else {
+		fmt.Fprintln(env.Stdout)
+		for _, note := range notes {
+			fmt.Fprintln(env.Stdout, note)
+		}
 	}
 	printSuggestions(env.Stdout, next)
 	return code

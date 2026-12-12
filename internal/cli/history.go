@@ -61,7 +61,7 @@ func historyResult(env Env, asJSON bool, app string, entries []look.Deployment) 
 	}
 	if len(entries) == 0 {
 		look.Headline(env.Stdout, "HISTORY", app, "No deployments found in the retained journal.")
-		fmt.Fprintln(env.Stdout, "Skipped checks and unchanged images can leave no record.")
+		fmt.Fprintln(env.Stdout, look.Muted(env.Stdout, look.Prose(env.Stdout, "Skipped checks and unchanged images can leave no record.", 0)))
 		printSuggestions(env.Stdout, next)
 		return exitDone
 	}

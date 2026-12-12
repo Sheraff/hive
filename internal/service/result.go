@@ -85,7 +85,7 @@ func automaticResult(app string, res updateResult) appResult {
 
 func (r operationResult) printUpdates(stdout, stderr io.Writer, label string) {
 	if len(r.Zones) == 0 {
-		fmt.Fprintln(stdout, "COMPLETED   HOST   No zones declared.")
+		look.HeadlineAs(stdout, "COMPLETED", "HOST", "No zones declared.", "SKIPPED")
 		return
 	}
 	var updated, current, skipped, restored, failed, zonesSkipped, cleanupFailed int
@@ -111,17 +111,22 @@ func (r operationResult) printUpdates(stdout, stderr io.Writer, label string) {
 			default:
 				skipped++
 			}
-			fmt.Fprintf(writer, "%s   %s/%s   %s\n", headline, z.Zone, a.App, detail)
+			meaning := headline
+			if a.Outcome == recovery.Restored {
+				// Restoring the previous image means this update failed.
+				meaning = "FAILED"
+			}
+			look.HeadlineAs(writer, headline, z.Zone+"/"+a.App, detail, meaning)
 			look.PrintSuggestions(writer, a.Next)
 		}
 		switch {
 		case z.Outcome == "skipped":
 			zonesSkipped++
-			fmt.Fprintf(stdout, "SKIPPED   Zone %s   %s\n", z.Zone, z.Reason)
+			look.Headline(stdout, "SKIPPED", "Zone "+z.Zone, z.Reason)
 			look.PrintSuggestions(stdout, z.Next)
 		case z.Error != "":
 			cleanupFailed++
-			fmt.Fprintf(stderr, "FAILED   Zone %s   Image cleanup failed. Hive %s.\n", z.Zone, z.Error)
+			look.Headline(stderr, "FAILED", "Zone "+z.Zone, "Image cleanup failed. Hive "+z.Error+".")
 			look.PrintSuggestions(stderr, z.Next)
 		}
 	}
@@ -136,8 +141,10 @@ func (r operationResult) printUpdates(stdout, stderr io.Writer, label string) {
 		text += fmt.Sprintf(". Image cleanup failures   %d", cleanupFailed)
 	}
 	if r.Outcome == "failed" {
-		fmt.Fprintf(stderr, "FAILED   %s   %s.\n", label, text)
+		look.Headline(stderr, "FAILED", label, text+".")
+	} else if updated+current == 0 {
+		look.HeadlineAs(stdout, "COMPLETED", label, text+".", "SKIPPED")
 	} else {
-		fmt.Fprintf(stdout, "COMPLETED   %s   %s.\n", label, text)
+		look.Headline(stdout, "COMPLETED", label, text+".")
 	}
 }

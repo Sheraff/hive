@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/statetest"
 	"github.com/Sheraff/hive/internal/testkit"
@@ -204,4 +206,57 @@ func TestAutomaticCheckRecovery(t *testing.T) {
 	if !strings.Contains(a.Message, "restored the verified image") || len(a.Next) != 1 || a.Next[0].Command != "hive logs --app notes -n 50" {
 		t.Fatal(a)
 	}
+}
+
+func TestUpdateTerminalOutcomes(t *testing.T) {
+	var out, diag strings.Builder
+	stdout := look.Terminal{Writer: &out, Width: 48, Color: true}
+	stderr := look.Terminal{Writer: &diag, Width: 48, Color: true}
+	restored := automaticResult("notes", updateResult{release: recovery.Result{Outcome: recovery.Restored}})
+	r := operationResult{Outcome: "failed", Zones: []zoneResult{{Zone: "apps", Apps: []appResult{restored}}}}
+	r.printUpdates(stdout, stderr, "HOST")
+	testkit.Wants(t, "failed automatic update", strings.Join(strings.Fields(diag.String()), " "), "31mRESTORED", "Startup failed.", "Next steps",
+		"hive logs --app notes -n 50", "31mFAILED", "1 restored")
+	if out.Len() != 0 || strings.Contains(diag.String(), "32m") {
+		t.Fatal(out.String(), diag.String())
+	}
+	diag.Reset()
+	r.Outcome = "completed"
+	r.Zones[0].Apps = []appResult{automaticResult("notes", updateResult{release: recovery.Result{Outcome: recovery.Held}})}
+	r.printUpdates(stdout, stderr, "HOST")
+	testkit.Wants(t, "paused", out.String(), "33mSKIPPED", "1 skipped")
+	if diag.Len() != 0 || strings.Contains(out.String(), "32m") {
+		t.Fatal(out.String(), diag.String())
+	}
+}
+
+func TestRestartTerminalOutput(t *testing.T) {
+	w := start(t)
+	a := up
+	a.health = "starting"
+	w.zones.set("sso", a)
+	var out strings.Builder
+	term := look.Terminal{Writer: &out, Width: 45, Color: true}
+	if code := <-w.hiveTo(term, "restart", "--app", "sso"); code != 0 || !strings.Contains(out.String(), "33mRESTARTED") {
+		t.Fatal(code, out.String())
+	}
+	out.Reset()
+	w.zones.restart = func() (int, string) { return 1, "raw systemd message" }
+	w.zones.journal = `{"MESSAGE":"journal entry","SYSLOG_IDENTIFIER":"systemd","PRIORITY":"6","__REALTIME_TIMESTAMP":"1796862999000000"}`
+	if code := <-w.hiveTo(term, "restart", "--app", "sso"); code != 1 {
+		t.Fatal(code, out.String())
+	}
+	testkit.Wants(t, "restart failure", out.String(), "31mFAILED", "36msystemd output", "\n  raw systemd message\n",
+		"36mRecent output", "journal entry\n", "36mNext steps", "hive logs --app sso -n 50")
+}
+
+func TestRestartAfterFailedProbe(t *testing.T) {
+	now := look.App{Health: "healthy", Detail: &look.Detail{HealthCheck: &look.HealthCheck{Status: "healthy", FailingStreak: 1}}}
+	var plain, term strings.Builder
+	printRestarted(&plain, "apps/web", now, time.Second)
+	printRestarted(look.Terminal{Writer: &term, Width: 100, Color: true}, "apps/web", now, time.Second)
+	if plain.String() != "RESTARTED   apps/web   Running and healthy after 1s.\n" || strings.Contains(term.String(), "and healthy") {
+		t.Fatal(plain.String(), term.String())
+	}
+	testkit.Wants(t, "restart with a failed probe", term.String(), "33mRESTARTED", "most recent health check failed")
 }

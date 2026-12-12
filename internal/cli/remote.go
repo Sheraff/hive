@@ -27,6 +27,8 @@ import (
 // What follows asks hive's service. The service does the work as root and
 // decides who may ask (the owner and root); this side only asks and prints.
 
+const setupExample = "sudo hive setup --owner USER --config DIR"
+
 // asked returns the way to the service for a command that has no other way
 // to work. Without a service it says how to get one.
 func asked(env Env, verb string) (*client.Client, bool) {
@@ -37,13 +39,19 @@ func asked(env Env, verb string) (*client.Client, bool) {
 	if socket == "" {
 		socket = wire.Socket
 	}
-	fmt.Fprintf(env.Stderr, "hive %s asks hive's service, which is not set up on this machine: there is no socket %s.\nSet it up once, as root: sudo hive setup --owner <your user name> --config <config folder>\n", verb, socket)
+	if t, ok := env.Stderr.(look.Terminal); ok {
+		look.Headline(t, "REFUSED", "hive "+verb, "Hive's service is not set up on this machine.")
+		look.Fields(t, [][2]string{{"Missing socket", socket}})
+		printSuggestions(t, []suggestion{{"To install Hive, replace USER with the owner and DIR with the configuration folder.", setupExample}})
+	} else {
+		fmt.Fprintf(env.Stderr, "hive %s asks hive's service, which is not set up on this machine: there is no socket %s.\nSet it up once, as root: sudo hive setup --owner <your user name> --config <config folder>\n", verb, socket)
+	}
 	return nil, false
 }
 
 // failed prints why the service could not be asked, or what it refused.
 func failed(env Env, err error) int {
-	fmt.Fprintln(env.Stderr, err)
+	fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, fmt.Sprint(err)))
 	return exitRefused
 }
 
@@ -72,8 +80,7 @@ func applyRemote(env Env, c *client.Client, o options) int {
 	if o.config != "" {
 		folder, err := filepath.Abs(o.config)
 		if err != nil {
-			fmt.Fprintf(env.Stderr, "--config %s: %v\n", o.config, err)
-			return exitRefused
+			return failed(env, fmt.Errorf("--config %s: %w", o.config, err))
 		}
 		query.Set("config", folder)
 	}
@@ -105,7 +112,7 @@ func pruneRemote(env Env, c *client.Client, names []string) int {
 			return failed(env, err)
 		}
 		if len(gone.Zones) == 0 {
-			fmt.Fprintf(env.Stdout, "Nothing to delete: every zone on this machine has its folder in %s/zones.\n", gone.Config)
+			reconcile.NothingToPrune(env.Stdout, gone.Config)
 			return exitDone
 		}
 		var candidates []reconcile.GoneZone
@@ -188,7 +195,7 @@ func status(env Env, o options, rest []string) int {
 			look.Table(w, picture)
 		}
 		if o.watch {
-			fmt.Fprintf(&page, "\n%s. Ctrl-C stops the watch.\n", picture.Time.Format("15:04:05"))
+			fmt.Fprintln(w, "\n"+look.Muted(w, picture.Time.Format("15:04:05")+". Ctrl-C stops the watch."))
 		}
 		_, err := env.Stdout.Write(page.Bytes())
 		return err
@@ -407,7 +414,7 @@ func setup(env Env, o options, rest []string) int {
 		return usage(env, "hive setup takes no argument: hive setup [--owner <user>] [--config <folder>] [--dns \"<addresses>\"] [--memory <amount>] [--change]")
 	}
 	if !env.Root {
-		fmt.Fprintln(env.Stderr, "hive setup installs hive on this machine and needs root. Run it with sudo: sudo hive setup ...")
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, "hive setup installs hive on this machine and needs root."), "Run it with sudo:", look.Command(env.Stderr, "sudo hive setup ..."))
 		return exitRefused
 	}
 	if env.Install == nil {
@@ -420,7 +427,11 @@ func setup(env Env, o options, rest []string) int {
 		// The file is written again.
 	case set.Broken(env.local()):
 		if set.Err == nil {
-			fmt.Fprintln(env.Stderr, "Correct the file, or write it again: sudo hive setup --owner <your user name> --config <config folder> --change")
+			if t, ok := env.Stderr.(look.Terminal); ok {
+				printSuggestions(t, []suggestion{{"Correct the file or replace USER and DIR to rewrite the settings.", setupExample + " --change"}})
+			} else {
+				fmt.Fprintln(env.Stderr, "Correct the file, or write it again: sudo hive setup --owner <your user name> --config <config folder> --change")
+			}
 		}
 		return exitRefused
 	default:
@@ -430,40 +441,45 @@ func setup(env Env, o options, rest []string) int {
 	if config != "" {
 		var err error
 		if config, err = filepath.Abs(config); err != nil {
-			fmt.Fprintf(env.Stderr, "--config %s: %v\n", o.config, err)
-			return exitRefused
+			return failed(env, fmt.Errorf("--config %s: %w", o.config, err))
 		}
 	}
 	asked := settings.Asked{Owner: o.owner, Config: config, Change: o.change}
+	refuse := func(problems []string) int {
+		reconcile.List(env.Stderr, "hive setup refuses, for", "reason", problems)
+		fmt.Fprintln(env.Stderr, look.Muted(env.Stderr, "Nothing was changed."))
+		return exitRefused
+	}
 	if slices.Contains(o.given, "--dns") {
 		servers, problems := settings.ParseDNS(o.dns)
 		if len(problems) > 0 {
 			for i := range problems {
 				problems[i] = "--dns: " + problems[i]
 			}
-			reconcile.List(env.Stderr, "hive setup refuses, for", "reason", problems)
-			fmt.Fprintln(env.Stderr, "Nothing was changed.")
-			return exitRefused
+			return refuse(problems)
 		}
 		asked.DNS = &servers
 	}
 	if slices.Contains(o.given, "--memory") {
 		if _, problem := settings.ParseMemory(o.memory); problem != "" {
-			reconcile.List(env.Stderr, "hive setup refuses, for", "reason", []string{"--memory: " + problem})
-			fmt.Fprintln(env.Stderr, "Nothing was changed.")
-			return exitRefused
+			return refuse([]string{"--memory: " + problem})
 		}
 		asked.Memory = o.memory
 	}
 	wanted, refusal := settings.Choose(current, asked)
 	if refusal != "" {
-		fmt.Fprintf(env.Stderr, "%s\nNothing was changed.\n", refusal)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, refusal))
+		fmt.Fprintln(env.Stderr, look.Muted(env.Stderr, "Nothing was changed."))
 		return exitRefused
 	}
 	if _, problems := settings.Parse("what was asked", settings.Format(wanted)); len(problems) > 0 {
-		reconcile.List(env.Stderr, "hive setup refuses, for", "reason", problems)
-		fmt.Fprintln(env.Stderr, "Nothing was changed.")
-		return exitRefused
+		return refuse(problems)
+	}
+	t, interactive := env.Stdout.(look.Terminal)
+	var next []suggestion
+	if interactive {
+		fmt.Fprintln(t, look.Heading(t, "Hive setup"))
+		look.Fields(t, [][2]string{{"Owner", wanted.Owner}, {"Config", wanted.Config}, {"Settings", env.SettingsPath}})
 	}
 	// A machine that is set up for the first time, and is given no DNS
 	// server for the zones, gets the ones it uses itself.
@@ -471,7 +487,19 @@ func setup(env Env, o options, rest []string) int {
 		const how = "edit the line \"dns\" of %s, or run: sudo hive setup --dns \"<addresses>\" --change"
 		taken, left, none := reconcile.Resolvers(env.local())
 		wanted.DNS = taken
-		if len(taken) > 0 {
+		if interactive {
+			look.Section(t, "Default DNS", reconcile.ResolvConfName(env.local()))
+			if len(taken) > 0 {
+				look.Fields(t, [][2]string{{"Servers", settings.FormatDNS(taken)}})
+				fmt.Fprintln(t, look.Prose(t, "Zones may reach only port 53 of these addresses.", 0))
+				if left != "" {
+					look.Warn(t, left)
+				}
+			} else {
+				look.Warn(t, "No DNS servers selected because "+none+". Zones cannot resolve names or pull images until DNS is set.")
+			}
+			next = append(next, suggestion{"To change DNS, edit the dns setting or replace ADDRESSES with the new servers.", `sudo hive setup --dns "ADDRESSES" --change`})
+		} else if len(taken) > 0 {
 			fmt.Fprintf(env.Stdout, "No DNS server was named for the zones, so the nameservers of %s are taken: dns = %s.%s Zones may reach port 53 of each address of that line, and no other port.\nTo name others, "+how+". Review the host and firewall changes first with hive apply --all --dry-run.\n",
 				reconcile.ResolvConfName(env.local()), settings.FormatDNS(taken), left, env.SettingsPath)
 		} else {
@@ -480,15 +508,23 @@ func setup(env Env, o options, rest []string) int {
 		}
 	}
 	// The same for the memory that a zone may take: the usual amount.
-	if current == nil && asked.Memory == "" {
+	if current == nil && asked.Memory == "" && interactive {
+		look.Section(t, "Default memory", wanted.Memory)
+		fmt.Fprintln(t, look.Prose(t, "Everything a zone runs shares this limit, with no swap.", 0))
+		next = append(next, suggestion{"Edit the memory setting or replace AMOUNT with the new limit. Changing this limit restarts the zones.", "sudo hive setup --memory AMOUNT --change"})
+	} else if current == nil && asked.Memory == "" {
 		fmt.Fprintf(env.Stdout, "No amount of memory was named for the zones, so the usual one is taken: memory = %s. Everything a zone runs may take that much together, and no swap.\nTo name another, edit the line \"memory\" of %s, or run: sudo hive setup --memory <amount> --change. Changing this limit restarts the zones. Review every proposed change with hive apply --all --dry-run.\n",
 			wanted.Memory, env.SettingsPath)
+	}
+	if interactive {
+		look.Section(t, "Installation", "")
 	}
 	err := env.Install(execute.Setup{Settings: wanted, SettingsPath: env.SettingsPath}, func(line string) {
 		fmt.Fprintln(env.Stdout, line)
 	})
 	if err != nil {
-		fmt.Fprintf(env.Stderr, "hive setup FAILED: %v\nCorrect the cause and run it again: it goes on from where the machine is.\n", err)
+		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, fmt.Sprintf("hive setup FAILED: %v", err)))
+		fmt.Fprintln(env.Stderr, look.Prose(env.Stderr, "Correct the cause and run it again: it goes on from where the machine is.", 0))
 		return exitRefused
 	}
 	// The proof that it works: the service is asked, through its socket.
@@ -498,16 +534,18 @@ func setup(env Env, o options, rest []string) int {
 		var picture look.Status
 		if err := c.JSON(ctx, "GET", wire.Status, nil, &picture); err != nil {
 			if _, ok := errors.AsType[*client.Refused](err); !ok {
-				fmt.Fprintf(env.Stderr, "hive is installed, but its service did not answer: %v\n", err)
-				return exitRefused
+				return failed(env, fmt.Errorf("hive is installed, but its service did not answer: %w", err))
 			}
 			// It answered: the config has a problem, which is not setup's.
 		}
 		if wanted.Owner == "root" {
-			fmt.Fprintln(env.Stdout, "hive's service answers. Its owner is root: no other user may use hive on this machine.")
+			fmt.Fprintln(env.Stdout, look.Good(env.Stdout, "hive's service answers."), "Its owner is root: no other user may use hive on this machine.")
 		} else {
-			fmt.Fprintf(env.Stdout, "hive's service answers. %s can run hive without sudo, for example: hive status\n", wanted.Owner)
+			fmt.Fprintf(env.Stdout, "%s %s can run hive without sudo, for example: %s\n", look.Good(env.Stdout, "hive's service answers."), wanted.Owner, look.Command(env.Stdout, "hive status"))
 		}
+	}
+	if len(next) > 0 {
+		printSuggestions(t, append(next, suggestion{"Review every proposed host and firewall change.", "hive apply --all --dry-run"}))
 	}
 	return exitDone
 }

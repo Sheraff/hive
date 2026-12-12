@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/ports"
 	"github.com/Sheraff/hive/internal/proxy"
@@ -101,13 +102,13 @@ func validate(env Env, o options, rest []string) int {
 		}
 	} else {
 		for _, problem := range result.Problems {
-			fmt.Fprintln(env.Stderr, problem)
+			fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, problem))
 		}
 		if result.Valid && o.offline {
 			look.Headline(env.Stdout, "VALID", result.Config, "Config structure and port blocks passed offline checks.")
 		} else if result.Valid {
 			look.Headline(env.Stdout, "VALID", result.Config, "Configuration and Caddy routes passed local checks.")
-			fmt.Fprintln(env.Stdout, "No running services or installed files were checked.")
+			fmt.Fprintln(env.Stdout, look.Muted(env.Stdout, look.Prose(env.Stdout, "No running services or installed files were checked.", 0)))
 		}
 		reconcile.PrintNotes(env.Stdout, result.Notes)
 		printSuggestions(env.Stdout, result.Next)
@@ -116,6 +117,30 @@ func validate(env Env, o options, rest []string) int {
 		return exitRefused
 	}
 	return exitDone
+}
+
+func printPortBlock(t look.Terminal, z ports.Zone) {
+	look.Section(t, z.Name, look.Prose(t, z.Account(), 2))
+	fields := [][2]string{{"block", fmt.Sprintf("%d-%d", z.First, z.Last)}}
+	for _, used := range z.Used {
+		address := config.LocalAddress
+		if used.Open {
+			address = config.OpenAddress
+		}
+		mapping := fmt.Sprintf("%s:%d -> %d", address, used.Port, used.Container)
+		if used.Open {
+			mapping = look.Warning(t, mapping+"   open to the network")
+		}
+		fields = append(fields, [2]string{used.App, mapping})
+	}
+	if len(z.Used) == 0 {
+		fields = append(fields, [2]string{"published", look.Muted(t, "nothing is published")})
+	}
+	free := look.Warning(t, "none, the block is full")
+	if next, ok := z.Next(); ok {
+		free = look.Bold(t, fmt.Sprint(next))
+	}
+	look.Fields(t, append(fields, [2]string{"next free", free}))
 }
 
 type portBlock struct {
