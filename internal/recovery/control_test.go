@@ -15,6 +15,7 @@ var (
 )
 
 type fixture struct {
+	identity                         Key
 	saved                            Record
 	live, remote, broken, malformed  string
 	lease, refuseCommit, failRestore bool
@@ -23,7 +24,9 @@ type fixture struct {
 	t                                *testing.T
 }
 
-func makeFixture(t *testing.T) *fixture { return &fixture{live: first, remote: second, t: t} }
+func makeFixture(t *testing.T) *fixture {
+	return &fixture{identity: key, live: first, remote: second, t: t}
+}
 func active(t *testing.T) *fixture {
 	f := makeFixture(t)
 	f.saved = Record{Key: key, Version: 1, Current: first, CurrentDigest: "sha256:" + first}
@@ -33,13 +36,13 @@ func (f *fixture) Read(k Key) (Record, error) {
 	if k.Source == "" {
 		k.Source = f.saved.Source
 	}
-	if k != key {
+	if k != f.identity {
 		f.t.Fatalf("wrong key: %v", k)
 	}
 	return f.saved, nil
 }
 func (f *fixture) Save(r Record) error {
-	if err := r.Check(key); err != nil {
+	if err := r.Check(f.identity); err != nil {
 		f.t.Fatal(err)
 	}
 	if f.refuseCommit && r.Pending == "" && f.saved.Pending != "" {

@@ -13,8 +13,12 @@ import (
 // Preserve other operator settings, including resource limits and labels.
 func (a App) checkManaged() error {
 	if a.Policy.Valid() && !recovery.ValidSource(a.Image) {
-		return fmt.Errorf("managed updates require a fully qualified registry image with an explicit tag")
+		return fmt.Errorf("managed updates require an explicitly tagged registry image or localhost/NAME:TAG for a manual local build")
 	}
+	if a.Policy.Valid() && !(recovery.Key{Source: a.Image}).ValidPolicy(a.Policy) {
+		return fmt.Errorf("local images require policy = manual in hive.conf")
+	}
+	localPin := !a.Policy.Valid() && recovery.ValidImageID(a.Image)
 	text := string(a.Container)
 	if strings.Contains(text, "\\\n") || strings.Contains(text, "\r") {
 		return fmt.Errorf("managed updates require single-line Quadlet settings with LF endings")
@@ -26,6 +30,9 @@ func (a App) checkManaged() error {
 		case "AutoUpdate":
 			return fmt.Errorf("remove AutoUpdate= from the Quadlet. Set policy = automatic or manual in hive.conf for a tagged image")
 		case "Label":
+			if strings.Contains(s.Value, recovery.PinLabel) {
+				return fmt.Errorf("Hive reserves the %s label for verified local image pins", recovery.PinLabel)
+			}
 			if s.Value == "" || strings.Contains(s.Value, "io.containers.autoupdate") || strings.ContainsAny(s.Value, "\\%") {
 				return fmt.Errorf("keep the Podman auto-update label under Hive's control")
 			}
@@ -45,9 +52,17 @@ func (a App) checkManaged() error {
 				return fmt.Errorf("managed updates need the startup checks in [Service]")
 			}
 			after = append(after, s.Key+"="+s.Value)
-		case "Pull", "PodmanArgs", "GlobalArgs", "ExecStart", "ExecStartPre", "ExecCondition", "LabelFile", "Notify", "ServiceName", "Rootfs", "ImageVolume", "ReloadCmd", "AutoUpdateAuthfile":
+		case "Pull":
+			counts[s.Key]++
+			if !localPin || s.Section != "[Container]" || s.Value != "never" || counts[s.Key] > 1 {
+				return fmt.Errorf("managed updates do not support Pull=. Use Pull=never only when leaving Hive with a local image ID")
+			}
+		case "PodmanArgs", "GlobalArgs", "ExecStart", "ExecStartPre", "ExecCondition", "LabelFile", "Notify", "ServiceName", "Rootfs", "ImageVolume", "ReloadCmd", "AutoUpdateAuthfile":
 			return fmt.Errorf("managed updates do not support %s=. Keep the standard scaffold for this policy", s.Key)
 		}
+	}
+	if localPin && counts["Pull"] != 1 {
+		return fmt.Errorf("a local image ID requires Pull=never")
 	}
 	if counts["Image"] != 1 || counts["ContainerName"] != 1 || counts["HealthCmd"] != 1 {
 		return fmt.Errorf("managed updates require Image=, ContainerName=%s and a health command", a.Name)
@@ -78,7 +93,7 @@ func InstalledPolicy(content []byte, zone, app string) (string, recovery.Policy)
 	for line := range strings.SplitSeq(string(content), "\n") {
 		if suffix, ok := strings.CutPrefix(line, prefix); ok {
 			ref, word, _ := strings.Cut(suffix, " ")
-			if image != "" || !recovery.ValidSource(ref) || !recovery.Policy(word).Valid() {
+			if image != "" || !recovery.ValidSource(ref) || !(recovery.Key{Source: ref}).ValidPolicy(recovery.Policy(word)) {
 				return "", ""
 			}
 			image, policy = ref, recovery.Policy(word)
@@ -90,7 +105,8 @@ func InstalledPolicy(content []byte, zone, app string) (string, recovery.Policy)
 // InstalledContainer preserves the authored source. Include the policy in
 // the installed selector so an unapplied draft cannot enable a manual app.
 func (a App) InstalledContainer() []byte {
-	if !a.Policy.Valid() {
+	managed := a.Policy.Valid()
+	if !managed && (!recovery.ValidImageID(a.Image) || a.RecoveryPin() == "") {
 		return a.Container
 	}
 	key := recovery.Key{Zone: a.Zone, App: a.Name, Source: a.Image}
@@ -100,8 +116,14 @@ func (a App) InstalledContainer() []byte {
 		name, _, ok := strings.Cut(line, "=")
 		switch {
 		case ok && strings.TrimSpace(name) == "Image":
-			lines[i] = "Image=" + key.Tag("boot") + "\nPull=never\nLabel=io.containers.autoupdate="
-		case line == "[Service]":
+			if managed {
+				lines[i] = "Image=" + key.Tag("boot") + "\nPull=never\nLabel=io.containers.autoupdate="
+			} else {
+				// Podman may report a different tag as ImageName when
+				// started by ID. Mark the installed native pin explicitly.
+				lines[i] = raw + "\nLabel=" + recovery.PinLabel + "=" + a.Image
+			}
+		case managed && line == "[Service]":
 			lines[i] = line + "\n" + selector + a.Zone + " " + a.Name + " " + a.Image + " " + string(a.Policy)
 		}
 	}
@@ -143,7 +165,7 @@ func (l *loader) releaseZone(z Zone) {
 // RecoveryPin recognizes the narrow, immutable escape from a managed
 // release. Reuse the same layout checks, with AutoUpdate absent.
 func (a App) RecoveryPin() string {
-	if !a.Policy.Valid() && strings.Contains(a.Image, "@sha256:") && a.checkManaged() == nil {
+	if !a.Policy.Valid() && (strings.Contains(a.Image, "@sha256:") || recovery.ValidImageID(a.Image)) && a.checkManaged() == nil {
 		return a.Image
 	}
 	return ""

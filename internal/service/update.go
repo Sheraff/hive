@@ -116,7 +116,7 @@ func briefly(name string, err error) error {
 // caller can withdraw only while the job is waiting. The running job
 // completes verification and, where appropriate, the fallback.
 func (s *Server) automatic(ctx context.Context, z *plan.Zone, a *plan.App, caller rights.Caller) updateResult {
-	if a.Policy != recovery.Automatic {
+	if a.Policy != recovery.Automatic || recovery.ValidLocalSource(a.ReleaseSource) {
 		outcome := recovery.Skipped
 		if a.Policy == "" {
 			outcome = "unmanaged"

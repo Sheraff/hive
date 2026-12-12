@@ -34,6 +34,10 @@ type Key struct {
 
 const Local = "localhost/hive-recovery/"
 
+// PinLabel marks a container created by the native ID pin. Podman can
+// report a cached boot alias for its image name, even when run by ID.
+const PinLabel = "io.hive.local-pin"
+
 func (k Key) Tag(slot string) string { return Local + k.App + ":" + slot }
 
 var (
@@ -45,9 +49,19 @@ var (
 
 func ValidDigest(value string) bool { return digest.MatchString(value) }
 
+func ValidImageID(value string) bool { return id.MatchString(value) }
+
+// ValidLocalSource accepts one explicit owner tag. A port, including
+// localhost:5000, names a real registry. Hive's own tags are reserved.
+func ValidLocalSource(image string) bool {
+	return strings.HasPrefix(image, "localhost/") && len(image) <= 512 &&
+		!strings.HasPrefix(image, Local) && !strings.HasPrefix(image, "localhost/hive-recovery:") &&
+		source.MatchString(image)
+}
+
 func ValidSource(image string) bool {
 	host, _, _ := strings.Cut(image, "/")
-	return len(image) <= 512 && source.MatchString(image) && strings.ContainsAny(host, ".:") && !strings.HasPrefix(image, Local)
+	return ValidLocalSource(image) || (strings.ContainsAny(host, ".:") && len(image) <= 512 && source.MatchString(image))
 }
 
 func (k Key) Named() bool {
@@ -55,6 +69,11 @@ func (k Key) Named() bool {
 }
 
 func (k Key) Valid() bool { return k.Named() && ValidSource(k.Source) }
+
+// Only an owner can promote builds from the owner's rootless store.
+func (k Key) ValidPolicy(p Policy) bool {
+	return p.Valid() && (p == Manual || !ValidLocalSource(k.Source))
+}
 
 // Image pairs the saved digest with the local Podman ID. An explicitly
 // adopted index pin can use the enclosing index digest. The ID also
@@ -125,6 +144,9 @@ func (r *Record) accept(img Image) {
 func (r Record) Pin() string {
 	if !r.current().valid() || !r.Key.Valid() {
 		return ""
+	}
+	if ValidLocalSource(r.Source) {
+		return r.Current
 	}
 	return r.Source[:strings.LastIndex(r.Source, ":")] + "@" + r.CurrentDigest
 }

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/statetest"
 	"github.com/Sheraff/hive/internal/testkit"
@@ -51,5 +52,18 @@ func TestGuardedAdoptionDrift(t *testing.T) {
 	t.Log(code, out, diag)
 	if code != 1 || !strings.Contains(a.Release.Problem, "--refresh") || !strings.Contains(out, "--refresh") {
 		t.Fatal("native unit presented as a settled guarded release")
+	}
+}
+
+func TestLocalReleaseDescription(t *testing.T) {
+	for _, source := range []string{"localhost/notes:dev", "localhost:5000/notes:dev"} {
+		r := recovery.Result{OK: true, Outcome: recovery.Status, Policy: recovery.Manual, Record: recovery.Record{
+			Key: recovery.Key{Source: source}, Version: 1, Held: true,
+		}}
+		info := describeRelease(r, look.App{})
+		local := source == "localhost/notes:dev"
+		if !info.Held || info.Local != local || strings.Contains(info.Description(), "automatic updates") == local {
+			t.Fatalf("%s: %+v %q", source, info, info.Description())
+		}
 	}
 }

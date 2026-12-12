@@ -64,10 +64,11 @@ type Server struct {
 	ResolvConf string
 	// State reads the machine, Machine runs commands in its zones, and
 	// Changer changes it for "hive apply" and "hive prune".
-	State    state.Reader
-	Machine  Machine
-	Changer  execute.Machine
-	Releases recovery.Store
+	State       state.Reader
+	Machine     Machine
+	Changer     execute.Machine
+	Releases    recovery.Store
+	LocalImages func(context.Context, *plan.Zone) recovery.LocalStore
 	// PeerUID gives the user ID at the other end of a connection.
 	PeerUID func(net.Conn) (int, error)
 	// Log is where the service says who asked for what.

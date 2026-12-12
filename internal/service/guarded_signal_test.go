@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Sheraff/hive/internal/client"
+	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/statetest"
 	"github.com/Sheraff/hive/internal/testkit"
@@ -27,7 +28,18 @@ func TestGuardedSignal(t *testing.T) {
 		"Caddyfile":                   "import sites/*.caddy\n",
 		"zones/sso/sso/sso.container": "[Container]\nImage=registry.example/sso:main\n",
 		"zones/shared/demo-graph/demo-graph.container": "[Container]\nImage=registry.example/peer:main\nAutoUpdate=registry\n",
-		"zones/shared/demo-clock/hive.conf":            "[updates]\npolicy=automatic\n",
+		"zones/shared/demo-local/hive.conf":            "[updates]\npolicy=manual\n",
+		"zones/shared/demo-local/demo-local.container": `[Container]
+ContainerName=demo-local
+Image=localhost/notes:dev
+HealthCmd=true
+[Service]
+Restart=on-failure
+TimeoutStartSec=120
+ExecStartPost=/usr/bin/podman wait --condition=healthy %N
+ExecStartPost=/usr/bin/sleep 5
+`,
+		"zones/shared/demo-clock/hive.conf": "[updates]\npolicy=automatic\n",
 		"zones/shared/demo-clock/demo-clock.container": `[Container]
 ContainerName=demo-clock
 Image=registry.example/clock:main
@@ -46,13 +58,17 @@ ExecStartPost=/usr/bin/sleep 5
 	}
 	w := startIn(t, dir, f, d)
 	w.server.Releases = heldRelease{}
+	w.server.LocalImages = func(context.Context, *plan.Zone) recovery.LocalStore {
+		t.Error("receiver opened the owner's image store")
+		return nil
+	}
 	w.install("sso = update\n")
 	// An owner can inspect a hold. A receiver can only signal a check.
 	if out, diag, code := w.hive("release", "status", "--app", "demo-clock", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"held": true`) || strings.Contains(out, "demo-graph") {
 		t.Fatal(code, out, diag)
 	}
 	w.caller.Store(ssoID)
-	for app, want := range map[string]string{"demo-clock": "held", "demo-graph": "unmanaged"} {
+	for app, want := range map[string]string{"demo-clock": "held", "demo-graph": "unmanaged", "demo-local": "manual"} {
 		out, _, code := w.hive("release", "update", "--signal", "--app", app, "--json")
 		var got map[string]any
 		if code != 1 || json.Unmarshal([]byte(out), &got) != nil || len(got) != 3 ||

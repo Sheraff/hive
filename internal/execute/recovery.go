@@ -2,6 +2,7 @@ package execute
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,12 +241,12 @@ func consumeAttempt(dir string, r recovery.Record) error {
 // neither the registry nor a running Hive service. Only an explicit first
 // installation can publish a record for an app that has never been run.
 func SelectRelease(args []string) error {
-	if len(args) != 4 || !recovery.Policy(args[3]).Valid() || os.Getuid() != os.Geteuid() {
+	if len(args) != 4 || os.Getuid() != os.Geteuid() {
 		return errors.New("invalid recovery selector invocation")
 	}
 	k := recovery.Key{Zone: args[0], App: args[1], Source: args[2], UID: os.Geteuid()}
-	if !k.Valid() {
-		return errors.New("the recovery selector must run in its zone")
+	if !k.Valid() || !k.ValidPolicy(recovery.Policy(args[3])) {
+		return errors.New("the recovery selector needs a valid policy and must run in its zone")
 	}
 	r, lease, err := readRelease(recovery.Directory, 0, k.UID, k)
 	if err != nil {
@@ -258,7 +259,7 @@ func SelectRelease(args []string) error {
 			return err
 		}
 		if res.Status != 0 {
-			return fmt.Errorf("podman %s failed with status %d. Check %s's registry and local images", args[0], res.Status, k.App)
+			return fmt.Errorf("podman %s failed with status %d. Check %s's retained images", args[0], res.Status, k.App)
 		}
 		return nil
 	}
@@ -318,14 +319,40 @@ func retireRelease(dir string, owner, group int, r recovery.Record) error {
 
 // Refuse a source switch or accidental opt-out before stopping any
 // service. Removing an app alone retains its images and release record.
-func checkReleases(d *plan.Desired, store recovery.Store) (refusals, notes []string) {
-	for _, z := range d.Zones {
-		for _, a := range z.Apps {
+func (m Real) checkReleases(d *plan.Desired, store recovery.Store, images func(context.Context, *plan.Zone) recovery.LocalStore) (refusals, notes []string) {
+	for i := range d.Zones {
+		z := &d.Zones[i]
+		for j := range z.Apps {
+			a := &z.Apps[j]
 			k := recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name}
 			r, err := store.Read(k)
 			if err != nil {
 				refusals = append(refusals, fmt.Sprintf("%s: check the recovery record before applying: %v", a.Name, err))
 				continue
+			}
+			if recovery.ValidLocalSource(a.ReleaseSource) {
+				if a.Policy != recovery.Manual {
+					refusals = append(refusals, a.Name+": local builds require policy = manual")
+					continue
+				}
+				// Resolve once per plan, before any changes. After first
+				// install, applying config must never consult the owner tag.
+				if r.Version == 0 {
+					id, checked := m.initial[a.ReleaseSource]
+					if !checked {
+						id, err = recovery.ResolveLocal(images(context.Background(), z), a.ReleaseSource)
+						if m.initial != nil {
+							m.initial[a.ReleaseSource] = id
+						}
+						if err != nil {
+							refusals = append(refusals, fmt.Sprintf("%s: %v.", a.Name, err))
+						}
+					}
+					if id == "" {
+						continue // already refused this source
+					}
+					notes = append(notes, fmt.Sprintf("%s: first installation uses local build %s (%s) from the owner's Podman store.", a.Name, a.ReleaseSource, id))
+				}
 			}
 			if r.Version == 0 || a.ReleaseSource == r.Source {
 				if r.Pending != "" {
@@ -336,7 +363,13 @@ func checkReleases(d *plan.Desired, store recovery.Store) (refusals, notes []str
 			if r.Pending != "" {
 				refusals = append(refusals, a.Name+": keep the same image source. "+r.Guidance())
 			} else if a.RecoveryPin != r.Pin() {
-				refusals = append(refusals, fmt.Sprintf("%s: retained managed release for %s. To change source or leave the policy, first pin Image=%s without AutoUpdate or [updates], apply, then run hive release retire --app %s.", a.Name, r.Source, r.Pin(), a.Name))
+				pin := "Image=" + r.Pin()
+				if recovery.ValidLocalSource(r.Source) {
+					pin += " and Pull=never"
+				}
+				refusals = append(refusals, fmt.Sprintf("%s: retained managed release for %s. To change source or leave the policy, set %s. Remove AutoUpdate and [updates], apply, then run hive release retire --app %s.", a.Name, r.Source, pin, a.Name))
+			} else if recovery.ValidLocalSource(r.Source) {
+				notes = append(notes, fmt.Sprintf("%s: the pinned image ID must remain in this zone. Pull=never keeps startup local.", a.Name))
 			} else {
 				notes = append(notes, fmt.Sprintf("%s: replacing the managed unit requires the exact pin in the local store. Apply pulls it by digest if missing. Preview does not contact the registry.", a.Name))
 			}
@@ -438,7 +471,7 @@ func checkNativeReturn(z *plan.Zone) error {
 		ref, refresh := config.NativeImage(a.Container.Content)
 		// A damaged archive of unknown origin should not prevent a pin,
 		// refresh or unrelated edit to an existing native application.
-		if refresh || !recovery.ValidSource(ref) || readErr == nil && !sources[ref] {
+		if refresh || !recovery.ValidSource(ref) || recovery.ValidLocalSource(ref) || readErr == nil && !sources[ref] {
 			continue
 		}
 		old, err := installedContainer(&a.Container)
@@ -468,7 +501,7 @@ func checkNativeReturn(z *plan.Zone) error {
 
 // Only real installation takes a baseline. Preflight cannot run a health
 // command, create an image tag or publish metadata.
-func prepareRelease(z *plan.Zone, file *plan.File) error {
+func (m Real) prepareRelease(z *plan.Zone, file *plan.File) error {
 	if z == nil {
 		return nil
 	}
@@ -500,7 +533,7 @@ func prepareRelease(z *plan.Zone, file *plan.File) error {
 		if bytes.Contains(old, []byte("\nExecCondition=/usr/local/bin/hive select-release "+z.Name+" "+a.Name+" ")) {
 			return nil
 		}
-		if err := releaseController(z, a).Adopt(true); err != nil {
+		if err := m.releaseController(z, a).Adopt(true); err != nil {
 			return fmt.Errorf("%s cannot adopt its running image: %w", a.Name, err)
 		}
 		return nil
@@ -508,12 +541,13 @@ func prepareRelease(z *plan.Zone, file *plan.File) error {
 	return nil
 }
 
-func releaseController(z *plan.Zone, a *plan.App) recovery.Controller {
+func (m Real) releaseController(z *plan.Zone, a *plan.App) recovery.Controller {
 	return recovery.Controller{
-		Key:    recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name, Source: a.ReleaseSource},
-		Policy: a.Policy,
-		Store:  ReleaseStore{},
-		Run:    func(args ...string) (string, error) { return inZone(z, long, args...) },
+		Key:        recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name, Source: a.ReleaseSource},
+		Policy:     a.Policy,
+		Store:      ReleaseStore{},
+		LocalStore: localImages{ctx: context.Background(), owner: z.LocalOwnerUID, uid: z.UID, initial: m.initial[a.ReleaseSource]},
+		Run:        func(args ...string) (string, error) { return inZone(z, long, args...) },
 	}
 }
 
@@ -525,7 +559,7 @@ func (m Real) startUnit(z *plan.Zone, unit, verb string) error {
 		if a.Unit != unit || a.ReleaseSource == "" {
 			continue
 		}
-		c := releaseController(z, a)
+		c := m.releaseController(z, a)
 		r, err := c.Store.Read(c.Key)
 		if err != nil {
 			return err
@@ -534,6 +568,9 @@ func (m Real) startUnit(z *plan.Zone, unit, verb string) error {
 			return errors.New(r.Guidance())
 		}
 		if r.Version == 0 {
+			if recovery.ValidLocalSource(a.ReleaseSource) && m.initial[a.ReleaseSource] == "" {
+				return fmt.Errorf("%s: no local image was selected before applying. Preview the installation again", a.Name)
+			}
 			// A previous apply can have written the first Quadlet and
 			// stopped before daemon-reload. Avoid recording a trial or
 			// pulling an image until systemd can actually start the unit.

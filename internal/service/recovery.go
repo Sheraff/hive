@@ -155,6 +155,12 @@ func (s *Server) release(ctx context.Context, z *plan.Zone, app *plan.App, actio
 		}
 		return text, nil
 	}}
+	if s.LocalImages != nil && recovery.ValidLocalSource(k.Source) && app.Policy == recovery.Manual {
+		switch action {
+		case "update", "replace", "retry":
+			c.LocalStore = s.LocalImages(ctx, z)
+		}
+	}
 	result := c.Operate(action)
 	if action == "status" && result.Pending != "" {
 		result.InProgress = s.updates.active(z.UID, app.Name)
@@ -210,7 +216,11 @@ func describeRelease(r recovery.Result, a look.App) *look.Release {
 	if !r.OK || r.Outcome != recovery.Status {
 		return &look.Release{Problem: "Cannot read the managed release record."}
 	}
-	info := &look.Release{Policy: r.Policy, Held: r.Held, Pending: r.Pending != "", InProgress: r.InProgress, VerifiedDigest: r.CurrentDigest, PreviousDigest: r.PreviousDigest}
+	info := &look.Release{
+		Local: recovery.ValidLocalSource(r.Source), Policy: r.Policy, Held: r.Held,
+		Pending: r.Pending != "", InProgress: r.InProgress,
+		VerifiedDigest: r.CurrentDigest, PreviousDigest: r.PreviousDigest,
+	}
 	for _, img := range r.Rejected {
 		info.Rejected = append(info.Rejected, img.Digest)
 	}

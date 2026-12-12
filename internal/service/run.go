@@ -41,6 +41,7 @@ func Main(settingsPath, resolvConf string) int {
 		State:        state.Real{},
 		Machine:      machine,
 		Releases:     execute.ReleaseStore{},
+		LocalImages:  execute.Real{}.LocalImages,
 		PeerUID:      PeerUID,
 		Log:          logger,
 		ReadHistory:  state.ReadHistory,

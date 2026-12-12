@@ -21,12 +21,16 @@ import (
 
 // Host operations have no access to the command line or the client socket.
 func (s *Server) host(ctx context.Context, out *stream) reconcile.Env {
+	changer := s.Changer
+	if real, ok := changer.(execute.Real); ok {
+		changer = real.ForApply()
+	}
 	return reconcile.Env{
 		Stdout: out.Out(), Stderr: out.Err(), Stdin: strings.NewReader(""),
 		SettingsPath: s.SettingsPath,
 		ResolvConf:   s.ResolvConf,
 		State:        s.State,
-		Machine:      whileCalled{Machine: s.Changer, ctx: ctx},
+		Machine:      whileCalled{Machine: changer, ctx: ctx},
 		Root:         true,
 		VolumeAbsent: func(zone string, uid int, name string) error {
 			return s.volumeAbsent(ctx, zone, uid, name)

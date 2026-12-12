@@ -133,9 +133,12 @@ type Shared struct {
 
 // Zone is one zone: a Linux user that runs containers.
 type Zone struct {
-	Name string
-	User string
-	UID  int // also the ID of its group
+	// LocalOwnerUID identifies the rootless store for local image imports.
+	// Zero means the configured owner could not be resolved.
+	LocalOwnerUID int
+	Name          string
+	User          string
+	UID           int // also the ID of its group
 	// Comment is what the user list says about the user.
 	Comment string
 	Home    Dir // private: the zone user's, and nobody else's
@@ -383,6 +386,9 @@ func buildZone(zc config.Zone, uid int, memory string, sharing Sharing) (Zone, [
 		Linger:       LingerDir + "/" + user,
 		QuadletDir:   rootDir(fmt.Sprintf("%s/%d", QuadletsDir, uid)),
 		RegistryFile: RegistryDir + "/" + zc.Name + ".json",
+	}
+	if sharing.Owner.Found {
+		z.LocalOwnerUID = sharing.Owner.UID
 	}
 	if zc.Network != nil {
 		network := rootFile(z.QuadletDir.Path+"/"+NetworkFile, zc.Network)

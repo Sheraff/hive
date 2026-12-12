@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -95,4 +96,48 @@ func Name(path string, args ...string) string {
 		name += " " + args[0]
 	}
 	return name
+}
+
+// Pipe streams between two commands with a shared deadline. No archive is
+// kept in memory or written to disk by Hive. Close our pipe ends on timeout
+// even if a transient unit outlives the invoking program. An empty stream or
+// a failure on either side is a failed transfer.
+func Pipe(parent context.Context, timeout time.Duration, path string, from, to []string) error {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	src, dst := exec.CommandContext(ctx, path, from...), exec.CommandContext(ctx, path, to...)
+	for _, cmd := range []*exec.Cmd{src, dst} {
+		cmd.Dir, cmd.Env, cmd.WaitDelay = "/", cleanEnv, ioWait
+	}
+	r, err := src.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := src.Start(); err != nil {
+		return err
+	}
+	w, err := dst.StdinPipe()
+	if err == nil {
+		err = dst.Start()
+	}
+	if err != nil {
+		cancel()
+		src.Wait()
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() {
+		r.Close()
+		w.Close()
+	})
+	defer stop()
+	n, err := io.Copy(w, r)
+	w.Close()
+	if err == nil && n == 0 {
+		err = errors.New("empty transfer")
+	}
+	if err != nil {
+		cancel()
+	}
+	return errors.Join(err, src.Wait(), dst.Wait(), ctx.Err())
 }

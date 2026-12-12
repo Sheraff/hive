@@ -23,6 +23,7 @@ import (
 
 // Real changes the machine it runs on. It must run as root.
 type Real struct {
+	initial map[string]string // source tag to owner image ID for this apply only
 	// Sites gives Caddy's reading of the proxy's files of a plan, for the
 	// check before an apply. hive's service gives the one it keeps for
 	// its looks, so Caddy is asked once for files that did not change.
@@ -31,6 +32,13 @@ type Real struct {
 	// Installing lets the service report first-install progress until
 	// verification and commit finish. Its return value clears the report.
 	Installing func(uid int, app string) func()
+}
+
+// ForApply isolates first-install image selections from concurrent
+// previews and from the immutable desired config used for drift checks.
+func (r Real) ForApply() Real {
+	r.initial = make(map[string]string)
+	return r
 }
 
 // Programs are named in full, and run the way package program says: hive
@@ -124,7 +132,7 @@ func run(path string, args ...string) error {
 func (r Real) Do(c diff.Change) error {
 	switch c.Kind {
 	case diff.InstallFile:
-		if err := prepareRelease(c.Zone, c.File); err != nil {
+		if err := r.prepareRelease(c.Zone, c.File); err != nil {
 			return err
 		}
 		return installFile(c.File)
@@ -299,7 +307,7 @@ func (r Real) WaitForUnit(z *plan.Zone, unit string) error {
 // Check asks nft, Quadlet and Caddy to read what is about to be installed,
 // and the DNS about new hostnames.
 func (r Real) Check(d *plan.Desired, o Options) (Verdict, error) {
-	refused, notes := checkReleases(d, ReleaseStore{})
+	refused, notes := r.checkReleases(d, ReleaseStore{}, r.LocalImages)
 	if len(refused) != 0 {
 		return Verdict{Refusals: refused}, nil
 	}

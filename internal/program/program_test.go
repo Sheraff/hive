@@ -114,3 +114,40 @@ func TestName(t *testing.T) {
 		}
 	}
 }
+
+func TestPipe(t *testing.T) {
+	t.Setenv("UNSAFE_INPUT", "leaked")
+	for _, tc := range []struct {
+		name, from, to string
+		ok             bool
+	}{
+		{"stream", "head -c 6291456 /dev/zero", "test $(wc -c) -eq 6291456", true},
+		{"clean environment", "echo \"$LC_ALL$UNSAFE_INPUT$(pwd)\"", "read data && test \"$data$UNSAFE_INPUT\" = C/", true},
+		{"empty", ":", "cat", false},
+		{"failed save", "echo partial; exit 1", "cat", false},
+		{"failed load", "echo payload", "cat; exit 1", false},
+		{"early close", "exec cat /dev/zero", "head -c 1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Pipe(t.Context(), 5*time.Second, sh, []string{"-c", tc.from}, []string{"-c", tc.to})
+			if (err == nil) != tc.ok {
+				t.Fatalf("Pipe: %v, want success %t", err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestPipeTimeout(t *testing.T) {
+	for name, cmds := range map[string][2]string{
+		"blocked read":  {"exec sleep 60", "exec cat"},
+		"blocked write": {"exec cat /dev/zero", "exec sleep 60"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			started := time.Now()
+			err := Pipe(t.Context(), 100*time.Millisecond, sh, []string{"-c", cmds[0]}, []string{"-c", cmds[1]})
+			if err == nil || time.Since(started) > 5*time.Second {
+				t.Fatalf("stalled transfer returned %v after %v", err, time.Since(started))
+			}
+		})
+	}
+}

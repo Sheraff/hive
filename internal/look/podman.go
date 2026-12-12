@@ -98,6 +98,7 @@ func ParseSamples(text string) map[string]Sample {
 // Release is reported separately from the live container. Recovery
 // required means a pending decision no longer has a running operation.
 type Release struct {
+	Local            bool            `json:"local,omitempty"` // The source is an owner build and can never be automatic.
 	Policy           recovery.Policy `json:"policy,omitempty"`
 	VerifiedDigest   string          `json:"verifiedDigest,omitempty"`
 	PreviousDigest   string          `json:"previousDigest,omitempty"`
@@ -127,7 +128,7 @@ func (r Release) Description() string {
 	}
 	words := "Automatic updates enabled"
 	switch {
-	case r.Policy == recovery.Manual && r.Held:
+	case r.Policy == recovery.Manual && r.Held && !r.Local:
 		words = "Manual updates only. A pause is saved for automatic updates"
 	case r.Policy == recovery.Manual:
 		words = "Manual updates only"

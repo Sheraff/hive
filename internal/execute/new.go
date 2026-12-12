@@ -1,14 +1,38 @@
 package execute
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/plan"
+	"github.com/Sheraff/hive/internal/program"
+	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/zone"
 	"golang.org/x/sys/unix"
 )
+
+// InspectLocal runs only as the configured owner, in the same default store
+// used by the service at import. Never pass through connection overrides or
+// return the image environment, labels or arbitrary Podman diagnostics.
+func InspectLocal(owner plan.Owner, source string) (string, error) {
+	if !owner.Found || !validLocalOwner(owner.UID) || os.Geteuid() != owner.UID || !recovery.ValidLocalSource(source) {
+		return "", errors.New("Run Hive as the configured owner to inspect a local build.")
+	}
+	how := program.How{Limit: 10 * time.Second, Env: []string{
+		"HOME=" + owner.Home, "USER=" + owner.Name, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(owner.UID),
+	}}
+	out, err := program.Run(how, podman, "--remote=false", "image", "inspect",
+		"--format", "{{.Id}} {{json .Config.ExposedPorts}}", source)
+	if err != nil || out.Status != 0 {
+		return "", fmt.Errorf("Could not inspect %s in the owner's local Podman store. Check the build and tag.", source)
+	}
+	return out.Stdout, nil
+}
 
 // LockApps serializes cooperating editors from before the app and port
 // lookup to publication. Closing the returned descriptor releases the lock.
