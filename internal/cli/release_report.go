@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/recovery"
 )
 
@@ -92,7 +93,7 @@ func describeRelease(r recovery.Result, action, requested string) releaseReport 
 			}
 		}
 	}
-	policy := updatePolicy(r.Policy, r.Held)
+	policy := updatePolicy(r.Policy, r.Held && !recovery.ValidLocalSource(r.Source))
 	switch r.Outcome {
 	case recovery.Status:
 		d.Changed = new(false)
@@ -122,6 +123,9 @@ func describeRelease(r recovery.Result, action, requested string) releaseReport 
 		d.Next = []suggestion{inspectApp(r.App)}
 	case recovery.Current:
 		d.headline, d.Message = "CURRENT", "The published image matches the verified release. No restart."
+		if recovery.ValidLocalSource(r.Source) {
+			d.Message = "The owner's local build matches the verified release. No restart."
+		}
 		if action == "rollback" {
 			d.Message = "Hive verified the requested image again. No restart."
 		}
@@ -132,7 +136,11 @@ func describeRelease(r recovery.Result, action, requested string) releaseReport 
 		switch action {
 		case "rollback":
 			d.headline, d.Message = "RESTORED", "The previous verified image is running."
-			d.detail += " Hive will skip the image you left, even after updates resume."
+			if r.Policy == recovery.Manual {
+				d.detail += " Hive will skip the image you left unless you retry it."
+			} else {
+				d.detail += " Hive will skip the image you left, even after updates resume."
+			}
 		case "restore":
 			d.headline, d.Message = "RESTORED", "The saved recovery image is running."
 		case "replace":
@@ -233,7 +241,7 @@ func (d releaseReport) print(w io.Writer) {
 	if d.Zone != "" {
 		target = d.Zone + "/" + target
 	}
-	fmt.Fprintf(w, "%s   %s   %s\n", d.headline, target, d.Message)
+	look.Headline(w, d.headline, target, d.Message)
 	if d.detail != "" {
 		fmt.Fprintf(w, "\n%s\n", d.detail)
 	}
@@ -241,6 +249,9 @@ func (d releaseReport) print(w io.Writer) {
 		fmt.Fprintln(w)
 		if !d.Pinned {
 			fmt.Fprintln(w, "Source tag", d.Source)
+		}
+		if recovery.ValidLocalSource(d.Source) {
+			fmt.Fprintln(w, "Digests below identify releases in the zone's image store.")
 		}
 		if d.CurrentDigest != "" {
 			fmt.Fprintln(w, "Verified  ", d.CurrentDigest)
@@ -261,6 +272,9 @@ func (d releaseReport) print(w io.Writer) {
 		}
 		if d.PinImage != "" && d.Pending == "" {
 			fmt.Fprintln(w, "Pin value ", d.PinImage)
+			if recovery.ValidLocalSource(d.Source) {
+				fmt.Fprintln(w, "The pin is the image ID shared by the owner and zone at import. Use Pull=never.")
+			}
 		}
 	} else if d.Outcome == recovery.Rejected && d.AttemptedDigest != "" {
 		fmt.Fprintln(w, "Skipped   ", d.AttemptedDigest)

@@ -68,6 +68,7 @@ Use hive help TOPIC for a guide.
   rights        Let a receiver request an automatic update
   installation  Install the service and plan an upgrade
 
+Use --plain for fixed text without color, folding or screen redraws.
 Where offered, --json returns a document with ok and outcome. Watched
 status writes one document per line. If an outcome is unknown, check
 what happened before repeating a command.
@@ -85,6 +86,7 @@ come from your configuration.
   --app APP           Include mounts, limits, health output and unit messages
   --watch, -w         Refresh every 2 seconds until Ctrl-C
   --interval SECONDS  Choose a watch interval from 0.5 to 3600 seconds
+  --plain             Keep earlier samples and use the full text table
   --json              Write one document per sample, one line when watching
 
 If restarts keep climbing, check the last 50 lines of app output.
@@ -239,8 +241,9 @@ Exit 1 if a required check fails or cannot run.
 For exact checks and pass conditions, see hive help checks.
 `
 
-const helpNew = `hive new --app APP --zone ZONE --image IMAGE
-         (--port PORT [--host HOST [--private]] [--health /PATH]
+const helpNew = `hive new --app APP --zone ZONE
+         (--image IMAGE | --local-image localhost/NAME:TAG)
+         ([--port PORT] [--host HOST [--private]] [--health /PATH]
           | --health-command COMMAND)
          [--volume /DIR [--volume-name NAME]] [--zone-network] [--after APP]
          [--updates automatic|manual] [--config DIR] [--dry-run] [--json]
@@ -253,9 +256,15 @@ Preview an HTTP app with a route and a data volume.
   hive new --app APP --zone ZONE --image IMAGE --port 8080 \
       --host HOST --health /ready --volume /data --dry-run
 
-Give the full registry and repository with a tag or digest. Tags default
-to automatic updates. Use --updates manual for owner-only changes.
-Omit --updates for an image pinned by digest.
+--image needs a registry and a tag or digest. Tags default to automatic
+updates. Use --updates manual for owner-only changes. A digest takes no
+policy. Registry images need --port for HTTP.
+
+--local-image names a build in the owner's Podman store on this machine.
+Updates are always manual. With --host or --health, Hive can fill --port
+from a single exposed TCP port. Specify --port to override it or choose
+between ports. Only the first apply imports the image. For a later build
+use hive release update --app APP. See hive help updates.
 
 The image must run as UID 1000 with a read-only root. HTTP checks need
 wget and default to /internal/health. --port is inside the container.

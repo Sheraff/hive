@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/recovery"
 )
 
 type updateMember struct {
@@ -49,7 +51,8 @@ func updateScope(env Env, o options, scope, target string) int {
 			}
 			document(env, reply)
 		} else {
-			fmt.Fprintf(env.Stderr, "REFUSED   %s   Cannot preview this update.\n\n%s\n", label, reason)
+			look.Headline(env.Stderr, "REFUSED", label, "Cannot preview this update.")
+			fmt.Fprintf(env.Stderr, "\n%s\n", reason)
 			printSuggestions(env.Stderr, next)
 		}
 		return exitRefused
@@ -62,6 +65,7 @@ func updateScope(env Env, o options, scope, target string) int {
 		return refuse(strings.TrimSpace(diag.String()))
 	}
 	reply["config"] = m.Folder
+	var localSource, localID string
 	zones := []updateZone{}
 	for _, z := range m.Config.Zones {
 		if scope == "zone" && z.Name != target {
@@ -77,9 +81,21 @@ func updateScope(env Env, o options, scope, target string) int {
 					continue
 				}
 				reply["zone"] = z.Name
+				label = z.Name + "/" + target
 				if !a.Policy.Valid() {
-					label = z.Name + "/" + target
 					return refuse(target+" has no Hive update policy.", suggestion{"Review how to enroll the app.", "hive help updates"})
+				}
+				if recovery.ValidLocalSource(a.Image) {
+					localSource = a.Image
+					reply["localImage"] = localSource
+					if !o.offline {
+						build, err := env.localBuild(m.Desired, localSource)
+						if err != nil {
+							return refuse(err.Error(), suggestion{"Review the local image requirements.", "hive help updates"})
+						}
+						localID = build.id
+						reply["localImageId"] = localID
+					}
 				}
 			}
 			row.Apps = append(row.Apps, updateMember{Name: a.Name, AutoUpdate: a.AutoUpdate(), Eligible: scope == "app" || a.Policy == "automatic"})
@@ -100,9 +116,9 @@ func updateScope(env Env, o options, scope, target string) int {
 		return document(env, reply)
 	}
 	if scope == "app" {
-		fmt.Fprintf(env.Stdout, "PREVIEW   %s/%s   Owner trial for this app only (%s policy).\n", zones[0].Name, target, zones[0].Apps[0].AutoUpdate)
+		look.Headline(env.Stdout, "PREVIEW", label, fmt.Sprintf("Owner trial for this app only (%s policy).", zones[0].Apps[0].AutoUpdate))
 	} else {
-		fmt.Fprintf(env.Stdout, "PREVIEW   %s   Automatic update check.\n", label)
+		look.Headline(env.Stdout, "PREVIEW", label, "Automatic update check.")
 	}
 	if o.offline {
 		fmt.Fprintf(env.Stdout, "\nOffline draft in %s. No changes made.\n", m.Folder)
@@ -110,6 +126,18 @@ func updateScope(env Env, o options, scope, target string) int {
 		fmt.Fprintf(env.Stdout, "\nDeclared policy in %s. No changes made.\n", m.Folder)
 	}
 	fmt.Fprintln(env.Stdout, "Hive did not check installed units, pauses, rejected images or the registry.")
+	if localSource != "" {
+		fields := [][2]string{{"Local image", localSource}}
+		if localID != "" {
+			fields = append(fields, [2]string{"Owner image ID", localID})
+		} else {
+			fields = append(fields, [2]string{"Owner image ID", "Not inspected offline."})
+		}
+		fmt.Fprintln(env.Stdout)
+		look.Fields(env.Stdout, fields)
+		fmt.Fprintln(env.Stdout, "The update checks the tag again. If startup fails, you choose what runs next.")
+		return exitDone
+	}
 	if scope == "app" {
 		fmt.Fprintln(env.Stdout, "A live trial can install an image even if you paused automatic updates.")
 		fmt.Fprintln(env.Stdout, "The pause stays in place. If startup fails, you choose what runs next.")

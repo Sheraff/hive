@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Sheraff/hive/internal/client"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/wire"
 )
@@ -111,7 +112,8 @@ func releaseError(env Env, o options, app, action, outcome string, err error, ne
 		}
 		document(env, reply)
 	} else {
-		fmt.Fprintf(env.Stderr, "%s   %s   %s\n\n%s\n", strings.ToUpper(outcome), app, message, err)
+		look.Headline(env.Stderr, strings.ToUpper(outcome), app, message)
+		fmt.Fprintf(env.Stderr, "\n%s\n", err)
 		printSuggestions(env.Stderr, next)
 	}
 	return exitRefused

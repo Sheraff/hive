@@ -164,15 +164,16 @@ func (o observation) finish(env Env, asJSON bool, duration time.Duration) int {
 			return exitRefused
 		}
 	} else if o.Matched {
-		fmt.Fprintf(env.Stdout, "READY   %s   The requested build is running.", target)
+		message := "The requested build is running."
 		if o.Health == "healthy" {
-			fmt.Fprint(env.Stdout, " Its health check passed.")
+			message += " Its health check passed."
 		}
-		fmt.Fprintln(env.Stdout)
+		look.Headline(env.Stdout, "READY", target, message)
 		o.printIdentity(env.Stdout, o.Revision, o.ImageDigest, o.VerifiedDigest)
 	} else {
 		w := env.Stderr
-		fmt.Fprintf(w, "TIMEOUT   %s   Hive waited %s for the requested build.\n\nExpected\n", target, duration)
+		look.Headline(w, "TIMEOUT", target, fmt.Sprintf("Hive waited %s for the requested build.", duration))
+		fmt.Fprintln(w, "\nExpected")
 		o.printIdentity(w, o.Requested, o.RequestedDigest, o.RequestedReleaseDigest)
 		if o.State == "" {
 			fmt.Fprintln(w, "\nHive received no status for this app.")

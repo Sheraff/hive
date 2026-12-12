@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/Sheraff/hive/internal/look"
@@ -61,24 +60,24 @@ func historyResult(env Env, asJSON bool, app string, entries []look.Deployment) 
 		return document(env, result)
 	}
 	if len(entries) == 0 {
-		fmt.Fprintf(env.Stdout, "HISTORY   %s   No deployments found in the retained journal.\n", app)
+		look.Headline(env.Stdout, "HISTORY", app, "No deployments found in the retained journal.")
 		fmt.Fprintln(env.Stdout, "Skipped checks and unchanged images can leave no record.")
 		printSuggestions(env.Stdout, next)
 		return exitDone
 	}
-	fmt.Fprintf(env.Stdout, "HISTORY   %s   Newest first. Each row shows the app after the attempt.\n\n", app)
-	w := tabwriter.NewWriter(env.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "LOCAL TIME\tZONE\tRESULT\tREVISION\tSTATE\tHEALTH\tDURATION")
+	look.Headline(env.Stdout, "HISTORY", app, "Newest first. Each row shows the app after the attempt.")
+	fmt.Fprintln(env.Stdout)
+	rows := [][]string{{"LOCAL TIME", "ZONE", "RESULT", "REVISION", "STATE", "HEALTH", "DURATION"}}
 	for _, d := range entries {
 		outcome := strings.ReplaceAll(d.Outcome, "_", " ")
 		if d.Outcome == recovery.Restored && imageDigest.MatchString(d.AttemptedDigest) {
 			outcome += fmt.Sprintf(" (tried %.12s)", strings.TrimPrefix(d.AttemptedDigest, "sha256:"))
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%.12s\t%s\t%s\t%s\n", d.Time.Local().Format(time.DateTime),
-			d.Zone, outcome, historyField(d.ContainerRevision), historyField(d.State), historyField(d.Health),
-			time.Duration(d.DurationMS)*time.Millisecond)
+		rows = append(rows, []string{d.Time.Local().Format(time.DateTime), d.Zone, outcome,
+			fmt.Sprintf("%.12s", historyField(d.ContainerRevision)), historyField(d.State), historyField(d.Health),
+			(time.Duration(d.DurationMS) * time.Millisecond).String()})
 	}
-	if err := w.Flush(); err != nil {
+	if err := look.Columns(env.Stdout, rows); err != nil {
 		return failed(env, err)
 	}
 	printSuggestions(env.Stdout, next)

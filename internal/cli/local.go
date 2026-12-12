@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/ports"
 	"github.com/Sheraff/hive/internal/proxy"
 	"github.com/Sheraff/hive/internal/reconcile"
@@ -103,9 +104,10 @@ func validate(env Env, o options, rest []string) int {
 			fmt.Fprintln(env.Stderr, problem)
 		}
 		if result.Valid && o.offline {
-			fmt.Fprintf(env.Stdout, "VALID   %s   Config structure and port blocks passed offline checks.\n", result.Config)
+			look.Headline(env.Stdout, "VALID", result.Config, "Config structure and port blocks passed offline checks.")
 		} else if result.Valid {
-			fmt.Fprintf(env.Stdout, "VALID   %s   Configuration and Caddy routes passed local checks.\nNo running services or installed files were checked.\n", result.Config)
+			look.Headline(env.Stdout, "VALID", result.Config, "Configuration and Caddy routes passed local checks.")
+			fmt.Fprintln(env.Stdout, "No running services or installed files were checked.")
 		}
 		reconcile.PrintNotes(env.Stdout, result.Notes)
 		printSuggestions(env.Stdout, result.Next)

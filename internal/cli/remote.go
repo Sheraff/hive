@@ -167,22 +167,27 @@ func status(env Env, o options, rest []string) int {
 		// The times are shown as this machine's clock shows them.
 		picture.Time = picture.Time.Local()
 		var page bytes.Buffer
+		var w io.Writer = &page
+		if t, interactive := env.Stdout.(look.Terminal); interactive {
+			if o.watch {
+				// Recheck width after a resize. Clear in the same write as
+				// the new frame, and only on an interactive watch.
+				if f, ok := t.Writer.(*os.File); ok {
+					t.Width = terminalWidth(f)
+				}
+				page.WriteString("\x1b[H\x1b[2J")
+			}
+			t.Writer = &page
+			w = t
+		} else if o.watch && again {
+			page.WriteByte('\n')
+		}
 		if picture.App != "" {
-			look.One(&page, picture)
+			look.One(w, picture)
 		} else {
-			look.Table(&page, picture)
+			look.Table(w, picture)
 		}
 		if o.watch {
-			terminal := false
-			if f, isFile := env.Stdout.(*os.File); isFile {
-				terminal = client.IsTerminal(f)
-			}
-			if terminal {
-				// Home, clear to the end: the table is redrawn in place.
-				fmt.Fprint(env.Stdout, "\x1b[H\x1b[2J")
-			} else if again {
-				fmt.Fprintln(env.Stdout)
-			}
 			fmt.Fprintf(&page, "\n%s. Ctrl-C stops the watch.\n", picture.Time.Format("15:04:05"))
 		}
 		_, err := env.Stdout.Write(page.Bytes())

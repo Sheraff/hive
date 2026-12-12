@@ -75,6 +75,6 @@ func List(w io.Writer, l Listing) {
 		return
 	}
 	networks.appendTo(rows)
-	columns(w, rows)
+	Columns(w, rows)
 	under(w, l.Notes)
 }

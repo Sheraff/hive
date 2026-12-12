@@ -21,7 +21,7 @@ or run the [delivery example](examples/delivery/README.md) in a disposable Debia
 
 ## Add an app on a configured host
 
-1. Publish an image. The [example caller](examples/delivery/image.yml) runs a startup test through the [reusable workflow](examples/delivery/README.md) before publishing. The default scaffold expects UID and GID 1000, a read-only root, `wget`, and an HTTP health endpoint at `/internal/health`. Change the path with `--health`.
+1. [Build on the host](#build-on-the-host) or publish an image. The [example caller](examples/delivery/image.yml) runs a startup test through the [reusable workflow](examples/delivery/README.md) before publishing. The default scaffold expects UID and GID 1000, a read-only root, `wget`, and an HTTP health endpoint at `/internal/health`. Change the path with `--health`.
 2. Choose a zone and an ingress policy. Omit `--host` for no published port. A public hostname exposes a site. For a tailnet-only site, [configure private routing](docs/reference.md#private-hostnames) and pass `--private`.
 3. As the configured owner, choose an existing zone and substitute your image, port and hostname.
 
@@ -45,6 +45,28 @@ hive new --app indexer --zone shared --image ghcr.io/team/indexer:main \
   --health-command 'node cli.mjs health' --volume /state --dry-run
 ```
 
+### Build on the host
+
+Skip the registry by running Podman as the configured owner on the Hive
+host. This example uses an existing zone, a public hostname and an image
+with one TCP `EXPOSE` port, a shell and `wget`. Add `--dry-run` to
+`hive new` to preview the files before writing. Check that the generated
+port is the HTTP port.
+
+```sh
+podman build -t localhost/notes:dev .
+hive new --app notes --zone shared --local-image localhost/notes:dev \
+  --host notes.example.com --health /ready
+hive validate
+hive apply --app notes --dry-run
+```
+
+After reviewing the files and preview, run `hive apply --app notes` and
+`hive diagnose --app notes --path /ready`. For later builds, repeat the
+Podman build and run `hive release update --app notes`. Local updates are
+always manual. See [local builds](docs/recovery.md#local-builds) for
+workers, port overrides, verification and rollback.
+
 ## Operate
 
 | Question | Command |
@@ -64,7 +86,7 @@ hive new --app indexer --zone shared --image ghcr.io/team/indexer:main \
 | How do I restart only this app? | `hive restart --app notes` |
 | How do I run a command inside it? | `hive shell --app notes -- id` |
 
-**Choose an [update policy](docs/recovery.md).** New tagged apps default to
+**Choose an [update policy](docs/recovery.md).** New registry tags default to
 `automatic`. The timer checks them every half hour. A deployment signal
 can check one immediately. On a confirmed startup failure, Hive tries
 to restore the verified image. Later checks skip the rejected build.

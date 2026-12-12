@@ -1153,8 +1153,7 @@ func TestListDoesNotAskTheService(t *testing.T) {
 
 // The hostnames are read by Caddy. Where it cannot be asked, the list is
 // shown without them and says so; where it finds a problem in the proxy's
-// files, the list says that the hostnames may be wrong. The words are those
-// of "hive status".
+// files, send the reader to validation of the same configuration folder.
 func TestListWithoutTheHostnames(t *testing.T) {
 	const without = "ZONE    APP         IMAGE                             PORT   HOSTNAME\n" +
 		"shared  demo-clock  registry.example/demo-clock:main  20001  ?\n" +
@@ -1185,11 +1184,11 @@ func TestListWithoutTheHostnames(t *testing.T) {
 		"zones/web/b/proxy.caddy": "one.example.com {\n\treverse_proxy 127.0.0.1:20001\n}\n",
 	})
 	out, errOut, status := runEnv(t, listEnv(t, statetest.Debian()), "list", "--config", dir)
-	if status != 0 || errOut != "" || !strings.HasSuffix(out, "\n\nThe proxy's files of the config have a problem, so the hostnames may not be right. See: hive check\n") {
+	if status != 0 || errOut != "" || !strings.HasSuffix(out, "To see the route errors, run hive validate --config "+draftArgument(dir)+"\n") || strings.Contains(out, "hive check") {
 		t.Errorf("a hostname with two owners: status %d, stderr %q, stdout:\n%s", status, errOut, out)
 	}
 	out, _, status = runEnv(t, listEnv(t, statetest.Debian()), "list", "--json", "--config", dir)
-	if status != 0 || !strings.Contains(out, `"hostnamesComplete": false`) || !strings.Contains(out, `"portsProvisional": false`) {
+	if status != 0 || !strings.Contains(out, `"hostnamesComplete": false`) || !strings.Contains(out, `"portsProvisional": false`) || !strings.Contains(out, "hive validate --config "+draftArgument(dir)) || strings.Contains(out, "hive check") {
 		t.Errorf("proxy conflicts must affect only route coverage: %d %s", status, out)
 	}
 }

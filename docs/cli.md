@@ -5,6 +5,24 @@ for the full list and `hive release --help` for image operations.
 `hive help release rollback` and `hive release rollback --help` open the
 same page. See `hive help rollout` for a deployment walkthrough.
 
+## Terminal output
+
+On an interactive terminal, `status`, `list` and `history` fit their tables
+to the window. Extra fields appear beneath each row. Only `status --watch`
+redraws the screen. Set `NO_COLOR` to any nonempty value to turn off styling
+while keeping that layout and redraw. Use `--plain` on any command to get
+full text tables with no styling or redraw, even in a pseudo-terminal.
+
+Hive uses plain text for redirected output, an unset or empty `TERM`,
+`TERM=dumb`, or a nonempty `CODEX_THREAD_ID`. It also uses plain text if
+any of `CODEX_CI`, `GEMINI_CLI`, `CLAUDECODE`, `CI`, `GITHUB_ACTIONS`,
+`GITLAB_CI`, `BUILDKITE`, `TF_BUILD` or `CIRCLECI` is `1` or `true`.
+These hints do not change JSON, shell sessions or log streams.
+
+`new` and `share` show file paths and added lines in both previews and
+successful writes. The diff omits existing lines, which can contain secrets.
+Check the first line to distinguish a preview from a completed edit.
+
 ## Inspect an app
 
 Replace `notes` with an app name and `shared` with its zone. App names

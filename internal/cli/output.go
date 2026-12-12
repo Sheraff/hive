@@ -16,7 +16,7 @@ type suggestion look.Suggestion
 
 func printSuggestions(w io.Writer, next []suggestion) {
 	for _, step := range next {
-		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, step.Command)
+		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, look.Command(w, step.Command))
 	}
 }
 

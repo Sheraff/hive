@@ -52,6 +52,12 @@ func TestHistoryAfterRollback(t *testing.T) {
 		"HISTORY web Newest first.", "2026-12-12 12:01:00 apps rolled back (tried aaaaaaaaaaaa) cccccccccccc running healthy 2s",
 		"2026-12-12 11:01:00 apps failed - - - 5ms", "hive release status --app web")
 	out.Reset()
+	narrow := Env{Stdout: look.Terminal{Writer: &out, Width: 66}, Stderr: &diag}
+	if code := historyResult(narrow, false, "web", entries); code != exitDone || diag.Len() != 0 {
+		t.Fatal(code, out.String(), diag.String())
+	}
+	testkit.Wants(t, "folded history", out.String(), "rolled back (tried aaaaaaaaaaaa)\n  REVISION cccccccccccc", "STATE running", "HEALTH healthy", "DURATION 2s", "DURATION 5ms")
+	out.Reset()
 	var result struct {
 		Entries []look.Deployment
 		Next    []suggestion

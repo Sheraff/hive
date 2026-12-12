@@ -39,10 +39,10 @@ representative operation after promotion, even when health passes.
 
 ## Enable it
 
-`hive new` defaults to automatic updates for a fully qualified tag.
+`hive new` defaults to automatic updates for a fully qualified registry tag.
 Add `--updates manual` for owner-only changes. A digest pin has no policy.
 
-For an existing tagged app, keep its fully qualified `Image=` with an
+For an existing registry app, keep its fully qualified `Image=` with an
 explicit tag. Check `ContainerName=`, `HealthCmd=` and both
 [standard startup checks](reference.md#when-an-app-counts-as-started).
 Remove `AutoUpdate=`, `Notify=` and any `Pull=` from the Quadlet. Add this
@@ -80,7 +80,7 @@ container, so plan for downtime. Stop if the scope refuses another action.
   verifies the running pin and starts on hold. A pin naming a registry
   index keeps that exact digest in `currentDigest`. For automatic updates,
   review the upstream build before resuming.
-* **New app.** Apply explicitly pulls the first image, even for a manual
+* **New registry app.** Apply pulls the first image, even for a manual
   app, and records the baseline after startup and verification. There is
   no rollback target until a later successful promotion.
 
@@ -95,6 +95,47 @@ updates are eligible immediately unless held. To choose the exact moment
 when an app first becomes eligible, start with a manual policy and apply
 a reviewed switch to automatic later.
 
+## Local builds
+
+Follow [the first deployment](../README.md#build-on-the-host) as the
+configured owner. Hive reads that user's rootless Podman store on the
+host. Use `--port 3100` to choose the HTTP port explicitly when the image
+exposes several TCP ports, none, or the wrong one. For a worker, name
+the command that exits successfully when ready and omit the HTTP options.
+
+```sh
+hive new --app indexer --zone shared --local-image localhost/indexer:dev \
+  --health-command 'node check.mjs'
+```
+
+The first configured apply preview checks the owner tag. The real apply
+looks it up again, selects one full image ID and copies that build into the
+zone if needed. The tag can change between commands. Keep it steady during
+review. Reboots, restarts and later config changes use the verified zone
+copy even if the owner has deleted the original.
+
+To change the image, rebuild the same tag. Review the ID before updating.
+
+```sh
+podman build -t localhost/notes:dev .
+hive release update --app notes --dry-run
+hive release update --app notes
+hive release status --app notes
+```
+
+Compare the saved pin with the full image ID from the build. An identical
+ID needs no restart. Podman can change the manifest digest during transfer.
+Use the **zone's verified digest** from release status for
+`hive wait --app notes --release-digest "$VERIFIED_DIGEST"`, then test the
+app. A failed transfer leaves the running build alone. A failed startup
+requires an [explicit recovery decision](#if-a-promotion-is-interrupted).
+
+After a successful promotion, [roll back](#rollback-resume-and-retry)
+using the saved previous digest. Retry uses the exact rejected ID in the
+zone, or tries to copy that ID again from the owner. It fails if the
+verified identity cannot be recovered. The timer and deployment signals
+always skip local builds.
+
 ## Operate one app
 
 Use a matching client and service. The following owner commands support
@@ -105,8 +146,8 @@ affect siblings.
 
 | Command | Effect |
 | --- | --- |
-| `hive release update --app notes --dry-run` | Show the declared target and policy. No registry or live check. |
-| `hive release update --app notes` | Explicitly check and try the eligible upstream build. |
+| `hive release update --app notes --dry-run` | Show the declared target and policy. For local builds, also inspect the owner tag. No registry or running app check. |
+| `hive release update --app notes` | Try the eligible build from the registry or owner store. |
 | `hive release status --app notes` | Inspect saved builds, rejections, hold and any pending change. Compare with `hive status --app notes` and `hive history --app notes`. |
 | `hive release hold --app notes` | Pause automatic checks. The verified app boots normally. |
 | `hive release resume --app notes` | Verify the current release and allow future automatic checks. No immediate deployment. |
@@ -146,7 +187,7 @@ separately.
   leaves A running. Checks skip B. A later check can deploy C. For a manual
   app, use `hive release update --app notes` when C is ready.
 * **B was fine.** Use `hive release retry --app notes --release-digest "$B"`. It uses
-  B locally or fetches its exact digest. It never follows the tag to C.
+  B locally or fetches its exact build again. It never follows the tag to C.
   Verify B and resume automatic checks when ready. Older rejected images
   may no longer be available. Hive retains one previous verified image
   locally per app.
@@ -238,6 +279,28 @@ cannot tell you whether the cause was damage, a timeout or missing metadata.
 
 ## Leave release management
 
+### Switch a local app to a registry
+
+Plan for downtime. Keep the existing app files, route and volumes. At
+each step run `hive validate`, review `hive apply --app notes --dry-run`,
+then use `hive apply --app notes` and verify the app before continuing.
+
+1. Copy the full `pin` from `hive release status --app notes --json` into
+   `Image=`. Add `Pull=never` under `[Container]` and remove `[updates]`.
+   After applying and verifying the pinned app, run
+   `hive release retire --app notes` to archive the local record.
+2. Set `Image=` to the fully qualified registry tag and `Pull=always`.
+   Leave `[updates]` absent. Keep the tag steady. If Podman reports the
+   running platform's manifest, verify it after apply with
+   `hive wait --app notes --digest "$PLATFORM_DIGEST"`. If Podman reports
+   the enclosing index, use the [published index digest](automation.md#confirm-a-release)
+   instead.
+3. Remove `Pull=always` and add `[updates]` with `policy = manual` or
+   `policy = automatic`. Hive adopts the running registry image as a new
+   baseline. Earlier rollback targets and rejections stay in the archive.
+
+### Pin a registry image
+
 1. For an automatic app, hold it. Copy the full `pin` from `hive release status --app notes --json`. Verify that the registry still serves this digest if an exact local reference is unavailable.
 2. Replace `Image=` with that immutable reference. Remove the app's `[updates]` section and leave `AutoUpdate=` absent. Keep the startup checks. Review `hive apply --app notes --dry-run`, apply and verify the app.
 3. Run `hive release retire --app notes`. Hive verifies the running pinned image and archives the record. The app stays pinned.
@@ -275,7 +338,9 @@ See the [downgrade rehearsal](../test/recovery/README.md#managed-apps-and-older-
   The root-owned record under `/var/lib/hive/recovery` is readable by
   that zone. A live writer and one-use permission admit a trial start.
   An ordinary start selects the verified image. Podman and systemd user
-  commands run in the zone. This does not authenticate the publisher.
+  commands for the app run in the zone. For local builds, Hive inspects
+  and exports the selected image as the configured owner. This does not
+  authenticate the publisher.
 * Hive flushes the filesystem containing the Podman store before a trial
   and before committing its outcome. Shared filesystems can delay this.
   A reset during a pull, disk failure or damaged image can still prevent

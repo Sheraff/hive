@@ -15,6 +15,7 @@ import (
 	"github.com/Sheraff/hive/internal/diff"
 	"github.com/Sheraff/hive/internal/execute"
 	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/ports"
 	"github.com/Sheraff/hive/internal/probe"
 	"github.com/Sheraff/hive/internal/proxy"
@@ -34,6 +35,7 @@ const (
 type Env struct {
 	command        string // Resolved public command, for precise usage advice.
 	Stdout, Stderr io.Writer
+	Getenv         func(string) string // Optional terminal hints. Nil means plain output.
 	// Stdin is where "hive prune" reads the name it asks for.
 	Stdin io.Reader
 	// SettingsPath is the program's settings file.
@@ -45,6 +47,8 @@ type Env struct {
 	ResolvConf string
 	// State reads the machine.
 	State state.Reader
+	// InspectLocal reads only the ID and exposed ports of an owner build.
+	InspectLocal func(plan.Owner, string) (string, error)
 	// Machine changes it. Only "hive apply" and "hive prune" use it.
 	Machine execute.Machine
 	// Root says that the command runs as root.
@@ -117,7 +121,7 @@ type options struct {
 	help           bool
 	live           bool
 
-	watch, json, follow, change, offline bool
+	watch, json, follow, change, offline, plain bool
 	// noDNSCheck lets "hive apply" give the proxy a hostname that does not
 	// resolve to this machine.
 	noDNSCheck                               bool
@@ -144,7 +148,7 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"new":              {newCommand, helpNew, []string{"--app", "--config", "--offline", "--zone", "--image", "--host", "--port", "--health", "--health-command", "--volume", "--volume-name", "--private", "--updates", "--zone-network", "--after", "--dry-run", "--json"}},
+	"new":              {newCommand, helpNew, []string{"--app", "--config", "--offline", "--zone", "--image", "--local-image", "--host", "--port", "--health", "--health-command", "--volume", "--volume-name", "--private", "--updates", "--zone-network", "--after", "--dry-run", "--json"}},
 	"validate":         {validate, helpValidate, []string{"--config", "--offline", "--json"}},
 	"apply":            {apply, helpApply, []string{"--dry-run", "--config", "--no-dns-check", "--json", "--app", "--share", "--all", "--require-new-volume", "--refresh"}},
 	"prune":            {prune, helpPrune, []string{"--zone"}},
@@ -200,7 +204,7 @@ func parse(args []string) (options, error) {
 	// One table per kind. The command list above decides where each
 	// option is legal, including options written before the verb.
 	flags := map[string]*bool{
-		"--help": &o.help, "--watch": &o.watch, "-f": &o.follow,
+		"--help": &o.help, "--plain": &o.plain, "--watch": &o.watch, "-f": &o.follow,
 		"--json": &o.json, "--service": &o.compareService, "--change": &o.change,
 		"--private": &o.app.private, "--zone-network": &o.app.network,
 		"--offline": &o.offline, "--dry-run": &o.dryRun, "--live": &o.live,
@@ -211,7 +215,7 @@ func parse(args []string) (options, error) {
 		"--app": &o.appName, "--share": &o.share,
 		"--config":             &o.config,
 		"--require-new-volume": &o.newVolume, "--zone": &o.app.zone,
-		"--host": &o.app.host, "--port": &o.app.port, "--image": &o.app.image, "--updates": &o.app.updates,
+		"--host": &o.app.host, "--port": &o.app.port, "--image": &o.app.image, "--local-image": &o.app.localImage, "--updates": &o.app.updates,
 		"--health": &o.app.health, "--health-command": &o.app.command,
 		"--volume": &o.app.volume, "--volume-name": &o.app.volumeName, "--after": &o.app.after,
 		"--revision": &o.revision, "--digest": &o.digest, "--release-digest": &o.releaseDigest, "--timeout": &o.timeout,
@@ -246,7 +250,7 @@ func parse(args []string) (options, error) {
 		case "--lines":
 			name = "-n"
 		}
-		if slices.Contains(o.given, name) && name != "--zone" {
+		if slices.Contains(o.given, name) && name != "--zone" || name == "--plain" && o.plain {
 			return o, fmt.Errorf("%s was given twice.", name)
 		}
 		if flag := flags[name]; flag != nil {
@@ -254,7 +258,7 @@ func parse(args []string) (options, error) {
 				return o, fmt.Errorf("%s takes no value.", name)
 			}
 			*flag = true
-			if name == "--help" {
+			if name == "--help" || name == "--plain" {
 				continue
 			}
 		} else if field := values[name]; field != nil {
@@ -320,7 +324,7 @@ func optionValue(name, value string, given bool) error {
 
 // Run validates the entire invocation before touching the configured host.
 func Run(args []string, env Env) int {
-	if len(args) == 1 && args[0] == "--version" {
+	if len(args) == 1 && args[0] == "--version" || len(args) == 2 && slices.Contains(args, "--version") && slices.Contains(args, "--plain") {
 		return version(env, options{}, nil)
 	}
 	o, err := parse(args)
@@ -339,6 +343,7 @@ func Run(args []string, env Env) int {
 		}
 		return usage(env, err.Error())
 	}
+	env.presentation(o, verb)
 	if o.help || verb == "help" || verb == "release" && len(o.given) == 0 {
 		page, problem := helpPage(o, verb, rest)
 		if problem != "" {
@@ -350,11 +355,11 @@ func Run(args []string, env Env) int {
 		if o.json {
 			return document(env, map[string]any{"ok": true, "outcome": "help", "help": page})
 		}
-		fmt.Fprint(env.Stdout, page)
+		printHelp(env.Stdout, page)
 		return exitDone
 	}
-	if len(args) == 0 {
-		fmt.Fprint(env.Stdout, helpStart)
+	if len(args) == 0 || len(args) == 1 && o.plain {
+		printHelp(env.Stdout, helpStart)
 		return exitDone
 	}
 	if o.json {
@@ -692,8 +697,10 @@ func listCommand(env Env, o options, rest []string) int {
 	}
 	if o.offline {
 		listing.Notes = append(listing.Notes, "Offline draft. Ports are provisional. Hostnames are unknown (?) because Caddy was not run. Check hive ports and hive validate on the target.")
-	} else if note := sites.Note(err); note != "" {
-		listing.Notes = append(listing.Notes, note)
+	} else if err != nil {
+		listing.Notes = append(listing.Notes, sites.Note(err))
+	} else if !listing.HostnamesComplete {
+		listing.Notes = append(listing.Notes, "Some hostnames may be incorrect. To see the route errors, run hive validate"+o.fileFlags())
 	}
 	if o.json {
 		document, err := json.MarshalIndent(listing, "", "  ")

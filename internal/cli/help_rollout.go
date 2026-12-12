@@ -119,15 +119,29 @@ Choose a policy
   check backups and gate writes on readiness. Use a maintenance window
   when starting either version could cause damage.
 
+Use an owner-built image
+  Build a tagged localhost/NAME:TAG image as the configured owner.
+  With hive new, --local-image localhost/NAME:TAG writes Image= with that tag
+  and policy = manual. A localhost:PORT address names a registry instead.
+  Without a policy, a native Quadlet uses the zone's store directly.
+
+  First apply copies the build to the zone. Rebuild under the same tag,
+  then run hive release update --app APP to install another build. A
+  restart or a configuration edit alone keeps the verified image.
+  Compare image IDs across stores. For hive wait --release-digest use
+  the saved zone digest from hive release status --app APP.
+
 Inspect the policy
   hive release update --all --dry-run   List configured automatic apps
   hive release status --app APP         See pauses and rejected images
   hive status --app APP                 Compare with the running build
 
-  A preview sees only the files. Live checks can examine the running app,
-  any pause, rejected images and the registry. Each check has a 20-minute
-  limit. Hive makes one change at a time in each zone. A disconnect does
-  not cancel an accepted update. See hive help releases for lost replies.
+  A single-app preview also reads the owner's image ID for a local build.
+  The update checks the running app and saved state. Registry images need
+  registry access. Each check has a 20-minute limit. Hive makes one change
+  at a time in each zone.
+  A disconnect does not cancel an accepted update. See hive help releases
+  for lost replies.
 
 Update one app or run automatic checks
   hive release update --app APP     Try this tag now, even while paused
@@ -154,10 +168,10 @@ Update one app or run automatic checks
   saved pause. See hive help rights for requests from a receiver.
 
 Enroll an app
-  New tagged apps default to automatic updates. With hive new you can
+  New registry tags default to automatic updates. With hive new you can
   choose --updates manual. A digest pin takes no policy.
 
-  For an existing tagged app, keep the same fully qualified Image= tag.
+  For an existing registry app, keep the fully qualified Image= tag.
   Keep ContainerName=, HealthCmd= and both startup checks described
   in hive help quadlet. Remove AutoUpdate=, Notify= and Pull=.
   AutoUpdate= alone does not enroll an app. Disable separate native update
@@ -169,8 +183,8 @@ Enroll an app
 
   For an existing digest pin, choose a tag in the same repository. Hive
   verifies and adopts the running pin on hold. For a running tagged app,
-  Hive adopts the running build even if the cached tag moved. A new app
-  pulls its first image even with a manual policy. The first successful
+  Hive adopts the running build even if the cached tag moved. A new
+  registry app pulls its first image even on manual. The first successful
   update creates the first rollback target.
 
   hive validate                         Check the declaration
@@ -263,19 +277,23 @@ Leave release management
 
   hive release status --app APP --json
 
-  Change Image= to that exact repository and digest. Remove the [updates]
-  section and leave AutoUpdate= absent. Keep the startup checks. Apply
-  may fetch the pin by digest if the local reference is missing. Confirm
-  that it is available before proceeding.
+  Set Image= to that exact pin. For an owner-built image use the full
+  image ID and add Pull=never in [Container]. The zone must still have
+  the image. For registry images, apply can fetch a missing pin by digest.
+  Remove [updates], leave AutoUpdate= absent and keep the startup checks.
 
   hive apply --app APP --dry-run   Review the pin transition
   hive apply --app APP             Install the pin after review
   hive diagnose --app APP          Verify the app and test it separately
   hive release retire --app APP    Check the running pin and archive the record
 
-  Local images and volumes remain. To enroll again, restore the tagged
-  unit and policy together. The verified pin starts on hold. A retired
-  record cannot restore old targets or rejections.
+  Images and volumes remain. A retired record cannot restore old targets
+  or rejections. To return to the same registry from a digest pin, restore
+  the tag and policy together. The verified pin starts on hold.
+
+  To switch from a local ID to a registry, first set the registry tag
+  and Pull=always without [updates]. Apply and verify that build. Then
+  remove Pull=always, set the policy and apply again to adopt it.
 
   Removing an app alone keeps its record. Reusing the same zone, app and
   source reuses its decisions. Retire before changing the source. Restore

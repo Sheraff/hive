@@ -34,3 +34,9 @@ func size(f *os.File) (rows, cols uint16) {
 	}
 	return uint16(height), uint16(width)
 }
+
+// TerminalWidth reports the current width in columns, or zero if unknown.
+func TerminalWidth(f *os.File) int {
+	_, cols := size(f)
+	return int(cols)
+}

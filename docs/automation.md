@@ -24,7 +24,7 @@ error can follow successful samples. Check each sample and the exit code.
 | `hive ports [--zone ZONE]` | Config and local account assignments | `zones[].first`, `last`, `next` (null if full), `used[]` |
 | `hive validate` | Local config and Caddy routes | `valid`, `problems[]`, `notes[]` |
 | `hive apply --all --dry-run` | Comparison with this host | `preflight`, `changes[]`, `refusals[]`, `notes[]` |
-| `hive release update --app notes --dry-run` | Declared owner update scope | `only: true`, `target`, one entry in `zones[].apps[]` |
+| `hive release update --app notes --dry-run` | Owner update scope and, for [local builds](recovery.md#local-builds), the owner tag | `only: true`, `target`, one entry in `zones[].apps[]`, `localImageId` when inspected |
 | `hive release update --zone shared --dry-run` | Declared update scope | `scope`, `target`, `zones[].apps[].autoUpdate` |
 | `hive status [--app APP]` | Installed Quadlets and runtime observations alongside declarations | `configError`, `zones[].apps[].quadlet`, `state`, `health`, `release` |
 | `hive release status --app APP` | Saved release and update decisions | `state`, `currentDigest`, `previousDigest`, `held`, `rejected[]`, `pending` |
@@ -61,7 +61,7 @@ hive release update --zone shared --dry-run --json
 
 `portsProvisional: true` means the draft skipped local account checks. Even when false, `ports` describes declarations. Use `hive ports` on the target to check assignments and test connectivity separately.
 
-A configured preview runs native nft, Quadlet and Caddy checks. An alternate `--config` is comparison only. Hive never feeds that folder to privileged native validators during a preview. The `preflight` field is `passed`, `failed`, `skipped` or `blocked` (an earlier failure prevented checks). Each proposed change has `kind`, `scope`, `text` and, for a zone operation, `zone`. A name like `proxy` can also be a zone. Check the zone field. Changes contain descriptions, never raw plans or file contents. A refusal can have an empty changes array, so require a successful exit before treating an empty plan as convergence.
+A configured preview runs native nft, Quadlet and Caddy checks. For the first deployment of a local build it also checks the configured owner’s tag. An alternate `--config` is comparison only. Hive never feeds that folder to privileged native validators during a preview. The `preflight` field is `passed`, `failed`, `skipped` or `blocked` (an earlier failure prevented checks). Each proposed change has `kind`, `scope`, `text` and, for a zone operation, `zone`. A name like `proxy` can also be a zone. Check the zone field. Changes contain descriptions, never raw plans or file contents. A refusal can have an empty changes array, so require a successful exit before treating an empty plan as convergence.
 
 Both `list` and the preview report each app's declared `autoUpdate`.
 `automatic` and `manual` are Hive policies. Native `AutoUpdate=` values

@@ -39,9 +39,9 @@ func TestSharePreview(t *testing.T) {
 	const access = "The whole zone media may read this view. Declared apps are reader, worker."
 	text := run()
 	testkit.Wants(t, "human preview", text, access, "No files changed", "hive apply --share reader/music --dry-run", "separately", "--require-new-volume")
-	for _, edit := range want {
-		testkit.Wants(t, "edits", text, "# "+edit.File+"\n", "  ["+edit.Section+"]\n+ "+edit.Line+"\n")
-	}
+	testkit.Wants(t, "edits", text,
+		"--- /dev/null\n+++ b/"+conf+"\n@@ -0,0 +1,2 @@\n+[folders]\n+"+want[0].Line+"\n",
+		"--- a/"+unit+"\n+++ b/"+unit+"\n@@ -1,0 +2,1 @@\n+"+want[1].Line+"\n@@ -3,0 +5,1 @@\n+"+want[2].Line+"\n")
 	var result struct {
 		Outcome, Access, Zone, InputProblem string
 		ZoneApps                            []string
@@ -201,7 +201,7 @@ func TestShareWritesOnlyDraft(t *testing.T) {
 
 func TestShareDefaultsToConfiguredCheckout(t *testing.T) {
 	const unit = "zones/media/reader/reader.container"
-	const original = "[Container]\nImage=example.org/app:main\nUser=1000:1000\n"
+	const original = "[Container]\nImage=example.org/app:main\nUser=1000:1000\nEnvironment=TOKEN=do-not-print"
 	dir := testkit.Config(t, map[string]string{"Caddyfile": "import sites/*.caddy\n", unit: original})
 	env := Env{SettingsPath: settingsFor(t, dir)}
 	read := func() string {
@@ -220,5 +220,12 @@ func TestShareDefaultsToConfiguredCheckout(t *testing.T) {
 	}
 	if out, diag, code := runEnv(t, env, args...); code != 0 || !strings.Contains(read(), ":/books:ro") || !strings.Contains(out, "hive validate") || !strings.Contains(out, "hive storage --app reader") || strings.Contains(out, "--offline") {
 		t.Fatal(code, out, diag)
+	} else {
+		testkit.Wants(t, "written edits", out, "UPDATED   media/reader", "+++ b/"+unit,
+			"@@ -1,0 +2,1 @@\n+Volume=/var/lib/hive/folders/reader/books:/books:ro",
+			"@@ -4,0 +6,3 @@\n+\n+[Unit]\n+AssertPathIsMountPoint=", "final line")
+		if strings.Contains(out, "do-not-print") {
+			t.Fatal("wrote an old line to stdout")
+		}
 	}
 }

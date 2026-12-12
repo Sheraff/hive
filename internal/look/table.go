@@ -65,7 +65,7 @@ func Table(w io.Writer, s Status) {
 		return
 	}
 	networks.appendTo(rows)
-	columns(w, rows)
+	Columns(w, rows)
 	if storage {
 		notes = append(notes, "Ports, hostnames, networks, mounts and secret names come from the config.")
 	} else if declared {
@@ -180,36 +180,67 @@ func hostnameCell(hostnames, private []string) string {
 	return strings.Join(marked, ",")
 }
 
-// columns prints rows with every column as wide as its widest cell.
-//
-// Not text/tabwriter, which prints the same table for every cell that hive
-// makes itself. It would read a tab, a line break or a form feed inside a
-// cell as the end of the cell, and a cell can hold an image's version
-// label, which is whatever the image says. And it would leave the spaces
-// before a last cell that is empty.
-func columns(w io.Writer, rows [][]string) {
-	var width []int
-	for _, r := range rows {
-		for i, cell := range r {
-			if i == len(width) {
-				width = append(width, 0)
-			}
-			if n := len([]rune(cell)); n > width[i] {
-				width[i] = n
-			}
+// Columns aligns a rectangular table with a header row. Measure before
+// adding style codes. A label may contain a tab, so do not feed cells into
+// a tabwriter. Only the interactive layout folds trailing fields below a row.
+func Columns(w io.Writer, rows [][]string) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	head := rows[0]
+	width := make([]int, len(head))
+	for _, row := range rows {
+		for i, cell := range row {
+			width[i] = max(width[i], len([]rune(cell)))
 		}
 	}
-	for _, r := range rows {
-		var line strings.Builder
-		for i, cell := range r {
-			if i == len(r)-1 {
-				line.WriteString(cell)
+	t, interactive := w.(Terminal)
+	count := len(head)
+	if interactive && t.Width > 0 {
+		used := 0
+		for i, n := range width {
+			if used+n > t.Width {
+				count = i
 				break
 			}
-			fmt.Fprintf(&line, "%-*s  ", width[i], cell)
+			used += n + 2
 		}
-		fmt.Fprintln(w, strings.TrimRight(line.String(), " "))
+		// If even the row identity would be split, label every field.
+		if count < 2 {
+			count = 0
+		}
 	}
+	for index, row := range rows {
+		var line strings.Builder
+		for i, cell := range row[:count] {
+			text := cell
+			if index == 0 {
+				text = Heading(w, cell)
+			} else if interactive {
+				text = tableValue(w, head[i], cell)
+			}
+			line.WriteString(text)
+			if i+1 < count {
+				line.WriteString(strings.Repeat(" ", width[i]-len([]rune(cell))+2))
+			}
+		}
+		if count > 0 {
+			if _, err := fmt.Fprintln(w, strings.TrimRight(line.String(), " ")); err != nil {
+				return err
+			}
+		}
+		if index > 0 && count < len(head) {
+			if err := t.details(head[count:], row[count:]); err != nil {
+				return err
+			}
+			if count == 0 && index < len(rows)-1 {
+				if _, err := fmt.Fprintln(w); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Uptime writes a number of seconds as people read it: "42s", "5m 12s",
@@ -420,8 +451,12 @@ func One(w io.Writer, s Status) {
 	if len(lines) > 0 {
 		fmt.Fprintln(w)
 	}
-	for _, line := range lines {
-		fmt.Fprintf(w, "  %-10s %s\n", line[0], line[1])
+	if _, interactive := w.(Terminal); interactive {
+		Fields(w, lines)
+	} else {
+		for _, line := range lines {
+			fmt.Fprintf(w, "  %-10s %s\n", line[0], line[1])
+		}
 	}
 	if len(d.Recent) > 0 {
 		fmt.Fprintf(w, "\nRecent output from %s\n", a.Unit)

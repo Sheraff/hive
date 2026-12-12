@@ -41,7 +41,7 @@ func (s Status) Suggestions() []Suggestion {
 // PrintSuggestions puts the purpose immediately above each copyable command.
 func PrintSuggestions(w io.Writer, next []Suggestion) {
 	for _, step := range next {
-		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, step.Command)
+		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, Command(w, step.Command))
 	}
 }
 
@@ -107,7 +107,7 @@ func appHeadline(a App) (string, string) {
 
 func appIntro(w io.Writer, s Status, z Zone, a App) {
 	state, message := appHeadline(a)
-	fmt.Fprintf(w, "%s   %s/%s   %s\n", state, z.Name, a.Name, message)
+	Headline(w, state, z.Name+"/"+a.Name, message)
 	var stats []string
 	if a.Since > 0 {
 		stats = append(stats, "Uptime "+Uptime(s.Time.Unix()-a.Since))

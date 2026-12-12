@@ -30,26 +30,33 @@ func TestNewPrivateApp(t *testing.T) {
 	args := []string{"new", "--app", "notes", "--zone", "shared", "--config", dir, "--port", "3100", "--image", "registry.example/notes:main", "--host", "notes.home.example.com", "--health", "/ready"}
 	app := filepath.Join(dir, "zones/shared/notes")
 	preview, stderr, code := runEnv(t, env, append(args, "--dry-run")...)
-	if code != 0 || stderr != "" {
+	if code != 0 || strings.Count(stderr, "No literal match") != 1 {
 		t.Fatal(code, stderr, preview)
+	}
+	testkit.Wants(t, "private route cue", stderr, "(private) snippet", "order abort first", "Check imports", "hive validate")
+	jsonPreview, diag, code := runEnv(t, env, append(args, "--private", "--dry-run", "--json")...)
+	var declaration struct{ Notes []string }
+	if code != 0 || diag != "" || json.Unmarshal([]byte(jsonPreview), &declaration) != nil || len(declaration.Notes) != 1 || declaration.Notes[0] != strings.TrimSpace(stderr) {
+		t.Fatal(code, diag, jsonPreview)
 	}
 	if _, err := os.Stat(app); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("dry run wrote files: %v", err)
 	}
-	for _, part := range []string{"policy = automatic", "PublishPort=127.0.0.1:20001:3100", "import private\n    reverse_proxy 127.0.0.1:20001", "http://127.0.0.1:3100/ready", "podman wait --condition=healthy %N", "ReadOnly=true"} {
+	for _, part := range []string{"policy = automatic", "PublishPort=127.0.0.1:20001:3100", "import private\n+    reverse_proxy 127.0.0.1:20001", "http://127.0.0.1:3100/ready", "podman wait --condition=healthy %N", "ReadOnly=true"} {
 		if !strings.Contains(preview, part) {
 			t.Errorf("missing %q in %s", part, preview)
 		}
 	}
-	if out, stderr, code := runEnv(t, env, args...); code != 0 || stderr != "" || !strings.Contains(out, "validate") || !strings.Contains(out, "hive apply --app notes --dry-run") {
-		t.Fatal(code, stderr, out)
+	written, stderr, code := runEnv(t, env, args...)
+	if code != 0 || strings.Count(stderr, "No literal match") != 1 || !strings.Contains(written, "validate") || !strings.Contains(written, "hive apply --app notes --dry-run") {
+		t.Fatal(code, stderr, written)
 	}
 	if _, stderr, code := runEnv(t, env, args...); code == 0 || !strings.Contains(stderr, "already exists") {
 		t.Fatal(code, stderr)
 	}
 	for _, file := range []string{"notes.container", "proxy.caddy"} {
 		data, err := os.ReadFile(filepath.Join(app, file))
-		if err != nil || len(data) == 0 || !strings.Contains(preview, string(data)) {
+		if err != nil || len(data) == 0 || !strings.Contains(preview, addedLines(data)) || !strings.Contains(written, addedLines(data)) {
 			t.Errorf("%s differs from preview: %v", file, err)
 		}
 	}
@@ -229,7 +236,7 @@ func TestNewUpdatePolicy(t *testing.T) {
 		t.Fatal(out, errs)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "zones/shared/notes/hive.conf"))
-	if err != nil || string(data) != "[updates]\npolicy = manual\n" || !strings.Contains(preview, string(data)) {
+	if err != nil || string(data) != "[updates]\npolicy = manual\n" || !strings.Contains(preview, addedLines(data)) {
 		t.Fatal(err, string(data), preview)
 	}
 	args = []string{"release", "update", "--app", "notes", "--dry-run", "--offline", "--config", dir}
@@ -295,5 +302,39 @@ func TestNewJSON(t *testing.T) {
 	worker := run("new", "--app", "worker", "--json", "--offline", "--config", dir, "--zone", "shared", "--after", "notes", "--zone-network", "--health-command", "node check.mjs", "--image", "registry.example/team/worker:main", "--dry-run")
 	if worker.Zone != "shared" || worker.CreatesNetwork || worker.HostPort != nil || worker.PrivateGuard || len(worker.Files) != 2 || worker.Updates != "automatic" || !strings.Contains(worker.Files[1].Content, "After=notes.service") || worker.VolumeName != "" {
 		t.Fatalf("wrong worker: %+v", worker)
+	}
+}
+
+// Reconstruct the expected addition from the bytes that were installed.
+func addedLines(content []byte) string {
+	var lines strings.Builder
+	for line := range strings.Lines(string(content)) {
+		lines.WriteString("+" + line)
+	}
+	return lines.String()
+}
+
+func TestNewPrivateLiteralSetup(t *testing.T) {
+	env, dir, base := localFixture(t)
+	settings, err := os.ReadFile(env.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(env.SettingsPath, append(settings, "private = home.example.com\n"...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte("{\n order abort first\n}\n(private) {\n}\nimport sites/*.caddy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	env.Adapt = func(proxy.Set) ([]byte, error) {
+		t.Fatal("new should leave the route check to validate")
+		return nil, nil
+	}
+	args := append(base, "--port", "3100", "--host", "notes.home.example.com", "--private")
+	for _, extra := range [][]string{{"--dry-run"}, {"--json"}} {
+		out, diag, code := runEnv(t, env, append(args, extra...)...)
+		if code != 0 || diag != "" || strings.Contains(out, "No literal match") {
+			t.Fatal(code, diag, out)
+		}
 	}
 }

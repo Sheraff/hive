@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/Sheraff/hive/internal/execute"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/reconcile"
 )
 
@@ -86,24 +87,19 @@ func shareCommand(env Env, o options, rest []string) int {
 		}
 		return code
 	}
+	target := plan.Zone + "/" + app
 	if inputProblem != "" {
-		fmt.Fprintf(env.Stdout, "REFUSED   %s/%s   No files changed.\n%s\n", plan.Zone, app, inputProblem)
+		look.Headline(env.Stdout, "REFUSED", target, "No files changed.")
+		fmt.Fprintln(env.Stdout, inputProblem)
 	} else if o.dryRun {
-		fmt.Fprintf(env.Stdout, "PREVIEW   %s/%s   No files changed.\n", plan.Zone, app)
+		look.Headline(env.Stdout, "PREVIEW", target, "No files changed.")
 		fmt.Fprintln(env.Stdout, "Omit --dry-run to edit the files without deploying.")
 	} else {
-		fmt.Fprintf(env.Stdout, "UPDATED   %s/%s   No service changed.\n", plan.Zone, app)
+		look.Headline(env.Stdout, "UPDATED", target, "No service changed.")
 	}
 	fmt.Fprintf(env.Stdout, "\nIn %s\n", m.Folder)
-	// Show only the additions. Existing lines can contain secrets.
-	var file string
-	for _, e := range plan.Edits {
-		if file != e.File {
-			fmt.Fprintf(env.Stdout, "\n# %s\n", e.File)
-			file = e.File
-		}
-		fmt.Fprintf(env.Stdout, "  [%s]\n+ %s\n", e.Section, e.Line)
-	}
+	printAdditions(env.Stdout, plan.Conf.File, plan.Conf.Before, plan.Conf.After)
+	printAdditions(env.Stdout, plan.Container.File, plan.Container.Before, plan.Container.After)
 	fmt.Fprintln(env.Stdout)
 	for _, note := range notes {
 		fmt.Fprintln(env.Stdout, note)

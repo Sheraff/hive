@@ -46,7 +46,9 @@ hive release update --all [--dry-run [--config DIR]] [--json]
 One app
   Try the latest image for the configured tag, even if you paused updates
   or chose to update by hand. A pause stays in place. If startup fails,
-  you decide what to run next.
+  you decide what to run next. For a local image, rebuild the same tag
+  in the owner's Podman store first. A preview shows the local image ID.
+  The update reads the tag again.
 
 One zone or the whole host
   Check apps set to update automatically. Hive leaves paused apps alone.
@@ -97,7 +99,8 @@ const helpReleaseRetry = `hive release retry --app APP [--release-digest DIGEST]
 
 Try the most recently rejected image once, even while paused. To choose
 an older rejection, give its full sha256: digest. Hive uses the exact local
-image or pulls by digest. It never follows the tag to a different build.
+image or pulls a registry image by digest. For a local build the exact
+image must still be available. Retry never follows a moving tag.
 
 Check the saved images and resolve the cause of the failure first.
   hive release status --app APP
@@ -162,8 +165,17 @@ The new build must differ from the recovery target and any rejected image.
 Confirm the interruption and review which images Hive will skip.
   hive release status --app APP
 
-Check that the tag now points to a compatible fix. After replacement
-automatic updates stay paused. Verify the publisher's digest and health.
+For a local build, rebuild the fix under the same tag as the owner.
+Check its image ID before replacing. The command reads the tag again.
+  hive release update --app APP --dry-run
+
+After replacement, compare the saved pin with that image ID and verify
+the zone's saved release digest. Copy currentDigest from release status.
+  hive release status --app APP --json
+  hive wait --app APP --release-digest DIGEST
+
+For a registry image, confirm the tag points to the fix before replacing.
+Verify the publisher's image digest afterward. Automatic updates stay paused.
   hive wait --app APP --digest DIGEST
 
 To try the same failed build again, see hive release retry --help.
@@ -179,7 +191,9 @@ apply if you enroll the app again.
 Before retiring, copy the exact pin from the saved record.
   hive release status --app APP --json
 
-Set Image= to that pin. Remove [updates] and leave AutoUpdate= absent.
+Set Image= to that pin. For a local build the pin is the 64-character
+image ID and you must also set Pull=never in [Container].
+Remove [updates] and leave AutoUpdate= absent.
 Review and apply the change, then verify the app before retiring.
   hive help releases   Follow the steps for pinning and retirement
 `

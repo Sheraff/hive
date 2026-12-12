@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/execute"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/ports"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/zone"
@@ -28,9 +29,9 @@ var (
 )
 
 type appOptions struct {
-	zone, image, host, port, health, volume, volumeName, command, after string
-	updates                                                             string
-	private, network                                                    bool
+	zone, image, localImage, host, port, health, volume, volumeName, command, after string
+	updates                                                                         string
+	private, network                                                                bool
 }
 
 func (opt appOptions) validate() error {
@@ -38,7 +39,21 @@ func (opt appOptions) validate() error {
 		return fmt.Errorf("--zone needs a zone name (%s)", zone.NameRule)
 	}
 	registry, _, _ := strings.Cut(opt.image, "/")
-	if !imageRef.MatchString(opt.image) || !strings.ContainsAny(registry, ".:") {
+	switch {
+	case opt.localImage == "" && opt.image == "":
+		return fmt.Errorf("provide --image for a registry or --local-image for a local build")
+	case opt.localImage != "" && opt.image != "":
+		return fmt.Errorf("choose either --image or --local-image")
+	case opt.localImage != "":
+		if !recovery.ValidLocalSource(opt.localImage) {
+			return fmt.Errorf("--local-image needs localhost/NAME:TAG outside the reserved localhost/hive-recovery namespace")
+		}
+		if opt.updates != string(recovery.Manual) {
+			return fmt.Errorf("local images require --updates manual or no --updates flag")
+		}
+	case registry == "localhost":
+		return fmt.Errorf("use --local-image localhost/NAME:TAG for a local build or include a registry port in --image")
+	case !imageRef.MatchString(opt.image) || !strings.ContainsAny(registry, ".:"):
 		return fmt.Errorf("--image needs a registry, repository and explicit tag or SHA256 digest, e.g. ghcr.io/team/notes:main")
 	}
 	if opt.updates != "" && (!recovery.Policy(opt.updates).Valid() || strings.Contains(opt.image, "@")) {
@@ -68,11 +83,15 @@ func (opt appOptions) validate() error {
 		}
 		return nil
 	}
-	if opt.port == "" {
-		return fmt.Errorf("use --port PORT for an HTTP health check or --health-command COMMAND for a worker")
-	}
-	if !healthPath.MatchString(opt.health) {
+	if opt.health != "" && !healthPath.MatchString(opt.health) {
 		return fmt.Errorf("--health needs a simple HTTP path starting with /")
+	}
+	if opt.port == "" {
+		// An exposed port by itself does not make an image an HTTP app.
+		if opt.localImage != "" && (opt.host != "" || opt.health != "") {
+			return nil
+		}
+		return fmt.Errorf("use --port PORT for an HTTP health check or --health-command COMMAND for a worker")
 	}
 	port, err := strconv.ParseUint(opt.port, 10, 16)
 	if err != nil || port == 0 || strconv.FormatUint(port, 10) != opt.port {
@@ -83,18 +102,24 @@ func (opt appOptions) validate() error {
 
 func newCommand(env Env, o options, rest []string) int {
 	if len(rest) != 1 || !zone.ValidName(rest[0]) {
-		return usage(env, "hive new --app APP --zone ZONE --image IMAGE (--port PORT | --health-command COMMAND)")
+		return usage(env, "hive new --app APP --zone ZONE (--image IMAGE | --local-image localhost/NAME:TAG) (--port PORT | --health-command COMMAND)")
 	}
 	name := rest[0]
 	opt := o.app
 	if opt.updates == "" && !strings.Contains(opt.image, "@") {
 		opt.updates = string(recovery.Automatic)
-	}
-	if opt.health == "" && opt.command == "" {
-		opt.health = "/internal/health"
+		if opt.localImage != "" {
+			opt.updates = string(recovery.Manual)
+		}
 	}
 	if err := opt.validate(); err != nil {
 		return usage(env, err.Error()+". See hive new --help.")
+	}
+	if opt.localImage != "" {
+		opt.image = opt.localImage
+	}
+	if opt.health == "" && opt.command == "" {
+		opt.health = "/internal/health"
 	}
 	if opt.volume != "" && opt.volumeName == "" {
 		opt.volumeName = name + "-data"
@@ -179,6 +204,20 @@ func newCommand(env Env, o options, rest []string) int {
 			}
 		}
 	}
+	var build localBuild
+	if opt.localImage != "" && opt.port == "" && opt.command == "" {
+		var err error
+		build, err = env.localBuild(m.Desired, opt.localImage)
+		if err != nil {
+			return draftConflict(env, o, opt.zone, name, "local_image_unavailable", err.Error(),
+				suggestion{"Specify --port to write files without examining the image.", "hive new --help"})
+		}
+		opt.port, err = build.httpPort()
+		if err != nil {
+			return draftConflict(env, o, opt.zone, name, "http_port_required", err.Error(),
+				suggestion{"Check how to select the port or configure a worker.", "hive new --help"}, build.ports...)
+		}
+	}
 	var publish string
 	var hostPort *int
 	app := config.App{Name: name, Zone: opt.zone, Policy: recovery.Policy(opt.updates)}
@@ -215,10 +254,11 @@ func newCommand(env Env, o options, rest []string) int {
 			app.Proxy = []byte(fmt.Sprintf("%s {\n%s    reverse_proxy %s\n}\n", opt.host, guard, addr))
 		}
 	}
-	if o.offline && opt.private {
-		if hint := privateDraftHint(m.Config.Caddyfile, app); hint != "" {
-			note("%s", hint)
+	if hint := privateDraftHint(m.Config.Caddyfile, app); hint != "" {
+		if o.dryRun {
+			hint += " Run hive validate on the target after writing the files."
 		}
+		note("%s", hint)
 	}
 	// An absent folder does not mean the target has no account or data.
 	retained := m.Extra != "" && m.Created[zone.User(opt.zone)]
@@ -262,8 +302,10 @@ func newCommand(env Env, o options, rest []string) int {
 			return writeFailed(env, o, opt.zone, name, m.Folder, err)
 		}
 		outcome = "written"
-		for i := range files {
-			files[i].Content = ""
+		if o.json {
+			for i := range files {
+				files[i].Content = ""
+			}
 		}
 	}
 	next := []suggestion{}
@@ -278,37 +320,60 @@ func newCommand(env Env, o options, rest []string) int {
 		next = append(next, newPreview(name, opt.zone, opt.volumeName, retained, newZone, createNetwork))
 	}
 	if o.json {
-		return document(env, map[string]any{
+		reply := map[string]any{
 			"outcome": outcome, "config": m.Folder, "offline": o.offline,
 			"zone": opt.zone, "app": name, "changed": !o.dryRun, "next": next,
 			"updates": opt.updates, "createsNetwork": createNetwork,
 			"host": opt.host, "privateGuard": opt.private, "hostPort": hostPort,
 			"portsProvisional": o.offline, "volumeName": opt.volumeName,
 			"files": files, "notes": notes,
-		})
+		}
+		if opt.localImage != "" {
+			reply["localImage"] = opt.localImage
+			if opt.port != "" {
+				port, _ := strconv.Atoi(opt.port)
+				reply["containerPort"], reply["portSource"] = port, "flag"
+			}
+			if build.id != "" {
+				reply["localImageId"], reply["portSource"] = build.id, "image"
+			}
+		}
+		return document(env, reply)
 	}
 	if o.dryRun {
-		fmt.Fprintf(env.Stdout, "PREVIEW   %s/%s   No files written.\n", opt.zone, name)
+		look.Headline(env.Stdout, "PREVIEW", opt.zone+"/"+name, "No files written.")
 	} else {
-		fmt.Fprintf(env.Stdout, "CREATED   %s/%s   No service changed.\n", opt.zone, name)
+		look.Headline(env.Stdout, "CREATED", opt.zone+"/"+name, "No service changed.")
+	}
+	if opt.localImage != "" {
+		fields := [][2]string{{"Local image", opt.localImage}, {"Updates", "Manual. First apply imports the owner's build."}}
+		if opt.port != "" {
+			source := " (from --port)"
+			if build.id != "" {
+				source = " (from image EXPOSE, override with --port)"
+			}
+			fields = append(fields, [2]string{"HTTP port", opt.port + source})
+		}
+		fields = append(fields, [2]string{"Health", check}, [2]string{"Runtime", "UID 1000 with a read-only root. Check image compatibility."})
+		fmt.Fprintln(env.Stdout)
+		look.Fields(env.Stdout, fields)
+		fmt.Fprintln(env.Stdout)
 	}
 	for _, warning := range notes {
 		fmt.Fprintln(env.Stderr, warning)
 	}
 	if o.dryRun {
 		fmt.Fprintln(env.Stdout, "Omit --dry-run to edit the files without deploying.")
-		for _, file := range files {
-			fmt.Fprintf(env.Stdout, "\n# %s\n%s", file.Path, file.Content)
-		}
+	}
+	printNewFiles(env.Stdout, m.Folder, files)
+	if o.dryRun {
 		return exitDone
 	}
-	fmt.Fprintf(env.Stdout, "\nIn %s\n", m.Folder)
-	for _, f := range files {
-		fmt.Fprintf(env.Stdout, "  + %s\n", f.Path)
-	}
-	fmt.Fprintf(env.Stdout, "\nCheck that the image runs as UID 1000 with a read-only root.\nHealth command inside the container: %s\n", check)
-	if app.Policy.Valid() {
-		fmt.Fprintf(env.Stdout, "Updates: %s.\n", app.Policy)
+	if opt.localImage == "" {
+		fmt.Fprintf(env.Stdout, "\nCheck that the image runs as UID 1000 with a read-only root.\nHealth command inside the container: %s\n", check)
+		if app.Policy.Valid() {
+			fmt.Fprintf(env.Stdout, "Updates: %s.\n", app.Policy)
+		}
 	}
 	if o.config != "" {
 		fmt.Fprintln(env.Stdout, "Before previewing deployment, put the reviewed files in the target’s configured directory and run hive validate there.")
@@ -347,14 +412,19 @@ func (o options) fileFlags() string {
 	return flags
 }
 
-func draftConflict(env Env, o options, zone, app, code, reason string, next suggestion) int {
+func draftConflict(env Env, o options, zone, app, code, reason string, next suggestion, ports ...int) int {
 	if o.json {
-		document(env, map[string]any{
+		reply := map[string]any{
 			"outcome": "refused", "app": app, "zone": zone, "code": code,
 			"error": reason, "changed": false, "next": []suggestion{next},
-		})
+		}
+		if len(ports) > 0 {
+			reply["exposedTcpPorts"] = ports
+		}
+		document(env, reply)
 	} else {
-		fmt.Fprintf(env.Stderr, "REFUSED   %s/%s   No files written.\n%s\n", zone, app, reason)
+		look.Headline(env.Stderr, "REFUSED", zone+"/"+app, "No files written.")
+		fmt.Fprintln(env.Stderr, reason)
 		printSuggestions(env.Stderr, []suggestion{next})
 	}
 	return exitRefused
@@ -394,7 +464,8 @@ func writeFailed(env Env, o options, zone, app, folder string, err error) int {
 		document(env, map[string]any{"outcome": "failed", "code": "write_failed", "config": folder,
 			"app": app, "zone": zone, "error": err.Error(), "next": next})
 	} else {
-		fmt.Fprintf(env.Stderr, "FAILED   %s/%s   Could not finish writing the configuration.\n%v\n", zone, app, err)
+		look.Headline(env.Stderr, "FAILED", zone+"/"+app, "Could not finish writing the configuration.")
+		fmt.Fprintln(env.Stderr, err)
 		printSuggestions(env.Stderr, next)
 	}
 	return exitRefused

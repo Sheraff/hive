@@ -134,6 +134,12 @@ music = /home/ada/Music
 policy = manual
 ```
 
+**Local images.** `hive new --local-image localhost/notes:dev` writes
+`Image=localhost/notes:dev` in the Quadlet and `policy = manual` in
+`[updates]`. Reserve `localhost/hive-recovery` for Hive. A name with a port
+such as `localhost:5000/notes:dev` is a registry reference. See
+[local builds](recovery.md#local-builds) for the owner and zone stores.
+
 **Related services.** Each app has its own files. [The feed and indexer](../examples/catalog/README.md) use a shared zone network for connectivity and systemd for startup order.
 
 Lines that start with `#` and empty lines are skipped. Everything else that hive does not know is refused with the number of its line: another section, a section that is there twice, a line before the first section, a setting other than `may` under `[rights]`, `may` twice, `may =` with nothing after it, a word after `may =` other than `update`. hive reads no other file in an app's folder than the three above: any other is refused, as a file that would install nothing.

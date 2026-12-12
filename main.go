@@ -16,6 +16,8 @@ import (
 
 func main() {
 	os.Exit(cli.Run(os.Args[1:], cli.Env{
+		Getenv:       os.Getenv,
+		InspectLocal: execute.InspectLocal,
 		Stdout:       os.Stdout,
 		Stderr:       os.Stderr,
 		Stdin:        os.Stdin,

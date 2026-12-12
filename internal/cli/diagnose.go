@@ -167,7 +167,7 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 		case r.Problem != "":
 			d.Add("updates", "Release is settled", r.Problem)
 		default:
-			policy := updatePolicy(r.Policy, r.Held)
+			policy := updatePolicy(r.Policy, r.Held && !r.Local)
 			switch len(r.Rejected) {
 			case 0:
 			case 1:
@@ -316,7 +316,8 @@ func (d diagnosis) print(w io.Writer) {
 	if message == "" {
 		message = health
 	}
-	fmt.Fprintf(w, "%s   %s   %s\n\n", state, target, message)
+	look.Headline(w, state, target, message)
+	fmt.Fprintln(w)
 	for _, c := range d.Checks {
 		switch {
 		case c.Part == "route" && !c.OK:
@@ -328,7 +329,7 @@ func (d diagnosis) print(w io.Writer) {
 		case !c.OK:
 			fmt.Fprintln(w, c.Problem)
 			if c.Part == "updates" && d.Release != nil && d.Release.Held {
-				fmt.Fprintln(w, updatePolicy(d.Release.Policy, true))
+				fmt.Fprintln(w, updatePolicy(d.Release.Policy, !d.Release.Local))
 			}
 		case c.Part == "runtime":
 			if d.Restarts > 0 {

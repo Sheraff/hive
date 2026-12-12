@@ -5,14 +5,12 @@ available today, see the [operator reference](reference.md).
 
 ## Deployments
 
-- **Local images.** For a registry-free deployment, try importing a prebuilt
-  OCI archive into one zone's rootless Podman store. Test identity, isolation,
-  retention and rollback. Keep the build and development server outside Hive.
 - **Related services.** Start with [a zone and explicit dependencies](../examples/catalog/README.md).
   Revisit groups when different subsets of one zone need repeated joint
   operations. A pod also shares a network namespace and port space.
-- **Less repetition.** Can image labels suggest a port or health path for
-  `hive new`? Compare overridable zone defaults with Quadlet drop-ins.
+- **Less repetition.** Beyond [local port inference](recovery.md#local-builds),
+  could image labels suggest a health path for `hive new`? Compare overridable zone
+  defaults with Quadlet drop-ins.
   Make inherited settings and their precedence visible before applying them.
 - **Image trust.** Test a restricted registry and signed images with Podman's
   signature policy, including refusal of unsigned updates. Decide where to

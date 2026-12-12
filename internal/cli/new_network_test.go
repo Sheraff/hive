@@ -35,7 +35,7 @@ func TestNewZoneNetwork(t *testing.T) {
 		}
 		for _, name := range []string{"zone.network", "feed/feed.container"} {
 			content, err := os.ReadFile(file(name))
-			if err != nil || !strings.Contains(preview, string(content)) {
+			if err != nil || !strings.Contains(preview, addedLines(content)) {
 				t.Fatal(name, err, preview)
 			}
 		}

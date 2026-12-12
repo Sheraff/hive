@@ -123,7 +123,7 @@ func TestScaffoldVolume(t *testing.T) {
 		t.Fatal(code, custom, advice)
 	}
 	out, errout, code := run("notes", "/var/lib/notes", "--dry-run")
-	if code != 0 || !strings.Contains(errout, "reuses") || !strings.Contains(out, "Volume=notes-data:/var/lib/notes\nUser=1000:1000") {
+	if code != 0 || !strings.Contains(errout, "reuses") || !strings.Contains(out, "Volume=notes-data:/var/lib/notes\n+User=1000:1000") {
 		t.Fatalf("preview (%d): %s %s", code, errout, out)
 	}
 	file := filepath.Join(dir, "zones/shared/notes/notes.container")
@@ -133,7 +133,7 @@ func TestScaffoldVolume(t *testing.T) {
 	if _, err, code := run("notes", "/var/lib/notes"); code != 0 {
 		t.Fatal(err)
 	}
-	if b, err := os.ReadFile(file); err != nil || !strings.HasSuffix(out, string(b)) {
+	if b, err := os.ReadFile(file); err != nil || !strings.HasSuffix(out, addedLines(b)) {
 		t.Fatal("generated file differs from preview")
 	}
 }
