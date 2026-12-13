@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,28 +11,32 @@ import (
 	"github.com/Sheraff/hive/internal/look"
 )
 
-// logsCommand is the command that reads an app's output from the journal
-// of its zone. A container writes to the journal (the zones' Podman
-// settings), so the output outlives the container: a restart or a deploy
-// replaces the container and the lines stay.
-func logsCommand(app, lines, since string, follow bool) []string {
+func journalCommand(fields, lines, since string, follow bool) []string {
 	command := []string{"journalctl", "--user", "--no-pager", "--quiet", "-o", "json",
-		"--output-fields=" + look.JournalFields, "--lines=" + lines}
+		"--output-fields=" + fields, "--lines=" + lines}
 	if since != "" {
 		command = append(command, "--since="+since)
 	}
 	if follow {
 		command = append(command, "--follow")
 	}
-	return append(command, "CONTAINER_NAME="+app)
+	return command
 }
 
-// logs answers GET /v1/logs: an app's own output, oldest first. What the
-// app wrote to its error output goes to the caller's error output.
+// Match by name so output survives container replacements.
+func logsCommand(app, lines, since string, follow bool) []string {
+	return append(journalCommand(look.JournalFields, lines, since, follow), "CONTAINER_NAME="+app)
+}
+
+// logs streams app output oldest first. Each app's error output goes to
+// the caller's error output.
 func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	name := q.Get("app")
-	z, err := s.installedApp(name)
+	if !journalTarget(w, r.URL.Path, q) {
+		return
+	}
+	app, selected := q.Get("app"), q.Get("zone")
+	z, err := s.installedTarget(app, selected)
 	if err != nil {
 		answer(w, err)
 		return
@@ -51,22 +56,44 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Repeated matches of the same journal field are alternatives. One
+	// reader preserves the order and applies -n once across the zone.
+	var command []string
+	containers := map[string]string{}
+	if selected != "" {
+		command = journalCommand(look.ZoneJournalFields, count, since, follow)
+		for _, a := range z.Apps {
+			command = append(command, "CONTAINER_NAME="+a.Name)
+			containers[a.Name] = ""
+		}
+	} else {
+		command = logsCommand(app, count, since, follow)
+		containers[app] = ""
+	}
 	out := newStream(w, r)
 	where := s.Now().Location()
-	sent, container := 0, ""
+	sent := 0
 	reader := &lines{each: func(line string) {
 		if strings.TrimSpace(line) == "" {
 			return
 		}
 		entry, err := look.ParseLogLine(line)
-		if err != nil {
+		if err != nil || selected != "" && entry.Container == "" {
 			return
+		}
+		name := cmp.Or(entry.App, app)
+		container, installed := containers[name]
+		if !installed {
+			return
+		}
+		if app != "" {
+			entry.App = "" // Single-app logs have no labels.
 		}
 		// A new container: the app was restarted, or deployed.
 		if container != "" && entry.Container != container {
 			fmt.Fprintf(out.Err(), "-- a new container of %s: %s --\n", name, entry.Container)
 		}
-		container = entry.Container
+		containers[name] = entry.Container
 		sent++
 		if entry.Err {
 			fmt.Fprintln(out.Err(), entry.Format(where))
@@ -75,7 +102,7 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		}
 	}}
 	status, err := s.Machine.InZone(r.Context(), z.UID, Run{
-		Command: logsCommand(name, count, since, follow),
+		Command: command,
 		Stdout:  reader, Stderr: out.Err(),
 	})
 	reader.Close()
@@ -89,7 +116,11 @@ func (s *Server) logs(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(out.Err(), "The logs stopped: %v\n", err)
 		status = 1
 	case status == 0 && sent == 0 && !follow:
-		fmt.Fprintf(out.Err(), "The journal of the zone %s has no output of %s for what was asked.\n", z.Name, name)
+		source := app
+		if selected != "" {
+			source = "its installed apps"
+		}
+		fmt.Fprintf(out.Err(), "The journal of the zone %s has no output of %s for what was asked.\n", z.Name, source)
 	}
 	out.Exit(status)
 }

@@ -89,9 +89,9 @@ func applyRemote(env Env, c *client.Client, o options) int {
 		intent = wire.ApplyScoped
 		query.Set("scope", o.scope)
 	}
-	if o.newVolume != "" {
+	if len(o.newVolumes) > 0 {
 		intent = wire.ApplyFresh
-		query.Set("new-volume", o.newVolume)
+		query["new-volume"] = o.newVolumes
 	}
 	if o.refresh {
 		intent = wire.ApplyRefresh
@@ -135,16 +135,14 @@ func oneApp(env Env, verb string, rest []string) (string, bool) {
 	return rest[0], named(env, "an app", rest[0])
 }
 
-func status(env Env, o options, rest []string) int {
-	if len(rest) > 1 {
-		return usage(env, "hive status takes one app at most: hive status [--app APP] [--watch] [--json]")
-	}
+var errUnknownStatus = errors.New("Status unknown. Check that the client and service match with hive version --service.")
+
+func status(env Env, o options, _ []string) int {
 	query := url.Values{}
-	if len(rest) == 1 {
-		if !named(env, "an app", rest[0]) {
-			return exitUsage
-		}
-		query.Set("app", rest[0])
+	if o.appName != "" {
+		query.Set("app", o.appName)
+	} else if o.app.zone != "" {
+		query.Set("zone", o.app.zone)
 	}
 	if o.interval != "" {
 		if seconds, err := strconv.ParseFloat(o.interval, 64); err != nil || !(seconds >= 0.5 && seconds <= 3600) {
@@ -160,9 +158,9 @@ func status(env Env, o options, rest []string) int {
 		return exitRefused
 	}
 	show := func(data []byte, again bool) error {
-		picture, ok := readStatus(data, query.Get("app"))
+		picture, ok := readStatus(data, o.appName, o.app.zone)
 		if !ok {
-			return errors.New("Status unknown. Check that the client and service match with hive version --service.")
+			return errUnknownStatus
 		}
 		if o.json {
 			return json.NewEncoder(env.Stdout).Encode(struct {
@@ -213,8 +211,10 @@ func status(env Env, o options, rest []string) int {
 			return failed(env, err)
 		}
 		result := map[string]any{"outcome": "unknown", "error": err.Error()}
-		if app := query.Get("app"); app != "" {
-			result["app"] = app
+		if o.appName != "" {
+			result["app"] = o.appName
+		} else if o.app.zone != "" {
+			result["zone"] = o.app.zone
 		}
 		document(env, result)
 		return exitRefused
@@ -231,12 +231,17 @@ func status(env Env, o options, rest []string) int {
 
 // Empty hosts can have "zones":null. A missing field or a CLI result in
 // place of the service snapshot cannot establish what the caller asked for.
-func readStatus(data []byte, app string) (look.Status, bool) {
+func readStatus(data []byte, app, zoneName string) (look.Status, bool) {
 	var fields cliResult
 	var p look.Status
 	if json.Unmarshal(data, &fields) != nil || fields["zones"] == nil ||
 		fields["error"] != nil || fields["ok"] != nil || fields["outcome"] != nil ||
-		json.Unmarshal(data, &p) != nil || p.Time.IsZero() || p.Config == "" || p.App != app {
+		json.Unmarshal(data, &p) != nil || p.Time.IsZero() || p.Config == "" || p.App != app || p.Zone != zoneName {
+		return look.Status{}, false
+	}
+	// Older services can ignore a zone query. Require both the echoed
+	// selector and the matching row on every watch frame.
+	if zoneName != "" && (len(p.Zones) != 1 || p.Zones[0].Name != zoneName) {
 		return look.Status{}, false
 	}
 	if app != "" && (len(p.Zones) != 1 || len(p.Zones[0].Apps) != 1 ||
@@ -248,6 +253,7 @@ func readStatus(data []byte, app string) (look.Status, bool) {
 			!slices.Contains([]string{look.ZoneRunning, look.ZoneMissing, look.ZoneStopped, look.ZoneUnknown}, z.State) {
 			return look.Status{}, false
 		}
+		seen := map[string]bool{}
 		for _, a := range z.Apps {
 			// Compare only facts from the same sample. The later inspection
 			// can legitimately disagree if the container has been replaced.
@@ -255,24 +261,24 @@ func readStatus(data []byte, app string) (look.Status, bool) {
 			if z.State == look.ZoneRunning {
 				state, _ = look.Verdict(p.Time, config.Start{}, a.Systemd, a.Container)
 			}
-			if !zone.ValidName(a.Name) || a.Zone != z.Name || a.Unit != a.Name+".service" ||
+			if seen[a.Name] || !zone.ValidName(a.Name) || a.Zone != z.Name || a.Unit != a.Name+".service" ||
 				a.State != state || (a.Detail != nil) != (app != "") ||
 				a.Container == nil && a.Health != "" ||
 				a.Container != nil && (z.State != look.ZoneRunning || a.Container.Name != a.Name ||
 					a.Container.Health != a.Health || a.Container.ImageID != a.ImageID) {
 				return look.Status{}, false
 			}
+			seen[a.Name] = true
 		}
 	}
 	return p, true
 }
 
-func logs(env Env, o options, rest []string) int {
-	app, ok := oneApp(env, "logs", rest)
-	if !ok {
-		return exitUsage
+func logs(env Env, o options, _ []string) int {
+	path, query := wire.Logs, url.Values{"app": {o.appName}}
+	if o.app.zone != "" {
+		path, query = wire.LogsZone, url.Values{"zone": {o.app.zone}}
 	}
-	query := url.Values{"app": {app}}
 	if o.lines != "" {
 		if n, err := strconv.Atoi(o.lines); o.lines != "all" && (err != nil || n < 0) {
 			return usage(env, "-n takes a number of lines, or \"all\".")
@@ -289,7 +295,7 @@ func logs(env Env, o options, rest []string) int {
 	if !ok {
 		return exitRefused
 	}
-	return stream(env, c, "GET", wire.Logs, query)
+	return stream(env, c, "GET", path, query)
 }
 
 // restart is "hive restart --app APP".
@@ -375,25 +381,34 @@ func shell(env Env, _ options, rest []string) int {
 
 func check(env Env, o options, rest []string) int {
 	if len(rest) > 0 {
-		return usage(env, "hive check takes no argument: hive check [--json]")
+		return usage(env, "hive check takes no argument: hive check [--failures] [--json]")
 	}
 	c, ok := asked(env, "check")
 	if !ok {
 		return exitRefused
 	}
-	var document json.RawMessage
-	if err := c.JSON(context.Background(), "GET", wire.Check, nil, &document); err != nil {
+	var report look.Report
+	if err := c.JSON(context.Background(), "GET", wire.Check, nil, &report); err != nil {
 		return failed(env, err)
 	}
-	var report look.Report
-	if err := json.Unmarshal(document, &report); err != nil {
-		return failed(env, fmt.Errorf("the answer of hive's service cannot be read: %w", err))
-	}
-	if o.json {
-		var pretty bytes.Buffer
-		json.Indent(&pretty, bytes.TrimSpace(document), "", "  ")
-		fmt.Fprintln(env.Stdout, pretty.String())
-	} else {
+	switch {
+	case o.json && o.failures:
+		total := len(report.Checks)
+		report.Checks = slices.DeleteFunc(report.Checks, func(c look.Check) bool { return c.OK })
+		if code := document(env, struct {
+			look.Report
+			Total  int `json:"total"`
+			Failed int `json:"failed"`
+		}{report, total, len(report.Checks)}); code != exitDone {
+			return code
+		}
+	case o.json:
+		if code := document(env, report); code != exitDone {
+			return code
+		}
+	case o.failures:
+		report.PrintFailures(env.Stdout)
+	default:
 		report.Print(env.Stdout)
 	}
 	if !report.OK {
@@ -578,8 +593,10 @@ func resultStream(env Env, c *client.Client, path string, q url.Values) int {
 		if selector.Target != "" {
 			result["target"] = selector.Target
 		}
-		if volume := q.Get("new-volume"); volume != "" {
-			result["requestedNewVolume"] = volume
+		if names := q["new-volume"]; len(names) > 1 {
+			result["requestedNewVolumes"] = names
+		} else if len(names) == 1 {
+			result["requestedNewVolume"] = names[0]
 		}
 		if q.Get("intent") == string(wire.ApplyRefresh) {
 			result["requestedRefresh"] = true

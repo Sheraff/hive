@@ -197,8 +197,10 @@ immediately. A manual account change can take up to five seconds to appear.
 |---|---|---|
 | `GET /v1/version` | `hive version --service` | SHA-256 of the running executable and optional build metadata |
 | `GET /v2/recovery?app=` | `hive release status --app APP` | owner and root can inspect a saved release |
+| `GET /v2/recovery?zone=` | `hive release status --zone ZONE` | saved release state for each installed app, owner or root |
 | `POST /v2/recovery?app=&action=` | `hive release ACTION --app APP` | Owner or root. Use `hold`, `resume`, `retry`, `rollback`, `restore`, `replace` or `retire`. The actions `rollback-to` and `retry-to` also require a saved `digest`. |
 | `GET /v1/history?app=&lines=` | `hive history --app APP` | latest per-app deployment observations |
+| `GET /v1/history/zone?zone=&lines=` | `hive history --zone ZONE` | latest deployments recorded for this zone |
 | `POST /v1/restart/result?app=` | `hive restart --app APP --json` | event stream with a structured result |
 | `POST /v2/update/app?app=` | `hive release update --app APP` | [release result](recovery.md), owner or root |
 | `POST /v2/update/zone?zone=` | `hive release update --zone ZONE` | one zone, owner or root |
@@ -207,6 +209,8 @@ immediately. A manual account change can take up to five seconds to appear.
 | `POST /v2/update/{zone,all,signal}/result` | the corresponding command with `--json` | same selector, event stream with a structured result |
 | `GET /v1/storage` | `hive storage --live` | installed volume and folder inventory |
 | `GET /v1/status[?app=][&watch=1][&interval=]` | `hive status` | one JSON document; with `watch`, one per line until the caller leaves |
+| `GET /v1/status?zone=[&watch=1][&interval=]` | `hive status --zone ZONE` | selected zone only, with the zone name echoed on each sample |
+| `GET /v1/logs/zone?zone=[&lines=][&since=][&follow=1]` | `hive logs --zone ZONE` | interleaved stream labelled by app |
 | `GET /v1/logs?app=[&lines=][&since=][&follow=1]` | `hive logs --app APP` | a stream of events |
 | `GET /v1/check` | `hive check` | one JSON document |
 | `POST /v1/restart?app=` | `hive restart --app APP` | a stream of events |
@@ -217,7 +221,7 @@ immediately. A manual account change can take up to five seconds to appear.
 | `POST /v1/prune?zone=[&zone=...]` | `hive prune --zone ZONE` with a separate flag per zone | a stream of events |
 
 Both apply routes require an explicit `intent` and accept `json=1`.
-Send each option at most once. Choose one `TARGET` for both requests.
+Only `new-volume` may repeat. Choose one `TARGET` for both requests.
 
 | CLI target | Socket query |
 | --- | --- |
@@ -227,7 +231,10 @@ Send each option at most once. Choose one `TARGET` for both requests.
 | `--all` | `intent=all` |
 
 For an app or share with `--require-new-volume NAME`, use `intent=fresh`
-with its `scope` and `new-volume=NAME`. For `--app APP --refresh`, use
+with its `scope` and one `new-volume=NAME` per required volume. The names
+must be distinct. The service refuses invalid or duplicate names before
+applying. Earlier services refuse multiple `new-volume` parameters.
+For `--app APP --refresh`, use
 `intent=refresh&scope=APP`. Refresh uses the installed config and accepts
 neither `config` nor `no-dns-check`.
 

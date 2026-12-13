@@ -15,6 +15,7 @@ import (
 	"github.com/Sheraff/hive/internal/execute"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/ports"
+	"github.com/Sheraff/hive/internal/reconcile"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/zone"
 )
@@ -26,12 +27,17 @@ var (
 	hostname      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	healthCommand = regexp.MustCompile(`^[a-zA-Z0-9_./][a-zA-Z0-9_./-]*( [a-zA-Z0-9_./-]+)*$`)
 	healthPath    = regexp.MustCompile(`^/[a-zA-Z0-9._/-]*$`)
+	// One literal assignment, without word splitting, escapes, systemd
+	// specifiers or host environment expansion in the generated service.
+	envAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./,:@+=?&-]*$`)
 )
 
 type appOptions struct {
-	zone, image, localImage, host, port, health, volume, volumeName, command, after string
-	updates                                                                         string
-	private, network                                                                bool
+	zone, image, localImage, host, port, health, command, after string
+	volumes                                                     []config.DraftVolume
+	env                                                         []string
+	updates                                                     string
+	private, network                                            bool
 }
 
 func (opt appOptions) validate() error {
@@ -65,11 +71,16 @@ func (opt appOptions) validate() error {
 	if opt.private && opt.host == "" {
 		return fmt.Errorf("--private needs --host")
 	}
-	if opt.volumeName != "" && (opt.volume == "" || !config.ValidNewVolume(opt.volumeName)) {
-		return fmt.Errorf("--volume-name requires --volume and a name of 1 to 63 lowercase letters, digits, hyphens or underscores starting with a letter or digit")
-	}
-	if opt.volume != "" && (!healthPath.MatchString(opt.volume) || path.Clean(opt.volume) != opt.volume || opt.volume == "/") {
-		return fmt.Errorf("--volume needs one absolute directory inside the container, for example /data")
+	keys := map[string]bool{}
+	for _, assignment := range opt.env {
+		if !envAssignment.MatchString(assignment) {
+			return fmt.Errorf("--env needs one simple, non-secret KEY=VALUE such as TZ=Europe/Paris")
+		}
+		key, _, _ := strings.Cut(assignment, "=")
+		if keys[key] {
+			return fmt.Errorf("each --env key must be unique")
+		}
+		keys[key] = true
 	}
 	if opt.after != "" && !zone.ValidName(opt.after) {
 		return fmt.Errorf("--after needs an app name")
@@ -100,6 +111,36 @@ func (opt appOptions) validate() error {
 	return nil
 }
 
+func (opt appOptions) draftVolumes(app string) ([]config.DraftVolume, error) {
+	volumes := make([]config.DraftVolume, 0, len(opt.volumes))
+	for _, v := range opt.volumes {
+		if name, target, named := strings.Cut(v.Target, ":"); named {
+			if v.Name != "" {
+				return nil, fmt.Errorf("choose either --volume NAME:/DIR or --volume /DIR --volume-name NAME for each directory")
+			}
+			v.Name, v.Target = name, target
+		} else if v.Name == "" {
+			v.Name = app + "-" + path.Base(v.Target)
+		}
+		if !healthPath.MatchString(v.Target) || path.Clean(v.Target) != v.Target || v.Target == "/" {
+			return nil, fmt.Errorf("--volume needs /DIR or NAME:/DIR with an absolute directory inside the container")
+		}
+		if !config.ValidNewVolume(v.Name) {
+			return nil, fmt.Errorf("choose a name with --volume NAME:/DIR or --volume-name using 1 to 63 lowercase letters, digits, hyphens or underscores starting with a letter or digit")
+		}
+		for _, other := range volumes {
+			if other.Name == v.Name {
+				return nil, fmt.Errorf("duplicate volume name %s. Choose distinct names with --volume NAME:/DIR", v.Name)
+			}
+			if other.Target == v.Target || strings.HasPrefix(other.Target, v.Target+"/") || strings.HasPrefix(v.Target, other.Target+"/") {
+				return nil, fmt.Errorf("--volume targets %s and %s overlap", other.Target, v.Target)
+			}
+		}
+		volumes = append(volumes, v)
+	}
+	return volumes, nil
+}
+
 func newCommand(env Env, o options, rest []string) int {
 	if len(rest) != 1 || !zone.ValidName(rest[0]) {
 		return usage(env, "hive new --app APP --zone ZONE (--image IMAGE | --local-image localhost/NAME:TAG) (--port PORT | --health-command COMMAND)")
@@ -115,14 +156,15 @@ func newCommand(env Env, o options, rest []string) int {
 	if err := opt.validate(); err != nil {
 		return usage(env, err.Error()+". See hive new --help.")
 	}
+	volumes, err := opt.draftVolumes(name)
+	if err != nil {
+		return usage(env, err.Error()+". See hive new --help.")
+	}
 	if opt.localImage != "" {
 		opt.image = opt.localImage
 	}
 	if opt.health == "" && opt.command == "" {
 		opt.health = "/internal/health"
-	}
-	if opt.volume != "" && opt.volumeName == "" {
-		opt.volumeName = name + "-data"
 	}
 	set := o.settings(env)
 	if !errors.Is(set.Err, fs.ErrNotExist) && set.Broken(env.local()) {
@@ -195,16 +237,21 @@ func newCommand(env Env, o options, rest []string) int {
 					fmt.Sprintf("%s already exists in zone %s.", name, z.Name),
 					suggestion{"Inspect the existing app.", "hive list --zone " + z.Name + o.fileFlags()})
 			}
-			if z.Name == opt.zone && opt.volume != "" {
-				for _, v := range a.Volumes {
-					if v.MayClaim(opt.volumeName) {
-						return draftConflict(env, o, opt.zone, name, "volume_claimed",
-							fmt.Sprintf("%s already declares a possible claim on %s in zone %s. Choose a different --volume-name and check for retained data before applying.", a.Name, opt.volumeName, z.Name),
-							suggestion{"Inspect the other app’s storage declarations.", "hive storage --app " + a.Name + o.fileFlags()})
+			if z.Name != opt.zone {
+				continue
+			}
+			for i, draft := range volumes {
+				if slices.ContainsFunc(a.Volumes, func(v config.Volume) bool { return v.MayClaim(draft.Name) }) {
+					choice := "Use --volume NAME:" + draft.Target
+					if opt.volumes[i].Name != "" {
+						choice = "Choose a different --volume-name for " + draft.Target
 					}
+					return draftConflict(env, o, opt.zone, name, "volume_claimed",
+						fmt.Sprintf("%s already declares a possible claim on %s in zone %s. %s and check for retained data before applying.", a.Name, draft.Name, z.Name, choice),
+						suggestion{"Inspect the other app’s storage declarations.", "hive storage --app " + a.Name + o.fileFlags()})
 				}
 			}
-			if z.Name == opt.zone && len(a.May) != 0 {
+			if len(a.May) != 0 {
 				return failed(env, fmt.Errorf("zone %s has rights on Hive. Choose a separate zone for %s.", opt.zone, name))
 			}
 		}
@@ -273,19 +320,30 @@ func newCommand(env Env, o options, rest []string) int {
 	// A second app can be added to a newly drafted zone before its
 	// account exists. Keep recommending the zone guard for both apps.
 	newZone := m.Extra != "" || (configured && !m.Created[zone.User(opt.zone)])
-	volume := ""
-	if opt.volume != "" {
-		volume = "Volume=" + opt.volumeName + ":" + opt.volume + "\n"
-		note("Podman reuses %s if it already exists in zone %s. Check hive storage --live on the target.", opt.volumeName, opt.zone)
-		if !newZone && !createNetwork {
-			note("For fresh data, keep --require-new-volume %s on both preview and apply.", opt.volumeName)
+	preview := reconcile.Request{Scope: name}
+	if len(volumes) > 0 {
+		for _, v := range volumes {
+			preview.NewVolumes = append(preview.NewVolumes, v.Name)
 		}
+		if len(volumes) == 1 && opt.volumes[0].Name == "" && strings.HasPrefix(opt.volumes[0].Target, "/") && volumes[0].Name != name+"-data" {
+			note("--volume %s now defaults to %s. Use --volume-name %s-data to keep the previous name.", volumes[0].Target, volumes[0].Name, name)
+		}
+		note("Podman reuses %s if already present in zone %s. Check hive storage --live on the target.", strings.Join(preview.NewVolumes, ", "), opt.zone)
+		if !newZone && !createNetwork {
+			note("For fresh data, keep%s on both preview and apply.", preview.ScopeFlags())
+		}
+	}
+	if len(opt.env) > 0 {
+		note("--env values appear in plain text in files and previews. For secrets, see hive help files.")
 	}
 	check := opt.command
 	if check == "" {
 		check = "wget -q -O /dev/null http://127.0.0.1:" + opt.port + opt.health
 	}
-	app.Container = []byte(config.DraftContainer{Name: name, Image: opt.image, Publish: publish, Check: check, Volume: volume, After: opt.after, Network: opt.network}.Render())
+	app.Container = []byte(config.DraftContainer{
+		Name: name, Image: opt.image, Publish: publish, Check: check,
+		Volumes: volumes, Environment: opt.env, After: opt.after, Network: opt.network,
+	}.Render())
 	if err := target.CheckNewRelease(app); err != nil {
 		return failed(env, err)
 	}
@@ -324,15 +382,19 @@ func newCommand(env Env, o options, rest []string) int {
 				"hive list --zone " + opt.zone,
 			})
 		}
-		next = append(next, newPreview(name, opt.zone, opt.volumeName, retained, newZone, createNetwork))
+		next = append(next, newPreview(preview, opt.zone, retained, newZone, createNetwork))
 	}
 	if o.json {
+		var volumeName string
+		if len(volumes) == 1 {
+			volumeName = volumes[0].Name
+		}
 		reply := map[string]any{
 			"outcome": outcome, "config": m.Folder, "offline": o.offline,
 			"zone": opt.zone, "app": name, "changed": !o.dryRun, "next": next,
 			"updates": opt.updates, "createsNetwork": createNetwork,
 			"host": opt.host, "privateGuard": opt.private, "hostPort": hostPort,
-			"portsProvisional": o.offline, "volumeName": opt.volumeName,
+			"portsProvisional": o.offline, "volumeName": volumeName, "volumes": volumes,
 			"files": files, "notes": notes,
 		}
 		if opt.localImage != "" {
@@ -402,7 +464,7 @@ func newCommand(env Env, o options, rest []string) int {
 }
 
 // Creating a zone or its bridge needs a wider target than one app.
-func newPreview(name, zone, volume string, retained, newZone, createNetwork bool) suggestion {
+func newPreview(preview reconcile.Request, zone string, retained, newZone, createNetwork bool) suggestion {
 	zonePreview := "hive apply --zone " + zone + " --dry-run"
 	switch {
 	case retained:
@@ -412,11 +474,7 @@ func newPreview(name, zone, volume string, retained, newZone, createNetwork bool
 	case createNetwork:
 		return suggestion{"Creating a zone network affects other apps. Review the entire plan on the target.", zonePreview}
 	}
-	flags := "--app " + name
-	if volume != "" {
-		flags += " --require-new-volume " + volume
-	}
-	return suggestion{"Preview on the target once the zone is installed. Keep the same safeguards when applying.", "hive apply " + flags + " --dry-run"}
+	return suggestion{"Preview on the target once the zone is installed. Keep the same safeguards when applying.", "hive apply" + preview.ScopeFlags() + " --dry-run"}
 }
 
 func (o options) fileFlags() string {

@@ -13,26 +13,33 @@ running state and saved release before repeating a change.
 observation has `outcome: observed` and can show a stopped app. A terminal
 error can follow successful samples. Check each sample and the exit code.
 
+For `list`, `ports`, `storage` and `status`, choose `--app APP`, `--zone ZONE`
+or omit both for the whole host. A zone name can equal an app name.
+
 | Command with `--json` | What it reads | Useful fields |
 |---|---|---|
 | `hive version [--service]` | Current executable and optionally the running service | `client.sha256`, optional `service.sha256`, `match`, revision and modified flag when available |
-| `hive list [--zone ZONE]` | Declarations, including Caddy and account checks | `source: declared`, `hostnamesComplete`, `portsProvisional`, `zones[].apps[]`, `notes` |
-| `hive storage [--app APP]` | [Declared storage](storage.md), filtered after checking other apps | `mounts[].path`, `target`, `access`, `viewAccess`, `alsoUsedBy[]`, `removal`, `notes[]` |
-| `hive storage [--app APP] --live` | [Podman volumes and host views](storage.md#check-mounted-shared-views) | `complete`, `zones[].problem`, `zones[].volumes[].comparison`, `claims[]`, `references[]`, `viewSource`, `viewProblem`, `views[]` |
-| `hive new --app APP --zone ZONE … [--dry-run]` | Draft one app | `outcome`, `config`, `zone`, `files[].path`, preview-only `files[].content`, `privateGuard`, `hostPort`, `portsProvisional`, `createsNetwork`, `volumeName`, `notes[]` |
+| `hive list` | Declarations, including Caddy and account checks | `source: declared`, `hostnamesComplete`, `portsProvisional`, `zones[].apps[]`, `notes` |
+| `hive storage` | [Declared storage](storage.md), filtered after checking other apps | `mounts[].path`, `target`, `access`, `viewAccess`, `alsoUsedBy[]`, `removal`, `notes[]` |
+| `hive storage --live` | [Podman volumes and host views](storage.md#check-mounted-shared-views) | `complete`, `zones[].problem`, `zones[].volumes[].comparison`, `claims[]`, `references[]`, `viewSource`, `viewProblem`, `views[]` |
+| `hive new --app APP --zone ZONE … [--dry-run]` | Draft one app | `outcome`, `config`, `zone`, `files[].path`, preview-only `files[].content`, `privateGuard`, `hostPort`, `portsProvisional`, `createsNetwork`, `volumes[].name`, `volumes[].target`, `notes[]` |
 | `hive share --app APP SOURCE --at /NAME [--writable] [--dry-run]` | Draft an owner folder mount | `outcome`, `config`, `app`, `zone`, `zoneApps[]`, `access` (`ro` or `rw`), `edits[]`, `notes[]` |
-| `hive ports [--zone ZONE]` | Config and local account assignments | `zones[].first`, `last`, `next` (null if full), `used[]` |
+| `hive ports` | Config and local account assignments | `zones[].first`, `last`, `next` (null if full), `used[]` |
 | `hive validate` | Local config and Caddy routes | `valid`, `problems[]`, `notes[]` |
 | `hive apply --zone ZONE --dry-run` | [Check the whole plan against one zone](#restrict-a-change-to-a-zone) | `scope`, `target`, `guard`, `preflight`, `changes[]`, `refusals[]`, `notes[]` |
 | `hive apply --all --dry-run` | Comparison with this host | `preflight`, `changes[]`, `refusals[]`, `notes[]` |
 | `hive release update --app notes --dry-run` | Owner update scope and, for [local builds](recovery.md#local-builds), the owner tag | `only: true`, `target`, one entry in `zones[].apps[]`, `localImageId` when inspected |
 | `hive release update --zone shared --dry-run` | Declared update scope | `scope`, `target`, `zones[].apps[].autoUpdate` |
-| `hive status [--app APP]` | Installed Quadlets and runtime observations alongside declarations | `configError`, `zones[].apps[].quadlet`, `state`, `health`, `release` |
+| `hive status` | Installed Quadlets and runtime observations alongside declarations | `configError`, `zones[].apps[].quadlet`, `state`, `health`, `release` |
 | `hive release status --app APP` | Saved release and update decisions | `state`, `currentDigest`, `previousDigest`, `held`, `rejected[]`, `pending` |
-| `hive history --app APP` | Recorded deployments | `app`, `entries[].outcome`, `entries[].attemptedDigest`, `entries[].verifiedDigest` |
+| `hive release status --zone ZONE` | Saved records for installed apps | `zone`, `apps[].state`, `apps[].ok`, `apps[].pending` |
+| `hive history --app APP` or `--zone ZONE` | Recorded deployments | `app` or `zone`, `entries[].outcome`, `entries[].attemptedDigest`, `entries[].verifiedDigest` |
 | `hive wait --app APP --revision SHA` | Live observations until the requested build passes its checks or times out | `matched`, `revision`, `imageDigest`, `verifiedDigest`, `health` |
 | `hive diagnose --app APP` | App state, file comparisons, optional local HTTPS request | `ok`, `state`, `health`, `quadlet`, `checks[]`, `route.status` |
+| `hive diagnose --zone ZONE` | Individual observations without HTTPS | `zone`, `apps[].ok`, `apps[].checks[]` |
+| `hive wait --zone ZONE` | Readiness of all declared members in one sample | `zone`, `matched`, `apps[].matched`, `apps[].problem` |
 | `hive check` | Host, zones, workloads and routes | `ok`, `checks[]` |
+| `hive check --failures` | Same checks and exit status, only failed rows | `total`, `failed`, `checks[].part`, `checks[].problem` |
 
 For file checks away from the target, see [isolated drafts](development.md#draft-a-config-offline). They cannot establish live state or whether an installed volume is in use.
 
@@ -45,6 +52,12 @@ hive new --app notes --zone shared --image registry.example/team/notes:main \
 ```
 
 A successful preview returns `outcome: preview`. Review the contents and notes before repeating without `--dry-run`. The write recomputes assignments while holding the editor lock. Check the returned `outcome: written` and review the actual files relative to `config`. If a write loses its reply, inspect the folder before retrying. Neither command starts an app. A null `hostPort` means no host publication. `privateGuard` records a generated `import private`. It cannot verify ingress. A draft cannot establish whether the port is live or data already exists.
+
+Read the ordered `volumes` array for all named mounts. The older
+`volumeName` field holds the name for a single mount and an empty string
+for zero or multiple mounts.
+[Multiple mounts and environment settings](storage.md#mount-several-volumes)
+are visible in the preview. Keep secrets out of `--env`.
 
 ## Verify an upgrade
 
@@ -201,8 +214,8 @@ The second command is a real apply. Use it only after review. The first command 
 
 The top-level `scope` is `app`, `share`, `zone` or `all`. The `target` is
 the app name, `APP/NAME` or zone name, and is omitted for `all`.
-On a lost reply, `requestedRefresh` and `requestedNewVolume` can describe
-options the client sent. Only a response
+On a lost reply, `requestedRefresh`, `requestedNewVolume` or
+`requestedNewVolumes` can describe options the client sent. Only a response
 from the service can confirm which checks ran. A refusal with
 `code: outside_target` means the plan included other actions. Resolve those
 separately and repeat the same guarded preview.
@@ -212,9 +225,10 @@ The guard permits installing the named app’s Quadlet and Caddy site, starting 
 For a first deployment into an existing zone, add
 `--require-new-volume notes-data` to both scoped commands if the data
 must be fresh. The service repeats the [volume check](storage.md#require-an-unused-name-on-first-deploy)
-after native validation. The guard reports `newVolume` when it reaches
-the check. An incompatible service cannot perform this request. A
-successful check records an observation and does not reserve the name.
+after native validation. Repeat the flag for each name that must be fresh.
+The guard echoes a single name as `newVolume` or multiple names in order
+as `newVolumes`. Look for a successful result as well as the expected guard.
+A successful check records an observation and does not reserve the names.
 
 For one new read-only mount use [`--share reader/library`](storage.md#what-changes-in-the-draft)
 on both requests. An ordinary app scope rejects all system mounts.
@@ -238,10 +252,11 @@ block the request. Review these separately. A zone target accepts neither
 
 ## Verify several services
 
-Use `hive list --zone ZONE --json` for declarations and `hive status --json`
-for the live sample. Check each expected app by name, including any
-missing entries. Verify specific builds with `hive wait --app APP` and a
-build identifier. Exercise the connection between the apps as in the
+Use `hive list --zone ZONE --json` for declarations and check that all
+expected app names are present. Run `hive wait --zone ZONE --json` to
+require all declared members to be ready together. Installed-only apps
+are visible in `hive status --zone ZONE --json` and `hive diagnose --zone ZONE`.
+Verify specific builds with `hive wait --app APP` and a build identifier. Exercise the connection between the apps as in the
 [feed and indexer example](../examples/catalog/README.md).
 
 ## Read the result of a real operation

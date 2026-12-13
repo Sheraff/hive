@@ -27,7 +27,7 @@ echo 'private = home.example.com' >>/etc/hive/hive.conf`)
 		return strings.Replace(s, "import sites/*.caddy", privateBlocks+"import sites/*.caddy", 1)
 	})
 	m.put(t, "zones/apps/zone.network", "[Network]\n")
-	for app, line := range map[string]string{"one": "Network=zone.network", "two": "Volume=shelf-data:/archive:ro"} {
+	for app, line := range map[string]string{"one": "Network=zone.network", "two": "Volume=shelf-books:/archive:ro"} {
 		m.edit(t, "zones/apps/"+app+"/"+app+".container", func(s string) string {
 			return strings.Replace(s, "[Container]\n", "[Container]\n"+line+"\n", 1)
 		})
@@ -59,8 +59,8 @@ podman push -q "$image"`)
 	m.must(t, "cp -a "+configDir+" "+draft+" && chown -R owner:owner "+draft)
 	m.must(t, asOwner+local+"new --app catalog --zone apps --zone-network --image "+registryAt+"/catalog:main --port 6100 --health /ready")
 	const shelf = local + "new --app shelf --zone apps --zone-network --after catalog --image " + registryAt + "/shelf:main --host " + site + " --private --port 3100 --health /live --volume /books --updates automatic"
-	guardCmd(t, m, shelf, 1, "shelf-data")
-	m.must(t, asOwner+shelf+" --volume-name shelf-books")
+	guardCmd(t, m, shelf, 1, "shelf-books")
+	m.must(t, asOwner+shelf+" --volume-name shelf-books-v2")
 	m.must(t, asOwner+local+"validate && "+local+"release update --app shelf --dry-run")
 	next := m.must(t, asOwner+"owner hive ports --zone apps --next")
 	const from = draft + "/zones/apps/"
@@ -82,7 +82,7 @@ podman push -q "$image"`)
 	m.must(t, asOwner+"owner hive apply --app catalog --dry-run && owner hive apply --app catalog")
 	m.must(t, "cp -a "+from+"shelf "+appsDir+"/")
 	testkit.Wants(t, "private shelf", m.must(t, asOwner+"owner hive validate && owner hive list --zone apps"), site+" (private)")
-	const rollout = "owner hive apply --app shelf --require-new-volume shelf-books"
+	const rollout = "owner hive apply --app shelf --require-new-volume shelf-books-v2"
 	m.must(t, asOwner+rollout+" --dry-run && "+rollout)
 	verify := func(build string) {
 		t.Helper()

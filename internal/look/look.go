@@ -26,6 +26,8 @@ type Status struct {
 	// App is set when one app was asked about: then Zones holds that app
 	// alone, with its Detail.
 	App string `json:"app,omitempty"`
+	// Zone is set only for a zone request, even on a single-zone host.
+	Zone string `json:"zone,omitempty"`
 	// Notes say what could not be shown, when something could not.
 	Notes []string     `json:"notes,omitempty"`
 	Next  []Suggestion `json:"next,omitempty"`

@@ -51,6 +51,7 @@ func diagnose(t *testing.T, m *machine) {
 	out := m.must(t, asOwner+`owner hive shell --app web -- sh -c 'echo diagnostic-line >/proc/1/fd/1' </dev/null &&
 owner hive logs --app web -n 50`)
 	testkit.Wants(t, "the journal after shell", out, "diagnostic-line")
+	testkit.Wants(t, "zone journal with a broken draft", m.must(t, asOwner+"owner hive logs --zone alpha --since=-15m"), "[web] diagnostic-line")
 	m.sendConfig(t)
 	testkit.Wants(t, "restored config", m.must(t, asOwner+"owner hive status --app web --json"), `"quadlet": "matching"`)
 	if m.started(t, "alpha", "web") != started {

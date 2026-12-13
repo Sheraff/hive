@@ -28,6 +28,24 @@ func (s *Server) recovery(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Invalid recovery request.")
 		return
 	}
+	if r.Method == "GET" && q.Has("zone") {
+		if len(q) != 1 || len(q["zone"]) != 1 || !zone.ValidName(q.Get("zone")) {
+			fail(w, http.StatusBadRequest, "Choose one zone or one app for release status.")
+			return
+		}
+		z, err := s.installedTarget("", q.Get("zone"))
+		if err != nil {
+			answer(w, err)
+			return
+		}
+		results := make([]recovery.Result, 0, len(z.Apps))
+		for _, app := range z.Apps {
+			results = append(results, s.zoneReleaseStatus(z, &app))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(results)
+		return
+	}
 	action, target := "status", ""
 	if r.Method == "POST" && r.URL.Path == wire.UpdateOnly {
 		action = "update"
@@ -184,10 +202,53 @@ func (s *Server) installedRelease(z *plan.Zone, a *plan.App) (recovery.Result, b
 	if ref == "" {
 		return recovery.Result{}, false
 	}
-	c := recovery.Controller{Key: recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name, Source: ref}, Policy: policy, Store: s.Releases}
+	return s.managedReleaseStatus(recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name, Source: ref}, policy), true
+}
+
+func (s *Server) managedReleaseStatus(k recovery.Key, policy recovery.Policy) recovery.Result {
+	c := recovery.Controller{Key: k, Policy: policy, Store: s.Releases}
 	r := c.Operate("status")
-	r.InProgress = r.Pending != "" && s.updates.active(z.UID, a.Name)
-	return r, true
+	r.InProgress = r.Pending != "" && s.updates.active(k.UID, k.App)
+	return r
+}
+
+// Account for every installed app, even if a sibling's record cannot be
+// read. Unmanaged units have no saved release unless the installed image
+// matches a verified pin awaiting retirement. This never runs a zone command.
+func (s *Server) zoneReleaseStatus(z *plan.Zone, a *plan.App) recovery.Result {
+	k := recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name}
+	failed := func(message string) recovery.Result {
+		return recovery.Result{Record: recovery.Record{Key: k}, Outcome: recovery.Failed, Error: message}
+	}
+	body, err := s.State.ReadFile(a.Container.Path)
+	if err != nil {
+		return failed("Cannot read the installed Quadlet.")
+	}
+	ref, policy := config.InstalledPolicy(body, z.Name, a.Name)
+	if ref != "" {
+		k.Source = ref
+		if s.Releases == nil {
+			return failed("The release store is unavailable.")
+		}
+		return s.managedReleaseStatus(k, policy)
+	}
+	image, _ := config.NativeImage(body)
+	if strings.Contains(image, "@sha256:") || recovery.ValidImageID(image) {
+		if s.Releases == nil {
+			return failed("The release store is unavailable.")
+		}
+		saved, err := s.Releases.Read(k)
+		if err != nil {
+			return failed(err.Error())
+		}
+		if saved.Version != 0 {
+			if saved.Pin() != image {
+				return failed("The installed image differs from the saved pin.")
+			}
+			return recovery.Result{Record: saved, Outcome: recovery.Status, OK: true, Pinned: true, PinImage: image}
+		}
+	}
+	return recovery.Result{Record: recovery.Record{Key: k}, Outcome: "unmanaged", OK: true}
 }
 
 // Only the literal installed, root-owned unit may select a managed

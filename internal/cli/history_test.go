@@ -45,7 +45,7 @@ func TestHistoryAfterRollback(t *testing.T) {
 			ContainerRevision: strings.Repeat("c", 40), Health: "healthy", DurationMS: 2000},
 		{Time: now.Add(-time.Hour), Zone: "apps", App: "web", Outcome: recovery.Failed, DurationMS: 5},
 	}
-	if code := historyResult(env, false, "web", entries); code != exitDone || diag.Len() != 0 {
+	if code := historyResult(env, false, "app", "web", entries); code != exitDone || diag.Len() != 0 {
 		t.Fatal(code, out.String(), diag.String())
 	}
 	testkit.Wants(t, "history", strings.Join(strings.Fields(out.String()), " "),
@@ -53,7 +53,7 @@ func TestHistoryAfterRollback(t *testing.T) {
 		"2026-12-12 11:01:00 apps failed - - - 5ms", "hive release status --app web")
 	out.Reset()
 	narrow := Env{Stdout: look.Terminal{Writer: &out, Width: 66}, Stderr: &diag}
-	if code := historyResult(narrow, false, "web", entries); code != exitDone || diag.Len() != 0 {
+	if code := historyResult(narrow, false, "app", "web", entries); code != exitDone || diag.Len() != 0 {
 		t.Fatal(code, out.String(), diag.String())
 	}
 	testkit.Wants(t, "folded history", out.String(), "rolled back (tried aaaaaaaaaaaa)\n  REVISION cccccccccccc", "STATE running", "HEALTH healthy", "DURATION 2s", "DURATION 5ms")
@@ -62,7 +62,7 @@ func TestHistoryAfterRollback(t *testing.T) {
 		Entries []look.Deployment
 		Next    []suggestion
 	}
-	if code := historyResult(env, true, "web", entries); code != exitDone || diag.Len() != 0 ||
+	if code := historyResult(env, true, "app", "web", entries); code != exitDone || diag.Len() != 0 ||
 		json.Unmarshal(out.Bytes(), &result) != nil || len(result.Entries) != 2 || result.Entries[0].Outcome != recovery.Restored ||
 		result.Entries[0].AttemptedDigest != entries[0].AttemptedDigest || result.Entries[0].VerifiedDigest != entries[0].VerifiedDigest ||
 		result.Entries[0].ContainerRevision != entries[0].ContainerRevision || len(result.Next) != 1 || result.Next[0] != inspectRelease("web") {
@@ -79,7 +79,7 @@ func TestHistorySuggestions(t *testing.T) {
 		{[]look.Deployment{{Outcome: recovery.Failed}}, "hive diagnose --app web"},
 	} {
 		var out, diag bytes.Buffer
-		if code := historyResult(Env{Stdout: &out, Stderr: &diag}, false, "web", tc.entries); code != exitDone || diag.Len() != 0 ||
+		if code := historyResult(Env{Stdout: &out, Stderr: &diag}, false, "app", "web", tc.entries); code != exitDone || diag.Len() != 0 ||
 			!strings.Contains(out.String(), ".\n  "+tc.command+"\n") {
 			t.Fatal(code, out.String(), diag.String())
 		}

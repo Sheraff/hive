@@ -40,13 +40,14 @@ type Env struct {
 	State                    state.Reader
 	Machine                  execute.Machine
 	Root                     bool
-	VolumeAbsent             func(zone string, uid int, name string) error
+	VolumeAbsent             func(zone string, uid int, names []string) error
 	Checks                   func(fresh []string, compared *diff.Result) (look.Report, error)
 }
 
 // Request describes an apply. Config is valid only for a preview.
 type Request struct {
-	Config, Scope, NewVolume          string
+	Config, Scope                     string
+	NewVolumes                        []string
 	DryRun, NoDNSCheck, JSON, Refresh bool
 	changes                           bool
 }

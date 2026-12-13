@@ -208,8 +208,8 @@ func (s *applyResult) failureAdvice(o Request) {
 				break
 			}
 		}
-		if o.NewVolume != "" && s.Guard != nil && s.Guard.VolumeApp != "" {
-			s.Next = append(s.Next, look.Suggestion{Purpose: "Check whether this attempt created " + o.NewVolume + " before retrying.", Command: "hive storage --app " + s.Guard.VolumeApp + " --live"})
+		if len(o.NewVolumes) > 0 && s.Guard != nil && s.Guard.VolumeApp != "" {
+			s.Next = append(s.Next, look.Suggestion{Purpose: "Check whether this attempt created " + strings.Join(o.NewVolumes, ", ") + " before retrying.", Command: "hive storage --app " + s.Guard.VolumeApp + " --live"})
 		}
 		s.Next = append(s.Next, o.review("Review the remaining changes before retrying."))
 	}
@@ -225,8 +225,8 @@ func (o Request) ScopeFlags() string {
 	if o.Refresh {
 		flags += " --refresh"
 	}
-	if o.NewVolume != "" {
-		flags += " --require-new-volume " + o.NewVolume
+	for _, name := range o.NewVolumes {
+		flags += " --require-new-volume " + name
 	}
 	return flags
 }
@@ -284,9 +284,6 @@ func applyForReal(env Env, o Request, summary *applyResult) int {
 	if err != nil {
 		return refuse([]string{err.Error()})
 	}
-	if summary.Guard != nil {
-		summary.Guard.NewVolume = o.NewVolume
-	}
 	if summary.Guard != nil && !summary.Guard.Allowed {
 		return refuse([]string{summary.Guard.reason()})
 	}
@@ -301,7 +298,7 @@ func applyForReal(env Env, o Request, summary *applyResult) int {
 	if len(verdict.Refusals) > 0 {
 		return refuse(verdict.Refusals)
 	}
-	if err := summary.Guard.requireAbsent(env, m.Desired, o.NewVolume); err != nil {
+	if err := summary.Guard.requireAbsent(env, m.Desired, o.NewVolumes...); err != nil {
 		return refuse([]string{err.Error()})
 	}
 

@@ -57,6 +57,42 @@ func TestTargetUsage(t *testing.T) {
 	}
 }
 
+func TestInspectionTargets(t *testing.T) {
+	// Even when a zone has the same name as an app, a mixed request
+	// must never silently select one or expand to the whole machine.
+	for _, verb := range []string{"status", "storage", "ports", "list", "logs", "history", "wait", "diagnose", "release status"} {
+		for _, flags := range []string{"--app shared --zone shared", "--zone shared --app shared"} {
+			out, diag, code := runEnv(t, Env{}, strings.Fields(verb+" "+flags)...)
+			if code != exitUsage || out != "" || !strings.Contains(diag, "--app APP") || !strings.Contains(diag, "--zone ZONE") {
+				t.Errorf("%s %s: %d %q %q", verb, flags, code, out, diag)
+			}
+		}
+	}
+}
+
+func TestVolumeNameOrder(t *testing.T) {
+	for _, args := range []string{
+		"--volume-name data --volume /state",
+		"--volume /state --volume-name=data",
+		"--volume /state --env TZ=UTC --volume-name data",
+	} {
+		o, err := parse(strings.Fields("new " + args))
+		if err != nil || len(o.app.volumes) != 1 || o.app.volumes[0].Name != "data" || o.app.volumes[0].Target != "/state" {
+			t.Errorf("%s: %v %v", args, o.app.volumes, err)
+		}
+	}
+	for _, args := range []string{
+		"--volume-name data --volume /state --volume /assets",
+		"--volume /state --volume /assets --volume-name data --volume-name art",
+		"--volume /state --volume-name data --volume /assets --volume-name --dry-run",
+	} {
+		out, diag, code := runEnv(t, Env{}, strings.Fields("new --app reader --zone shared --image registry.test/reader:main --port 8080 "+args)...)
+		if code != exitUsage || out != "" || !strings.Contains(diag, "--volume-name") {
+			t.Errorf("%s: %d %s %s", args, code, out, diag)
+		}
+	}
+}
+
 func TestSeparateOwnerHelp(t *testing.T) {
 	for _, page := range []string{helpStart, helpMain, helpRelease, helpReleaseUpdate, helpNew, helpApply, helpValidate} {
 		for _, hidden := range []string{"--offline", "--signal", "hive serve", "select-release", "hive probe"} {

@@ -75,7 +75,7 @@ type Server struct {
 	// Log is where the service says who asked for what.
 	Log         *log.Logger
 	Now         func() time.Time
-	ReadHistory func(prefix string, limit int) (string, error)
+	ReadHistory func(pattern string, limit int) (string, error)
 	// UsersFor is how long the machine's lists of users and groups are
 	// kept between requests (accounts). Zero: they are read every time.
 	UsersFor time.Duration
@@ -296,7 +296,9 @@ func (s *Server) Handler() http.Handler {
 	route("POST", wire.Recovery, rights.Recovery, s.recovery)
 	route("POST", wire.UpdateOnly, rights.Recovery, s.recovery)
 	route("GET", wire.History, rights.History, s.history)
+	route("GET", wire.HistoryZone, rights.History, s.history)
 	route("GET", wire.Logs, rights.Logs, s.logs)
+	route("GET", wire.LogsZone, rights.Logs, s.logs)
 	route("GET", wire.Check, rights.Check, s.check)
 	route("POST", wire.Restart, rights.Restart, s.restart)
 	route("POST", wire.Signal, rights.Update, s.update)

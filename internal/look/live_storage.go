@@ -19,6 +19,7 @@ import (
 // observation of host views. The client adds recognizable declarations.
 type LiveStorage struct {
 	App         string        `json:"app,omitempty"`
+	Zone        string        `json:"zone,omitempty"`
 	Source      string        `json:"source"`
 	Time        time.Time     `json:"time"`
 	Complete    bool          `json:"complete"`
@@ -175,6 +176,11 @@ func missingStorageZone(name string) StorageZone {
 
 // Compare never merges identical volume names from different zones.
 func (s *LiveStorage) Compare(declared Storage) {
+	// Identify an unexplained gap before missing declarations add their
+	// own zone problems. Filtering those zones must not erase the gap.
+	if !s.Complete && s.Problem == "" && s.ViewProblem == "" && !slices.ContainsFunc(s.Zones, func(z StorageZone) bool { return z.Problem != "" }) {
+		s.Problem = "The service reported an incomplete storage inventory."
+	}
 	for _, m := range declared.Mounts {
 		if m.Kind != config.VolumeNamed {
 			continue
@@ -208,6 +214,52 @@ func (s *LiveStorage) Compare(declared Storage) {
 	}
 }
 
+// Keep host-wide problems when excluding other zones' failures.
+func (s *LiveStorage) keepZone(name string, declared bool) bool {
+	i := slices.IndexFunc(s.Zones, func(row StorageZone) bool { return row.Zone == name })
+	if i < 0 {
+		if !declared {
+			return false
+		}
+		s.Complete = false
+		s.Zones = []StorageZone{missingStorageZone(name)}
+		return true
+	}
+	only := s.Zones[i]
+	s.Complete = only.Problem == "" && s.Problem == "" && s.ViewProblem == ""
+	s.Zones = []StorageZone{only}
+	return true
+}
+
+// ForZone keeps every named volume, even in a zone no longer declared.
+// View names have no zone. Include all views of each declared app in this
+// zone, including views left mounted after a share was removed.
+func (s *LiveStorage) ForZone(d *plan.Desired, name string) bool {
+	var apps map[string]bool
+	if d != nil {
+		for _, z := range d.Zones {
+			if z.Name == name {
+				apps = map[string]bool{}
+				for _, a := range z.Apps {
+					apps[a.Name] = true
+				}
+				break
+			}
+		}
+	} else if s.ViewProblem == "" {
+		s.ViewProblem = "Cannot match views to a zone without the configuration."
+	}
+	if !s.keepZone(name, apps != nil) {
+		return false
+	}
+	s.Zone = name
+	s.Views = slices.DeleteFunc(s.Views, func(v LiveView) bool {
+		app, _, ok := strings.Cut(v.View, "/")
+		return !ok || !apps[app]
+	})
+	return true
+}
+
 // ForApp keeps declared volumes and those used by a same-named
 // container, even after an edit changes the proposed source. Include
 // every other reference, including consumers in stopped containers. A
@@ -219,19 +271,12 @@ func (s *LiveStorage) ForApp(d *plan.Desired, app string) bool {
 		}
 		s.App = app
 		s.Views = slices.DeleteFunc(s.Views, func(v LiveView) bool { return !strings.HasPrefix(v.View, app+"/") })
-		i := slices.IndexFunc(s.Zones, func(row StorageZone) bool { return row.Zone == z.Name })
-		if i < 0 {
-			s.Complete = false
-			s.Zones = []StorageZone{missingStorageZone(z.Name)}
-			return true
-		}
-		only := s.Zones[i]
+		s.keepZone(z.Name, true)
+		only := &s.Zones[0]
 		only.Volumes = slices.DeleteFunc(only.Volumes, func(v LiveVolume) bool {
 			matches := func(c VolumeUse) bool { return c.Container == app }
 			return !slices.ContainsFunc(v.Claims, matches) && !slices.ContainsFunc(v.References, matches)
 		})
-		s.Zones = []StorageZone{only}
-		s.Complete = only.Problem == "" && s.Problem == "" && s.ViewProblem == ""
 		return true
 	}
 	return false
@@ -274,7 +319,7 @@ func (s LiveStorage) Write(w io.Writer) {
 		if !s.Complete {
 			state, color = "PARTIAL", bad
 		}
-		t.headline(state, cmp.Or(s.App, "HOST"), "Live storage inventory.", color)
+		t.headline(state, cmp.Or(s.App, s.Zone, "HOST"), "Live storage inventory.", color)
 		Section(w, "Named volumes", "Podman")
 	}
 	note := func(text string) { fmt.Fprintln(w, Muted(w, Prose(w, text, 0))) }
@@ -330,6 +375,9 @@ func (s LiveStorage) Write(w io.Writer) {
 		note("Other mounts and open files may still give access.")
 	} else {
 		note("Shared folder views on the host (app/folder). Other mounts and open files may still give access.")
+	}
+	if s.Zone != "" {
+		note("Views follow current app declarations. Use hive storage --live to see views left by removed apps.")
 	}
 	if s.ViewProblem != "" {
 		fmt.Fprintln(w, Warning(w, Prose(w, "UNKNOWN  "+s.ViewProblem, 0)))

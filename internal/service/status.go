@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/proxy"
 	"github.com/Sheraff/hive/internal/recovery"
+	"github.com/Sheraff/hive/internal/zone"
 )
 
 // How long one question to a zone may take.
@@ -110,7 +112,8 @@ func (s *Server) askFor(ctx context.Context, most time.Duration, uid int, silent
 // what each app used since.
 type looker struct {
 	s        *Server
-	diagnose bool // include installed apps outside the config
+	diagnose bool   // include installed apps outside the config
+	zoneName string // limit every sample to this zone
 	// A readiness check needs no stats calls or sampling delay.
 	unmeasured bool
 	// The zones are asked at the same time, so last has a lock.
@@ -135,8 +138,7 @@ func (l *looker) keep(zone string, samples map[string]look.Sample) {
 	l.last[zone] = samples
 }
 
-// look asks every zone of the config, or the zone of one app, and builds
-// the picture.
+// look asks the selected zones and builds the picture.
 func (l *looker) look(ctx context.Context, appName string) (look.Status, error) {
 	m, err := l.snapshot(appName)
 	if err != nil {
@@ -156,6 +158,16 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 			return look.Status{}, err
 		}
 		zones, only = []plan.Zone{*z}, app
+	} else if l.zoneName != "" {
+		// Select after merging installed apps, before entering any zone.
+		i := slices.IndexFunc(zones, func(z plan.Zone) bool { return z.Name == l.zoneName })
+		if i < 0 {
+			if m.configError != "" {
+				return look.Status{}, &problem{http.StatusConflict, fmt.Sprintf("No installed apps found in zone %s. Hive could not load the configuration. See hive validate.", l.zoneName)}
+			}
+			return look.Status{}, &problem{http.StatusNotFound, fmt.Sprintf("There is no zone %s in the configuration or installed apps. See hive status.", l.zoneName)}
+		}
+		zones = zones[i : i+1]
 	}
 
 	answers := map[string]look.ZoneAnswers{}
@@ -226,6 +238,7 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 		of = append(of, zoneOf)
 	}
 	status := look.Build(s.Now(), m.folder, of, answers)
+	status.Zone = l.zoneName
 	if len(releases) > 0 {
 		for _, z := range status.Zones {
 			for i := range z.Apps {
@@ -357,8 +370,14 @@ func (s *Server) detail(ctx context.Context, z *plan.Zone, app *plan.App, target
 // status answers GET /v1/status.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	l := &looker{s: s, diagnose: true, unmeasured: q.Get("stats") == "0"}
-	first, err := l.look(r.Context(), q.Get("app"))
+	app, selected := q.Get("app"), q.Get("zone")
+	if len(q["app"])+len(q["zone"]) > 1 ||
+		q.Has("app") && !zone.ValidName(app) || q.Has("zone") && !zone.ValidName(selected) {
+		fail(w, http.StatusBadRequest, "Status accepts at most one app or zone name.")
+		return
+	}
+	l := &looker{s: s, diagnose: true, zoneName: selected, unmeasured: q.Get("stats") == "0"}
+	first, err := l.look(r.Context(), app)
 	if err != nil {
 		answer(w, err)
 		return
@@ -388,7 +407,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-time.After(interval):
 		}
-		status, err := l.look(r.Context(), q.Get("app"))
+		status, err := l.look(r.Context(), app)
 		if err != nil {
 			// The caller went away, or the config changed under the
 			// watch and has a problem: the stream ends.

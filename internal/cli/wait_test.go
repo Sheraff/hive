@@ -18,6 +18,11 @@ func TestWaitInputs(t *testing.T) {
 		{nil, "requires --app APP"},
 		{[]string{"web", "--revision=1234567"}, "hive wait --app APP"},
 		{[]string{"--app", "web"}, "needs --revision"},
+		{[]string{"--zone", "apps", "--app", "web"}, "Choose one target"},
+		{[]string{"--zone", "apps", "--timeout=0s"}, "positive duration"},
+		{[]string{"--zone", "apps", "--revision=1234567"}, "require --app"},
+		{[]string{"--zone", "apps", "--digest=sha256:" + strings.Repeat("b", 64)}, "require --app"},
+		{[]string{"--zone", "apps", "--release-digest=sha256:" + strings.Repeat("b", 64)}, "require --app"},
 		{[]string{"--app", "web", "--digest=sha256:0123"}, "--digest needs sha256:"},
 		{[]string{"--app", "web", "--release-digest=sha256:0123"}, "hive release status --app web"},
 		{[]string{"--group", "services", "--release-digest=sha256:" + strings.Repeat("b", 64)}, "Unknown option --group"},
@@ -32,6 +37,91 @@ func TestWaitInputs(t *testing.T) {
 		if code != exitUsage || out != "" || !strings.Contains(diag, tc.want) {
 			t.Errorf("%v returned %d, %q, %q, want %q", tc.args, code, out, diag, tc.want)
 		}
+	}
+}
+
+func TestWaitZoneNeedsOneHealthySample(t *testing.T) {
+	first := look.App{Name: "web", State: look.Running, Quadlet: look.QuadletMatching, ImageID: "image", Container: &look.Container{State: "running"}}
+	second := first
+	second.Name = "worker"
+	old := look.App{Name: "removed", Quadlet: look.QuadletInstalled, State: look.Failed}
+	w := zoneWait{Zone: "apps"}
+	snapshot := func(apps ...look.App) look.Status {
+		return look.Status{Zone: w.Zone, Zones: []look.Zone{{Name: w.Zone, State: look.ZoneRunning, Apps: apps}}}
+	}
+	for _, p := range []look.Status{snapshot(), snapshot(old)} {
+		if err := w.observe(p); err == nil || w.Matched {
+			t.Fatal("invalid zone passed", w)
+		}
+	}
+	for _, checks := range [][2]string{{"healthy", "starting"}, {"unhealthy", "healthy"}, {"healthy", ""}} {
+		first.Health, second.Health = checks[0], checks[1]
+		if err := w.observe(snapshot(first, second, old)); err != nil || len(w.Apps) != 2 || w.Matched != (second.Health == "") {
+			t.Fatal(w, err)
+		}
+	}
+}
+
+func TestWaitZoneReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*look.App)
+		ready  bool
+	}{
+		{"healthy", func(a *look.App) { a.Health = "healthy" }, true},
+		{"held", func(a *look.App) { a.Release = &look.Release{Held: true} }, true},
+		{"pending", func(a *look.App) { a.Release = &look.Release{Pending: true} }, false},
+		{"active", func(a *look.App) { a.Release = &look.Release{InProgress: true} }, false},
+		{"recovery", func(a *look.App) { a.Release = &look.Release{RecoveryRequired: true} }, false},
+		{"mismatch", func(a *look.App) { a.Release = &look.Release{Problem: "observed image differs"} }, false},
+		{"missing image", func(a *look.App) { a.ImageID = "" }, false},
+		{"unconfirmed container", func(a *look.App) { a.Container = nil }, false},
+		{"changed file", func(a *look.App) { a.Quadlet = look.QuadletChanged }, false},
+		{"unknown file", func(a *look.App) { a.Quadlet = look.QuadletUnverified }, false},
+		{"unknown health", func(a *look.App) { a.Health = "unknown" }, false},
+		{"stopped", func(a *look.App) { a.State = look.Stopped }, false},
+		{"missing network", func(a *look.App) { a.Network = "zone.network" }, false},
+		{"extra network", func(a *look.App) { a.Container.Networks = []string{"systemd-zone"} }, false},
+		{"isolated", func(a *look.App) { a.Network = "none"; a.Container.Networks = []string{"extra"} }, false},
+		{"member", func(a *look.App) { a.Network = "zone.network"; a.Container.Networks = []string{"systemd-zone"} }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := look.App{State: look.Running, Quadlet: look.QuadletMatching, ImageID: "image", Container: &look.Container{State: "running"}}
+			tc.change(&a)
+			if problem := readinessProblem(a); (problem == "") != tc.ready {
+				t.Fatal(a, problem)
+			}
+		})
+	}
+}
+
+func TestWaitZoneBadFrames(t *testing.T) {
+	for _, body := range []string{
+		`{` + statusHeader + `,"zones":[{"name":"apps","state":"running","apps":[]}]}`,
+		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[]}]}`,
+		`{` + statusHeader + `,"zone":"apps","configError":"private","zones":[{"name":"apps","state":"running","apps":[]}]}`,
+	} {
+		out, diag, code := runEnv(t, statusReply(t, 200, body), "wait", "--zone", "apps", "--json")
+		if code != exitRefused || diag != "" || !strings.Contains(out, `"zone": "apps"`) || strings.Contains(out, "private") || !strings.Contains(out, `"outcome": "refused"`) {
+			t.Fatal(code, out, diag)
+		}
+	}
+}
+
+func TestWaitBuildFromStatus(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	a := look.App{Name: "web", Unit: "web.service", Zone: "apps", State: look.Running, ImageID: "image",
+		Systemd: look.Unit{Active: "active"}, Container: &look.Container{Name: "web", State: "running", ImageID: "image"},
+		Detail: &look.Detail{InspectedState: "running", Revision: sha}}
+	p := look.Status{App: a.Name, Time: time.Now(), Config: "/config", Zones: []look.Zone{{Name: a.Zone, State: look.ZoneRunning, Apps: []look.App{a}}}}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code := runEnv(t, statusReply(t, 200, string(data)), "wait", "--app", "web", "--revision", sha[:7], "--json")
+	var got observation
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &got) != nil || !got.Matched || got.App != "web" || got.Zone != "apps" || got.Revision != sha {
+		t.Fatal(code, out, diag)
 	}
 }
 

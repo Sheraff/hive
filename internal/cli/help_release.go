@@ -22,11 +22,12 @@ Use hive release ACTION --help for requirements and examples.
 Use hive status --app APP to see what is running now.
 `
 
-const helpReleaseStatus = `hive release status --app APP [--json]
+const helpReleaseStatus = `hive release status (--app APP | --zone ZONE) [--json]
 
 Read Hive's saved release record. Check the last verified image, the
 previous one, skipped images, update policy and any unfinished deployment.
-This command does not change the app or test its health.
+With --zone, review all installed apps, including those without a Hive
+update policy. This command does not change apps or test their health.
 
 Compare the saved release with the running container.
   hive status --app APP

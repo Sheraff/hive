@@ -93,20 +93,19 @@ func preview(env Env, o Request) int {
 	}
 	if len(result.Refusals) == 0 {
 		p.Guard, err = o.guardPlan(m.Desired, result)
-		if p.Guard != nil {
-			p.Guard.NewVolume = o.NewVolume
-		}
 		if err == nil && (p.Guard == nil || p.Guard.Allowed) {
-			err = p.Guard.requireAbsent(env, m.Desired, o.NewVolume)
-			if err == nil && o.NewVolume != "" {
-				result.Notes = append(result.Notes, fmt.Sprintf("Volume %s was absent at inspection. Keep --require-new-volume %s on apply to repeat this check.", o.NewVolume, o.NewVolume))
+			err = p.Guard.requireAbsent(env, m.Desired, o.NewVolumes...)
+			if err == nil {
+				for _, name := range o.NewVolumes {
+					result.Notes = append(result.Notes, fmt.Sprintf("Volume %s was absent at inspection. Keep --require-new-volume %s on apply to repeat this check.", name, name))
+				}
 			}
 		}
 		if err != nil {
 			result.Refusals = append(result.Refusals, err.Error())
 		}
 	}
-	if p.Preflight == "passed" && len(result.Refusals) == 0 && len(result.Changes) == 0 && o.NewVolume == "" {
+	if p.Preflight == "passed" && len(result.Refusals) == 0 && len(result.Changes) == 0 && len(o.NewVolumes) == 0 {
 		if zone.ValidName(o.Scope) || strings.HasPrefix(o.Scope, "zone:") {
 			result.Notes = append(result.Notes, "If apply was interrupted, running apps may still use old settings. See hive help rollout for --app APP --refresh.")
 		}

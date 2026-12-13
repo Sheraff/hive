@@ -92,7 +92,7 @@ func TestScaffoldVolume(t *testing.T) {
 		args := []string{"new", "--app", name, "--config", dir, "--zone", "shared", "--image", "registry.example/app:main", "--port", "3000", "--volume", volume}
 		return runEnv(t, env, append(args, extra...)...)
 	}
-	for _, bad := range []string{"", "/", "/tmp/../data", "db:/data", "/srv:/data:rw", "/path\nUser=root", "/%h", "relative"} {
+	for _, bad := range []string{"", "/", "/tmp/../data", "db:/data:rw", "/srv:/data:rw", "/path\nUser=root", "/%h", "relative"} {
 		if _, _, code := run("notes", bad); code != 2 {
 			t.Errorf("unsafe volume %q returned %d", bad, code)
 		}
@@ -123,7 +123,7 @@ func TestScaffoldVolume(t *testing.T) {
 		t.Fatal(code, custom, advice)
 	}
 	out, errout, code := run("notes", "/var/lib/notes", "--dry-run")
-	if code != 0 || !strings.Contains(errout, "reuses") || !strings.Contains(out, "Volume=notes-data:/var/lib/notes\n+User=1000:1000") {
+	if code != 0 || !strings.Contains(errout, "reuses") || !strings.Contains(errout, "--volume-name notes-data") || !strings.Contains(out, "Volume=notes-notes:/var/lib/notes\n+User=1000:1000") {
 		t.Fatalf("preview (%d): %s %s", code, errout, out)
 	}
 	file := filepath.Join(dir, "zones/shared/notes/notes.container")

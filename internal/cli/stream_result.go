@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/Sheraff/hive/internal/look"
@@ -24,6 +25,7 @@ type streamResult struct {
 	}
 	Guard *struct {
 		Target, NewVolume, VolumeApp string
+		NewVolumes                   []string
 		Allowed, Refresh             bool
 	}
 	Checks, Config, Preflight string
@@ -123,12 +125,19 @@ func (r streamResult) matchesApply(q url.Values, preview, ok bool) bool {
 	// request must confirm all safeguards, including a fresh volume.
 	refused := !ok && (preview || r.Outcome == "refused")
 	if g := r.Guard; g != nil {
+		volumes := g.NewVolumes
+		if g.NewVolume != "" {
+			if len(volumes) != 0 {
+				return false
+			}
+			volumes = []string{g.NewVolume}
+		}
 		if scope == "" || g.Target != scope || g.Refresh != (q.Get("intent") == string(wire.ApplyRefresh)) ||
-			g.NewVolume != q.Get("new-volume") || !g.Allowed && !refused {
+			!slices.Equal(volumes, q["new-volume"]) || !g.Allowed && !refused {
 			return false
 		}
 		app, _, _ := strings.Cut(want.Target, "/")
-		if g.NewVolume == "" {
+		if len(volumes) == 0 {
 			app = ""
 		}
 		if g.VolumeApp != app && !(refused && g.VolumeApp == "") {

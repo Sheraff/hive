@@ -22,7 +22,8 @@ func TestNewApp(t *testing.T) {
 
 const (
 	notesDir = configDir + "/zones/apps/notes"
-	newNotes = "owner hive new --app notes --zone apps --image " + registryAt + "/notes:latest --port 8080 --health /version --host notes.hive.test --volume /data"
+	newNotes = "owner hive new --app notes --zone apps --image " + registryAt + "/notes:latest --port 8080 --health /version --host notes.hive.test" +
+		" --volume /cache --volume-name notes-work --volume /data --volume-name notes-data --env TZ=Europe/Paris --env PAGE=40"
 )
 
 func onboardHTTP(t *testing.T, m *machine) {
@@ -40,8 +41,8 @@ func onboardHTTP(t *testing.T, m *machine) {
 	// needs write access to this one zone for the new app.
 	m.must(t, "chown owner:owner "+configDir+"/zones/apps")
 	files := m.must(t, asOwner+newNotes+" --dry-run && test ! -e "+notesDir)
-	testkit.Wants(t, "the proposed files", files, "PublishPort=127.0.0.1:20402:8080", "policy = automatic", "Volume=notes-data:/data", "notes.hive.test", "reverse_proxy 127.0.0.1:20402")
-	testkit.Wants(t, "guarded first deployment", m.must(t, asOwner+newNotes), "hive apply --app notes --require-new-volume notes-data --dry-run")
+	testkit.Wants(t, "the proposed files", files, "PublishPort=127.0.0.1:20402:8080", "policy = automatic", "Volume=notes-work:/cache", "Volume=notes-data:/data", "Environment=TZ=Europe/Paris", "Environment=PAGE=40", "notes.hive.test", "reverse_proxy 127.0.0.1:20402")
+	testkit.Wants(t, "guarded first deployment", m.must(t, asOwner+newNotes), "hive apply --app notes --require-new-volume notes-work --require-new-volume notes-data --dry-run")
 	// The test CA handles .test with no external DNS. Shorten the
 	// startup timeout for the deliberately broken image, keeping the
 	// generated health gate and its full five seconds after readiness.
@@ -49,9 +50,9 @@ func onboardHTTP(t *testing.T, m *machine) {
 owner sed -i '1a\    import site' `+notesDir+`/proxy.caddy
 owner sed -i 's/^TimeoutStartSec=120$/TimeoutStartSec=20/' `+notesDir+`/notes.container
 owner hive validate`)
-	const fresh = "owner hive apply --app notes --require-new-volume notes-data"
+	const fresh = "owner hive apply --app notes --require-new-volume notes-work --require-new-volume notes-data"
 	plan := m.must(t, asOwner+fresh+" --dry-run")
-	testkit.Wants(t, "fresh name", plan, "notes-data was absent", "--require-new-volume notes-data")
+	testkit.Wants(t, "fresh name", plan, "notes-work was absent", "notes-data was absent", "--require-new-volume notes-data")
 	testkit.Wants(t, "the preview", plan, "[target]", "[shared-reload]", "notes.container", "notes.caddy", "notes.service")
 	m.healthy(t, "apps", "one", "two")
 	if m.started(t, "apps", "one") != before {
@@ -69,11 +70,11 @@ owner hive validate`)
 		testkit.Wants(t, "refused data reuse", out, "already exists", `"allowed": false`)
 		wantsNot(t, "no label disclosure", out, "old-data")
 	}
-	m.must(t, "test -z \"$(find /etc/containers/systemd/users -name notes.container)\" && in-zone apps podman volume exists notes-data")
+	m.must(t, "test -z \"$(find /etc/containers/systemd/users -name notes.container)\" && in-zone apps podman volume exists notes-data && ! in-zone apps podman volume exists notes-work")
 	// Pick a new name, leaving the synthetic old volume alone.
 	m.must(t, asOwner+"owner sed -i 's/^Volume=notes-data:/Volume=notes-v2:/' "+notesDir+"/notes.container")
-	const rollout = "owner hive apply --app notes --require-new-volume notes-v2"
-	testkit.Wants(t, "updated draft", m.must(t, asOwner+rollout+" --dry-run --json"), `"newVolume": "notes-v2"`, `"allowed": true`)
+	const rollout = "owner hive apply --app notes --require-new-volume notes-work --require-new-volume notes-v2"
+	testkit.Wants(t, "updated draft", m.must(t, asOwner+rollout+" --dry-run --json"), `"newVolumes": [`, `"notes-work"`, `"notes-v2"`, `"allowed": true`)
 	// A sibling edit between preview and apply must invalidate the guard.
 	const sibling = configDir + "/zones/apps/one/one.container"
 	m.must(t, "cp "+sibling+" /tmp/one.before && echo '# pending' >>"+sibling)
@@ -91,13 +92,19 @@ owner hive validate`)
 	if uid := m.must(t, asOwner+"owner hive shell --app notes -- id -u </dev/null"); uid != "1000" {
 		t.Errorf("notes runs as UID %s", uid)
 	}
+	m.must(t, asOwner+`owner hive shell --app notes -- sh -ec 'test "$TZ" = Europe/Paris && test "$PAGE" = 40 && test -d /cache' </dev/null`)
 	const inventory = asOwner + "owner hive storage --app notes --json"
 	testkit.Wants(t, "declared data", m.must(t, inventory), `"access": "rw"`, `"target": "/data"`, "/volumes/notes-v2/_data")
 	m.must(t, asOwner+"owner hive shell --app notes -- sh -ec 'echo keep-me >/data/marker' </dev/null")
 	if out, code := m.sh(asOwner + rollout + " --dry-run --json"); code != 1 {
 		t.Fatalf("reused freshness assertion: %s", out)
 	}
-	testkit.Wants(t, "original data left alone", m.must(t, asOwner+"owner hive storage --live"), "notes-data", "retained", "notes-v2", "matching")
+	testkit.Wants(t, "original data left alone", m.must(t, asOwner+"owner hive storage --zone apps --live"), "notes-data", "retained", "notes-v2", "notes-work", "matching")
+	testkit.Wants(t, "zone status", m.must(t, asOwner+"owner hive status --zone apps --json"), `"zone": "apps"`, `"name": "notes"`)
+	testkit.Wants(t, "zone readiness", m.must(t, asOwner+"owner hive wait --zone apps --timeout 15s --json"), `"matched": true`)
+	testkit.Wants(t, "zone diagnosis", m.must(t, asOwner+"owner hive diagnose --zone apps --json"), `"app": "notes"`, `"routeState": "skipped"`)
+	testkit.Wants(t, "zone releases", m.must(t, asOwner+"owner hive release status --zone apps --json"), `"app": "notes"`, `"app": "one"`)
+	testkit.Wants(t, "successful host checks", m.must(t, asOwner+"owner hive check --failures --json"), `"failed": 0`, `"checks": []`)
 	m.healthy(t, "apps", "notes", "one", "two")
 	notesVersion(t, m, first)
 	testkit.Wants(t, "structured restart", m.must(t, asOwner+"owner hive restart --app notes --json"), `"outcome": "restarted"`, `"state": "running"`, `"health": "healthy"`)
@@ -147,6 +154,7 @@ func updateHTTP(t *testing.T, m *machine) {
 	history := m.must(t, asOwner+"owner hive history --app notes --json")
 	testkit.Wants(t, "retained across service restart", history, `"outcome": "updated"`, `"outcome": "rolled_back"`, revision)
 	testkit.Wants(t, "sibling update", m.must(t, asOwner+"owner hive history --app one -n1"), "updated")
+	testkit.Wants(t, "zone update history", m.must(t, asOwner+"owner hive history --zone apps --json"), `"app": "one"`, `"app": "notes"`, `"outcome": "rolled_back"`)
 	testkit.Wants(t, "unchanged sibling", m.must(t, asOwner+"owner hive history --app two --json"), `"entries": []`)
 	if value := m.must(t, asOwner+"owner hive shell --app notes -- cat /data/marker </dev/null"); value != "keep-me" {
 		t.Fatalf("marker after update and rollback: %q", value)

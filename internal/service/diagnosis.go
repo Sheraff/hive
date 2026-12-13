@@ -93,6 +93,25 @@ func (s *Server) installedApp(name string) (*plan.Zone, error) {
 	return z, err
 }
 
+// Use installed Quadlets even if the owner is editing the configuration.
+// Never return an empty zone. Logs without any app matches would read the
+// entire user journal.
+func (s *Server) installedTarget(app, selected string) (*plan.Zone, error) {
+	if selected == "" {
+		return s.installedApp(app)
+	}
+	zones, err := s.installed()
+	if err != nil {
+		return nil, err
+	}
+	for i, z := range zones {
+		if z.Name == selected && len(z.Apps) > 0 {
+			return &zones[i], nil
+		}
+	}
+	return nil, &problem{http.StatusNotFound, fmt.Sprintf("No installed apps found in zone %s. See hive status.", selected)}
+}
+
 // A snapshot is local to one look. Only the owner's status command adds
 // installed apps to the picture. Check and restart require the config.
 type snapshot struct {

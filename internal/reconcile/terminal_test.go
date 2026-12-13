@@ -69,7 +69,7 @@ func TestTerminalApply(t *testing.T) {
 	if diag != "" {
 		t.Fatal(diag)
 	}
-	scope := Request{DryRun: true, Scope: "web", NewVolume: "web-data"}
+	scope := Request{DryRun: true, Scope: "web", NewVolumes: []string{"web-data"}}
 	out, diag = terminalPair(t, exitRefused, run(scope, false))
 	testkit.Wants(t, "unrelated changes", out, "31m[outside]", "33m[shared-reload]", "[target]", "web.container")
 	testkit.Wants(t, "refusal", diag, "31mREFUSED", "36mhive apply --app web --require-new-volume web-data --dry-run\x1b[0m")

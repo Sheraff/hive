@@ -3,17 +3,23 @@ package service
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/recovery"
+	"github.com/Sheraff/hive/internal/testkit"
+	"github.com/Sheraff/hive/internal/wire"
 )
 
 func TestRecoveryRights(t *testing.T) {
 	w := start(t)
 	w.grant("sso")
 	w.caller.Store(ssoID)
+	w.dial().send(get(wire.Recovery + "?zone=sso")).head(403)
 	for _, action := range []string{
 		"hold", "resume", "retry", "rollback", "status", "restore", "replace", "retire",
 		"rollback --release-digest sha256:" + strings.Repeat("1", 64),
@@ -73,6 +79,13 @@ func TestFirstInstallProgress(t *testing.T) {
 
 func TestRecoveryRequest(t *testing.T) {
 	for _, test := range []struct{ method, query string }{
+		{"GET", "zone="},
+		{"GET", "zone=../other"},
+		{"GET", "zone=shared&zone=other"},
+		{"GET", "app=one&zone=shared"},
+		{"GET", "zone=shared&action=hold"},
+		{"POST", "zone=shared&action=hold"},
+		{"POST", "app=one&zone=shared&action=hold"},
 		{"GET", "app=one&action=hold"},
 		{"GET", "app=one&app=two"},
 		{"POST", "app=one&action=hold&action=retry"},
@@ -94,6 +107,88 @@ func TestRecoveryRequest(t *testing.T) {
 		if w.Code != 400 {
 			t.Fatalf("%v: %d", test, w.Code)
 		}
+	}
+}
+
+func TestReleaseZoneStatus(t *testing.T) {
+	w := releaseWorld(t, "demo-graph")
+	k := recovery.Key{Zone: "shared", UID: 2000, App: "demo-clock", Source: "registry.example/demo-clock:main"}
+	pending := recovery.Record{Key: k, Version: 1, Held: true, Pending: id(k.App), Attempt: strings.Repeat("a", 32)}
+	pending.Rejected = []recovery.Image{{ID: pending.Pending, Digest: "sha256:" + pending.Pending}}
+	w.set(func(s *Server) { s.Releases = &readyReleases{records: map[recovery.Key]recovery.Record{k: pending}} })
+	w.state.PutFile(plan.QuadletsDir+"/2000/native.container", 0644, 0, 0, []byte("[Container]\nImage=untagged\nEnvironment=VALUE=hidden\n"))
+	if err := os.WriteFile(filepath.Join(w.folder, "zones/shared/demo-clock/hive.conf"), []byte("[broken\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"release", "status", "--zone", "shared"}
+	for _, active := range []bool{false, true} {
+		state, message := "pending", "Recovery required"
+		if active {
+			done := w.server.updates.installing(k.UID, k.App)
+			defer done()
+			state, message = "in_progress", "Wait for it to finish"
+		}
+		out, diag, code := w.hive(args...)
+		if code != 0 || diag != "" || strings.Contains(out, "worker") || strings.Contains(out, "hidden") {
+			t.Fatal(code, out, diag)
+		}
+		testkit.Wants(t, "installed apps", out, "demo-clock", message, "hive release status --app demo-clock", "demo-graph", "manual", "native", "unmanaged")
+		out, diag, code = w.hive(append(args, "--json")...)
+		var got struct {
+			OK                           bool
+			Changed                      *bool
+			Action, Scope, Zone, Outcome string
+			Apps                         []struct {
+				recovery.Result
+				State, PendingDigest string
+			}
+		}
+		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &got) != nil || !got.OK || got.Changed == nil || *got.Changed ||
+			got.Action != "status" || got.Scope != "zone" || got.Zone != "shared" || got.Outcome != "status" || len(got.Apps) != 3 ||
+			!got.Apps[0].Record.Equal(pending) || got.Apps[0].State != state || got.Apps[0].InProgress != active || got.Apps[0].PendingDigest != pending.LastRejectedDigest() ||
+			got.Apps[1].App != "demo-graph" || got.Apps[1].Policy != recovery.Manual || got.Apps[1].State != "settled" ||
+			got.Apps[2].App != "native" || got.Apps[2].State != "unmanaged" || strings.Contains(out, "hidden") {
+			t.Fatal(code, out, diag)
+		}
+	}
+	out, diag, code := w.hive("release", "status", "--zone", "absent", "--json")
+	if code != 1 || diag != "" || !strings.Contains(out, "No installed apps found in zone absent") ||
+		!strings.Contains(out, `"scope": "zone"`) || strings.Contains(out, `"app":`) {
+		t.Fatal(code, out, diag)
+	}
+	if ran := w.zones.commands(); len(ran) != 0 {
+		t.Fatal("reading saved releases ran zone commands", ran)
+	}
+}
+
+func TestReleaseZonePinAndUnknownRecord(t *testing.T) {
+	w := releaseWorld(t)
+	key := recovery.Key{Zone: "shared", UID: 2000, App: "demo-clock"}
+	saved := recovery.Record{Key: key, Version: 1, Current: id(key.App), CurrentDigest: "sha256:" + id(key.App)}
+	saved.Source = "registry.example/demo-clock:main"
+	w.set(func(s *Server) { s.Releases = &readyReleases{records: map[recovery.Key]recovery.Record{key: saved}} })
+	for _, pin := range []string{saved.Pin(), "registry.example/demo-clock@sha256:" + strings.Repeat("0", 64)} {
+		w.state.PutFile(plan.QuadletsDir+"/2000/demo-clock.container", 0644, 0, 0, []byte("[Container]\nImage="+pin+"\n"))
+		out, diag, code := w.hive("release", "status", "--zone=shared", "--json")
+		var got struct {
+			OK      bool
+			Outcome string
+			Apps    []struct{ State, Pin, App, Error string }
+		}
+		if diag != "" || json.Unmarshal([]byte(out), &got) != nil || len(got.Apps) != 2 || got.Apps[1].App != "demo-graph" || got.Apps[1].State != "settled" {
+			t.Fatal(code, out, diag)
+		}
+		if pin == saved.Pin() {
+			if code != 0 || !got.OK || got.Apps[0].State != "pinned" || got.Apps[0].Pin != pin {
+				t.Fatal(code, out)
+			}
+		} else if code != 1 || got.OK || got.Outcome != "failed" || got.Apps[0].State != "unknown" || got.Apps[0].Error == "" {
+			t.Fatal(code, out)
+		}
+	}
+	if out, diag, code := w.hive("release", "status", "--zone=shared"); code != 1 || out != "" ||
+		!strings.Contains(diag, "differs from the saved pin") || !strings.Contains(diag, "demo-graph") {
+		t.Fatal(code, out, diag)
 	}
 }
 

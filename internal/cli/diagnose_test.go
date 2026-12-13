@@ -2,10 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"net"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sheraff/hive/internal/look"
+	"github.com/Sheraff/hive/internal/wire"
 )
 
 func TestDiagnoseArguments(t *testing.T) {
@@ -16,6 +21,7 @@ func TestDiagnoseArguments(t *testing.T) {
 		{"--app", "web", "--path=/", "--host=evil@example.org"}, {"--app", "web", "--path=/", "--host=web.test:8443"},
 		{"--app", "web", "--expect=200"}, {"--app", "web", "--host=foo.test"}, {"--app", "web", "--path=/", "--expect=500"},
 		{"--app", "web", "--path=/", "--expect=2xx"}, {"--app", "web", "--path=/", "--expect=0200"},
+		{"--zone", "apps", "--path=/"}, {"--zone", "apps", "--host=web.test"}, {"--zone", "apps", "--expect=200"},
 	} {
 		if _, _, code := run(t, nil, append([]string{"diagnose"}, args...)...); code != exitUsage {
 			t.Errorf("%v returned %d", args, code)
@@ -25,6 +31,108 @@ func TestDiagnoseArguments(t *testing.T) {
 	var report diagnosis
 	if code != exitRefused || json.Unmarshal([]byte(out), &report) != nil || report.OK || report.App != "web" || len(report.Checks) != 1 {
 		t.Errorf("missing service response %d: %s", code, out)
+	}
+}
+
+func TestDiagnoseZoneRequiresMembership(t *testing.T) {
+	const member = `{"name":"web","zone":"apps","unit":"web.service","state":"failed","systemd":{"active":"failed"}}`
+	for _, body := range []string{
+		statusWeb,
+		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[]}]}`,
+		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[` + member + `,` + member + `]}]}`,
+		`{` + statusHeader + `,"zone":"private","zones":[{"name":"private","state":"running","apps":[]}]}`,
+	} {
+		out, diag, code := runEnv(t, statusReply(t, 200, body), "diagnose", "--zone", "apps", "--json")
+		if code != exitRefused || diag != "" || !strings.Contains(out, `"apps": []`) || !strings.Contains(out, `"ok": false`) ||
+			strings.Contains(out, "private") || strings.Contains(out, "web") {
+			t.Error(code, out, diag)
+		}
+	}
+}
+
+func TestDiagnoseZone(t *testing.T) {
+	for _, tc := range []struct {
+		name, problem string
+	}{
+		{"healthy", ""},
+		{"proxy", "installed file changed"},
+		{"replaced", "no longer confirmed running"},
+		{"moved", "Could not confirm the app"},
+		{"missing", "Could not confirm the app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := filepath.Join(t.TempDir(), "status.sock")
+			ln, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != wire.Status {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				p := look.Status{Time: time.Now(), Config: "/config"}
+				z := look.Zone{Name: "apps", State: look.ZoneRunning}
+				app := func(name string) look.App {
+					return look.App{Name: name, Zone: z.Name, Unit: name + ".service", Quadlet: look.QuadletMatching,
+						State: look.Running, Systemd: look.Unit{Active: "active"}, Container: &look.Container{Name: name, State: "running"}}
+				}
+				switch r.URL.RawQuery {
+				case "stats=0&zone=apps":
+					p.Zone, z.Apps = z.Name, []look.App{app("web"), app("db")}
+				case "app=web&stats=0", "app=db&stats=0":
+					p.App = r.URL.Query().Get("app")
+					a := app(p.App)
+					a.Hostnames = []string{p.App + ".test"}
+					a.Detail = &look.Detail{ProxyChecked: true, InspectedState: "running", Secrets: []string{"private-key"}}
+					if p.App == "web" {
+						switch tc.name {
+						case "proxy":
+							a.Detail.ProxyProblem = tc.problem
+						case "replaced":
+							a.Detail.InspectedState = "exited"
+						case "moved":
+							z.Name, a.Zone, a.Detail.ProxyProblem = "private", "private", "private detail"
+						case "missing":
+							w.WriteHeader(404)
+							json.NewEncoder(w).Encode(wire.Error{Error: "private details"})
+							return
+						}
+					}
+					z.Apps = []look.App{a}
+				default:
+					t.Errorf("unexpected status request %s", r.URL)
+				}
+				p.Zones = []look.Zone{z}
+				json.NewEncoder(w).Encode(p)
+			})}
+			go server.Serve(ln)
+			t.Cleanup(func() { server.Close() })
+
+			env := Env{Socket: socket}
+			out, diag, code := runEnv(t, env, "diagnose", "--zone", "apps", "--json")
+			var result struct {
+				Action, Zone string
+				Apps         []diagnosis
+				OK           bool
+			}
+			wantOK := tc.problem == ""
+			if (code == exitDone) != wantOK || diag != "" || json.Unmarshal([]byte(out), &result) != nil ||
+				result.Action != "diagnose" || result.Zone != "apps" || result.OK != wantOK || len(result.Apps) != 2 ||
+				result.Apps[0].App != "web" || result.Apps[0].OK != wantOK || result.Apps[1].App != "db" || !result.Apps[1].OK ||
+				strings.Contains(out, "private") || !strings.Contains(out, tc.problem) {
+				t.Fatal(code, out, diag)
+			}
+			for _, d := range result.Apps {
+				if d.Zone != "apps" || d.RouteState != "skipped" || d.Route != nil {
+					t.Fatal(d)
+				}
+			}
+			out, diag, code = runEnv(t, env, "diagnose", "--zone", "apps")
+			if (code == exitDone) != wantOK || diag != "" || strings.Count(out, "no HTTPS request") != 2 ||
+				!strings.Contains(out, "apps/web") || !strings.Contains(out, "apps/db") || strings.Contains(out, "private") || !strings.Contains(out, tc.problem) {
+				t.Fatal(code, out, diag)
+			}
+		})
 	}
 }
 

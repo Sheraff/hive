@@ -30,10 +30,10 @@ const helpMain = `hive COMMAND [options]
 
 Inspect
   status       See what is running now
-  diagnose     Check one app and optionally test HTTPS
+  diagnose     Inspect an app or zone, or test one HTTPS route
   logs         Read recent messages
   history      Review past deployments
-  wait         Wait for a specific build to be healthy
+  wait         Wait for one build or a whole zone to be ready
   list         See apps and routes in your configuration
   ports        See assigned ports or find a free one
   storage      Inspect folders and volumes
@@ -54,6 +54,9 @@ Administer
   version      Compare the client and running service
   setup        Install or upgrade Hive
   prune        Delete removed zones and their data
+
+Use --app APP or --zone ZONE to inspect one app or one zone. The commands
+status, list, ports and storage show the whole host if you omit both.
 
 Run hive COMMAND --help for options or hive release --help for all actions.
 Use hive help TOPIC for a guide.
@@ -79,13 +82,14 @@ Hive exits with 0 for success, 1 for failure or refusal, 2 for invalid usage.
 A command run with hive shell returns its own exit code.
 `
 
-const helpStatus = `hive status [--app APP] [--watch [--interval SECONDS]] [--json]
+const helpStatus = `hive status [--app APP | --zone ZONE] [--watch [--interval SECONDS]] [--json]
 
 Show live state, restarts and container health. A successful query can
 still show a failed or missing app. Ports, hostnames and expected networks
 come from your configuration.
 
   --app APP           Include mounts, limits, health output and unit messages
+  --zone ZONE         Show the live table for one zone
   --watch, -w         Refresh every 2 seconds until Ctrl-C
   --interval SECONDS  Choose a watch interval from 0.5 to 3600 seconds
   --plain             Keep earlier samples and use fixed text without color
@@ -99,10 +103,14 @@ Compare the installed app and its routes with your files.
 `
 
 const helpDiagnose = `hive diagnose --app APP [--path /PATH [--host HOST] [--expect CODE]] [--json]
+hive diagnose --zone ZONE [--json]
 
 Check the running or stopped app, its health and whether installed files
 match your configuration. Hive makes no request to the app unless you
 supply --path. A failed check exits with 1.
+
+With --zone, inspect each app in turn, including installed apps missing
+from the configuration. To test a route, select one app with --app.
 
 Test a safe GET path through local Caddy over HTTPS.
   hive diagnose --app APP --path /ready
@@ -117,10 +125,12 @@ Private sites use this host's Tailscale address. Test the response body
 and access from other machines separately.
 `
 
-const helpLogs = `hive logs --app APP [-n LINES] [--since TIME] [-f]
+const helpLogs = `hive logs (--app APP | --zone ZONE) [-n LINES] [--since TIME] [-f]
 
 Read app output from the zone's journal, oldest first. Messages survive
-container replacement until the journal drops them.
+container replacement until the journal drops them. With --zone, Hive
+labels lines by app and combines the installed apps in time order.
+The line limit applies to the combined journal.
 
   -n, --lines LINES  Last 100 by default. Use all for every retained line.
   --since TIME       Start at a journal time such as today or --since=-15m.
@@ -135,13 +145,16 @@ containers go to stderr. For systemd's messages about starts and stops, use
   hive status --app APP
 `
 
-const helpHistory = `hive history --app APP [-n COUNT] [--json]
+const helpHistory = `hive history (--app APP | --zone ZONE) [-n COUNT] [--json]
 
 Read deployment attempts from the service journal, newest first. Each row
 shows the app after the attempt. After an automatic rollback, "tried" is
 the rejected image digest and REVISION belongs to the restored build.
 Use --json for an entries array with full attemptedDigest and
 verifiedDigest values when available.
+
+With --zone, show attempts recorded for that zone, including apps that
+have since moved or been removed. The count applies across all apps.
 
   -n, --lines COUNT  Show 1 to 100 attempts. The default is 20.
 
@@ -156,9 +169,14 @@ leave no entry. Check what is running now with
 
 const helpWait = `hive wait --app APP [--revision SHA] [--digest DIGEST]
           [--release-digest DIGEST] [--timeout DURATION] [--json]
+hive wait --zone ZONE [--timeout DURATION] [--json]
 
-Wait for one build to run and pass its health check, if configured.
-Give at least one identifier. All must match in the same observation.
+With --app, give at least one build identifier. All must match the same
+running container, and its health check must pass if configured.
+
+With --zone, wait until all declared apps are running in the same sample.
+Hive checks installed units, expected networks, health and unfinished
+releases. An empty zone cannot pass. Use --app for build identifiers.
 Waiting never starts an update.
 
   --revision SHA           Git commit from the image's revision label
@@ -178,7 +196,7 @@ or service error exits with 1. On timeout --json includes the last sample
 if available. See hive help rollout to choose the right identifier.
 `
 
-const helpList = `hive list [--zone ZONE] [--config DIR] [--json]
+const helpList = `hive list [--app APP | --zone ZONE] [--config DIR] [--json]
 
 Read declared apps, images, networks, ports and hostnames from your files.
 Use --config DIR to read another folder. Hive does not query running apps.
@@ -195,14 +213,15 @@ Compare the declarations with live state.
   hive status
 `
 
-const helpPorts = `hive ports [--zone ZONE] [--config DIR] [--json]
+const helpPorts = `hive ports [--app APP | --zone ZONE] [--config DIR] [--json]
 hive ports --zone ZONE --next [--config DIR]
 
 Show each zone's block of 100 ports and the assignments in your files.
 Hive checks local accounts when choosing a block for a new zone. Use
 --config DIR to inspect another folder.
 
-Print just the next free port in a zone, without reserving it.
+With --app, show that app's bindings. Free ports depend on all apps in
+the zone. Use --zone with --next to print one without reserving it.
   hive ports --zone ZONE --next
 
 If the block is full, --next exits with 1 and the JSON map shows null
@@ -210,8 +229,8 @@ for next. Publishing on 0.0.0.0 exposes a port to the network. For local
 proxy access use 127.0.0.1. See hive help quadlet for publishing rules.
 `
 
-const helpStorage = `hive storage [--app APP] [--config DIR] [--json]
-hive storage [--app APP] --live [--json]
+const helpStorage = `hive storage [--app APP | --zone ZONE] [--config DIR] [--json]
+hive storage [--app APP | --zone ZONE] --live [--json]
 
 Inspect declared mounts, paths and overlapping claims. Use --config DIR
 to inspect another folder. Add --live to compare this host's files with
@@ -221,7 +240,9 @@ stopped containers. An incomplete inventory exits with 1.
 Check one app before adding a volume or changing a share.
   hive storage --app APP --live
 
-Find retained volumes and views after removing an app.
+With --zone and --live, see all volumes in that zone, including retained
+ones, and views for its declared apps. A view left by a removed app may
+have no known zone. Find all such views across the host with
   hive storage --live
 
 An unclaimed volume may still contain important data. Hive does not read
@@ -229,11 +250,16 @@ the contents or check backups. Removing an app keeps its named volumes.
 Pruning the zone deletes them. See hive help files for storage rules.
 `
 
-const helpCheck = `hive check [--json]
+const helpCheck = `hive check [--failures] [--json]
 
 Test the whole host, including app health, network isolation,
 storage, the web proxy and the update timer. Hive sends network
 requests. Allow a few seconds per zone.
+
+Use --failures to print only problems and the summary. Hive still runs
+every check and uses the same exit code. With --failures --json, the
+checks array lists only failures. The total and failed counts cover
+the full run.
 
 For a narrower check
   hive validate             Check configuration files
@@ -247,7 +273,8 @@ const helpNew = `hive new --app APP --zone ZONE
          (--image IMAGE | --local-image localhost/NAME:TAG)
          ([--port PORT] [--host HOST [--private]] [--health /PATH]
           | --health-command COMMAND)
-         [--volume /DIR [--volume-name NAME]] [--zone-network] [--after APP]
+         [--volume /DIR [--volume-name NAME] | --volume NAME:/DIR]...
+         [--env KEY=VALUE]... [--zone-network] [--after APP]
          [--updates automatic|manual] [--config DIR] [--dry-run] [--json]
 
 Write a new app's files in the configured folder or in --config DIR.
@@ -275,7 +302,21 @@ site use --private and check the requirements in hive help routes.
 For a worker, choose a --health-command that exits 0 only while it can
 do its job. A file or directory on a volume can survive a failed start.
 
-  --volume /DIR   Mount APP-data unless you choose another --volume-name
+Repeat --volume for each directory. The default name uses the last part
+of the path, so /data gets APP-data and /var/cache gets APP-cache.
+To keep the previous default for any path, add --volume-name APP-data.
+With several mounts, put each --volume-name after the path it names.
+These forms are equivalent.
+
+  --volume /data --volume-name records --volume /cache --volume-name temp
+  --volume records:/data --volume temp:/cache
+
+Use --env only for non-secret settings. Values appear in command history,
+previews and files. Use each key once. Values accept ASCII letters,
+digits and _./,:@+=?&- or may be empty. For secrets see hive help files.
+
+  --env PORT=8080 --env TZ=Europe/Paris
+
   --zone-network  Let peers reach each other's listening ports directly
   --after APP     Request startup of another app in this zone first
 
@@ -322,7 +363,7 @@ If you used --config DIR, give the preview the same folder. This comparison
 skips the native checks by nft, Quadlet and Caddy.
 `
 
-const helpApply = `hive apply (--app APP | --share APP/NAME) [--require-new-volume NAME]
+const helpApply = `hive apply (--app APP | --share APP/NAME) [--require-new-volume NAME]...
            [--dry-run [--config DIR] | --no-dns-check] [--json]
 hive apply (--zone ZONE | --all) [--dry-run [--config DIR] | --no-dns-check]
            [--json]
@@ -346,8 +387,9 @@ unexpected actions. Required reloads and dependencies can affect other apps.
 
 After reviewing the configured folder, remove only --dry-run. Keep the
 files and target fixed. For fresh storage, keep --require-new-volume NAME
-on both calls with --app or --share. It checks for other claims and an
-existing volume without reserving the name.
+on both calls with --app or --share. Repeat the flag for every volume
+that must be new. Hive checks each name for other claims and existing
+volumes. It does not reserve names.
 
 --dry-run skips DNS, pulls, startup and live checks. With --config DIR
 it also skips native file checks. Preview the configured folder again

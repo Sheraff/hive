@@ -50,9 +50,9 @@ elif [[ $1 == bridge || $1 == reading || $1 == release ]]; then
     sed -i '/^Image=/a Network=zone.network' "$work/config/zones/shared/demo-graph/demo-graph.container"
 fi
 if [[ $1 == press ]]; then
-    sed -i '/^Image=/a Volume=press-data:/archive:ro' "$work/config/zones/shared/demo-clock/demo-clock.container"
+    sed -i '/^Image=/a Volume=press-jobs:/archive:ro' "$work/config/zones/shared/demo-clock/demo-clock.container"
 elif [[ $1 == reading ]]; then
-    sed -i '/^Image=/a Volume=shelf-data:/archive:ro' "$work/config/zones/shared/demo-clock/demo-clock.container"
+    sed -i '/^Image=/a Volume=shelf-books:/archive:ro' "$work/config/zones/shared/demo-clock/demo-clock.container"
 fi
 if [[ ${HIVE_EXERCISE_TRACE:-} == 1 ]]; then
     (umask 077; touch "$work/.exercise-commands")

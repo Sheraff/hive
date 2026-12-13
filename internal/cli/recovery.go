@@ -19,9 +19,14 @@ func releaseCommand(verb string) func(Env, options, []string) int {
 		if verb == "recovery" {
 			action = "status"
 		}
-		app, ok := oneApp(env, "release "+action, rest)
-		if !ok {
-			return exitUsage
+		zoneStatus := action == "status" && o.app.zone != ""
+		var app string
+		if !zoneStatus {
+			var ok bool
+			app, ok = oneApp(env, "release "+action, rest)
+			if !ok {
+				return exitUsage
+			}
 		}
 		if o.releaseDigest != "" && ((verb != "rollback" && verb != "retry") || !recovery.ValidDigest(o.releaseDigest)) {
 			return usage(env, "Give the full sha256: release digest shown by hive release status --app "+app+".")
@@ -48,9 +53,21 @@ func releaseCommand(verb string) func(Env, options, []string) int {
 			q.Set("action", operation)
 		}
 		var r recovery.Result
-		err := c.JSON(context.Background(), method, path, q, &r)
-		if err == nil && (!releaseAnswer(r, operation, app) || o.releaseDigest != "" && r.OK && r.CurrentDigest != o.releaseDigest) {
-			err = errors.New("Unexpected release response.")
+		var err error
+		if zoneStatus {
+			var results []recovery.Result
+			err = c.JSON(context.Background(), method, path, url.Values{"zone": {o.app.zone}}, &results)
+			if err == nil {
+				if releaseZoneAnswer(results, o.app.zone) {
+					return reportReleaseZone(env, o, results)
+				}
+				err = errors.New("Unexpected zone release response. Check hive version --service.")
+			}
+		} else {
+			err = c.JSON(context.Background(), method, path, q, &r)
+			if err == nil && (!releaseAnswer(r, operation, app) || o.releaseDigest != "" && r.OK && r.CurrentDigest != o.releaseDigest) {
+				err = errors.New("Unexpected release response.")
+			}
 		}
 		if err != nil {
 			if refused, ok := errors.AsType[*client.Refused](err); ok && refused.Status >= 400 && refused.Status < 500 {
@@ -59,6 +76,10 @@ func releaseCommand(verb string) func(Env, options, []string) int {
 						suggestion{"Compare client and service versions for single-app update support.", "hive version --service"})
 				}
 				return releaseError(env, o, app, action, "refused", err)
+			}
+			if zoneStatus {
+				return releaseError(env, o, app, action, "unknown", err,
+					suggestion{"Check which apps are running in this zone.", "hive status --zone " + o.app.zone})
 			}
 			if method == "GET" {
 				return releaseError(env, o, app, action, "unknown", err, inspectApp(app))
@@ -86,6 +107,10 @@ func releaseCommand(verb string) func(Env, options, []string) int {
 
 // Without a valid response there is no record, zone or hold to report.
 func releaseError(env Env, o options, app, action, outcome string, err error, next ...suggestion) int {
+	scope, target := "app", app
+	if action == "status" && o.app.zone != "" {
+		scope, target = "zone", o.app.zone
+	}
 	message := "Hive refused the " + action + " request. No changes were made."
 	if outcome == "unknown" {
 		message = "Hive could not confirm the " + action + " outcome. The operation may still be running."
@@ -94,7 +119,7 @@ func releaseError(env Env, o options, app, action, outcome string, err error, ne
 		}
 	}
 	if o.json {
-		reply := map[string]any{"ok": false, "app": app, "scope": "app", "action": action, "outcome": outcome, "state": "unknown", "error": err.Error(), "message": message}
+		reply := map[string]any{"ok": false, scope: target, "scope": scope, "action": action, "outcome": outcome, "state": "unknown", "error": err.Error(), "message": message}
 		if action == "update" {
 			reply["intent"] = "owner_trial"
 		}
@@ -112,7 +137,7 @@ func releaseError(env Env, o options, app, action, outcome string, err error, ne
 		}
 		document(env, reply)
 	} else {
-		look.Headline(env.Stderr, strings.ToUpper(outcome), app, message)
+		look.Headline(env.Stderr, strings.ToUpper(outcome), target, message)
 		fmt.Fprintf(env.Stderr, "\n%s\n", look.Bad(env.Stderr, err.Error()))
 		printSuggestions(env.Stderr, next)
 	}

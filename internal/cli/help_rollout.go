@@ -51,8 +51,9 @@ Choose the smallest target that covers the intended change
 Require fresh storage
   Podman can reuse a retained volume. Before a first start, review volumes
   and claims across the host using hive storage --live. With --app or
-  --share, require one declared name to be unclaimed by other apps in the
-  same zone and absent from Podman. Check its absence again on apply.
+  --share, repeat --require-new-volume for each name that must be fresh.
+  Each must be declared by this app, unclaimed by other apps in the
+  same zone and absent from Podman. Keep every flag on both calls.
 
   hive apply --app APP --require-new-volume NAME --dry-run
   hive apply --app APP --require-new-volume NAME

@@ -122,7 +122,8 @@ func validate(env Env, o options, rest []string) int {
 func printPortBlock(t look.Terminal, z ports.Zone) {
 	look.Section(t, z.Name, look.Prose(t, z.Account(), 2))
 	fields := [][2]string{{"block", fmt.Sprintf("%d-%d", z.First, z.Last)}}
-	for _, used := range z.Used {
+	bindings := z.Bindings()
+	for _, used := range bindings {
 		address := config.LocalAddress
 		if used.Open {
 			address = config.OpenAddress
@@ -133,8 +134,8 @@ func printPortBlock(t look.Terminal, z ports.Zone) {
 		}
 		fields = append(fields, [2]string{used.App, mapping})
 	}
-	if len(z.Used) == 0 {
-		fields = append(fields, [2]string{"published", look.Muted(t, "nothing is published")})
+	if len(bindings) == 0 {
+		fields = append(fields, [2]string{"published", look.Muted(t, z.EmptyMessage())})
 	}
 	free := look.Warning(t, "none, the block is full")
 	if next, ok := z.Next(); ok {
@@ -151,20 +152,24 @@ type portBlock struct {
 	Used  []ports.Used `json:"used"`
 }
 
-func portJSON(env Env, zones []ports.Zone, asked string, offline bool) int {
+func portJSON(env Env, zones []ports.Zone, asked string, o options) int {
 	blocks := []portBlock{}
 	for _, z := range zones {
 		if asked != "" && z.Name != asked {
 			continue
 		}
-		b := portBlock{Name: z.Name, First: z.First, Last: z.Last, Used: append([]ports.Used{}, z.Used...)}
+		z.App = o.appName
+		b := portBlock{Name: z.Name, First: z.First, Last: z.Last, Used: z.Bindings()}
 		if port, ok := z.Next(); ok {
 			b.Next = &port
 		}
 		blocks = append(blocks, b)
 	}
 	data := map[string]any{"zones": blocks}
-	if offline {
+	if o.appName != "" {
+		data["app"] = o.appName
+	}
+	if o.offline {
 		data["offline"] = true
 		data["notes"] = []string{offlinePorts}
 	}

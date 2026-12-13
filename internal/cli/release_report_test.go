@@ -82,6 +82,49 @@ func TestReleaseStatusChoices(t *testing.T) {
 	}
 }
 
+func TestReleaseZoneSelectors(t *testing.T) {
+	for _, line := range []string{
+		"status", "status apps", "status --all", "status --zone apps --app notes",
+		"status --zone apps --zone second", "status --zone apps extra", "status --zone ../apps",
+		"rollback --zone apps", "restore --zone apps", "replace --zone apps", "retire --zone apps",
+		"resume --zone apps", "retry --zone apps", "hold --zone apps",
+	} {
+		args := append([]string{"release", "--json"}, strings.Fields(line)...)
+		out, diag, code := runEnv(t, Env{}, args...)
+		if code != exitUsage || diag != "" || !strings.Contains(out, "invalid_arguments") {
+			t.Errorf("%s returned %d, %s %s", line, code, out, diag)
+		}
+	}
+}
+
+func TestReleaseZoneRefusesUnrelatedReplies(t *testing.T) {
+	saved := releaseFixture()
+	other, mismatched, invalid := saved, saved, saved
+	other.Zone, other.App = "elsewhere", "hidden"
+	mismatched.App, mismatched.UID = "hidden", saved.UID+1
+	invalid.App, invalid.Outcome = "hidden", "unmanaged"
+	for _, results := range [][]recovery.Result{
+		nil, {}, {saved, other}, {saved, saved}, {saved, mismatched}, {invalid},
+	} {
+		body, err := json.Marshal(results)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := getReply(t, wire.Recovery, 200, string(body))
+		out, diag, code := runEnv(t, env, "release", "status", "--zone", "apps", "--json")
+		var got struct {
+			OK                   bool
+			Outcome, Scope, Zone string
+			Changed              *bool
+		}
+		if code != exitRefused || diag != "" || json.Unmarshal([]byte(out), &got) != nil || got.OK ||
+			got.Outcome != "unknown" || got.Scope != "zone" || got.Zone != "apps" || got.Changed == nil || *got.Changed ||
+			strings.Contains(out, "hidden") || strings.Contains(out, saved.CurrentDigest) {
+			t.Fatalf("%s returned %d, %s %s", body, code, out, diag)
+		}
+	}
+}
+
 func TestReleaseActionReports(t *testing.T) {
 	r := releaseFixture()
 	r.Held, r.Outcome = true, recovery.Reverted

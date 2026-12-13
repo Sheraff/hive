@@ -96,9 +96,9 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request) {
 }
 
 // A named volume may be anonymous, unused or left behind by a deleted
-// app. Check every name, without checking contents or waking a stopped
-// zone. Nothing supplied by the caller is passed to the zone.
-func (s *Server) volumeAbsent(ctx context.Context, zone string, uid int, name string) error {
+// app. Compare every requested name against one inventory without waking
+// a stopped zone. Nothing supplied by the caller is passed to the zone.
+func (s *Server) volumeAbsent(ctx context.Context, zone string, uid int, names []string) error {
 	users, _, err := s.accounts()
 	if err != nil {
 		return fmt.Errorf("cannot verify the account for zone %s", zone)
@@ -111,8 +111,12 @@ func (s *Server) volumeAbsent(ctx context.Context, zone string, uid int, name st
 		if err != nil || code != 0 {
 			return fmt.Errorf("cannot verify volume names in zone %s. Check hive storage --live", zone)
 		}
+		requested := make(map[string]bool, len(names))
+		for _, name := range names {
+			requested[name] = true
+		}
 		for row := range strings.Lines(out) {
-			if strings.TrimSpace(row) == name {
+			if name := strings.TrimSpace(row); requested[name] {
 				return fmt.Errorf("volume %s already exists in zone %s and may hold data. Review hive storage --live or choose a new --volume-name", name, zone)
 			}
 		}

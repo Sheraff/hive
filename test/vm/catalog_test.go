@@ -62,7 +62,7 @@ func installCatalog(t *testing.T, m *machine) {
 	m.must(t, "mv /tmp/indexer "+appsDir+"/")
 	prior := m.started(t, "apps", "feed")
 	const worker = appsDir + "/indexer/indexer.container"
-	m.must(t, "sed -i 's/^Volume=indexer-data:/Volume=leftover:/' "+worker)
+	m.must(t, "sed -i 's/^Volume=indexer-state:/Volume=leftover:/' "+worker)
 	const probe = indexerScope + " --require-new-volume leftover"
 	plan := m.must(t, asOwner+probe+" --dry-run --json")
 	testkit.Wants(t, "worker with fresh storage", plan, `"volumeApp": "indexer"`, `"newVolume": "leftover"`, `"allowed": true`)
@@ -73,8 +73,8 @@ func installCatalog(t *testing.T, m *machine) {
 	if prior != m.started(t, "apps", "feed") {
 		t.Fatal("volume refusal restarted the feed")
 	}
-	m.must(t, "test -z \"$(find /etc/containers/systemd/users -name indexer.container)\" && sed -i 's/^Volume=leftover:/Volume=indexer-data:/' "+worker)
-	const rollout = indexerScope + " --require-new-volume indexer-data"
+	m.must(t, "test -z \"$(find /etc/containers/systemd/users -name indexer.container)\" && sed -i 's/^Volume=leftover:/Volume=indexer-state:/' "+worker)
+	const rollout = indexerScope + " --require-new-volume indexer-state"
 	m.must(t, asOwner+rollout+" --dry-run && "+rollout)
 	m.must(t, "in-zone apps podman volume exists leftover")
 	if prior != m.started(t, "apps", "feed") {
@@ -191,5 +191,5 @@ func removeCatalog(t *testing.T, m *machine) {
 	if before != m.started(t, "apps", "one") {
 		t.Fatal("removal restarted a sibling")
 	}
-	m.must(t, "in-zone apps podman volume exists indexer-data && ! in-zone apps podman network exists systemd-zone")
+	m.must(t, "in-zone apps podman volume exists indexer-state && ! in-zone apps podman network exists systemd-zone")
 }

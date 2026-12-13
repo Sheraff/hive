@@ -59,14 +59,14 @@ hive new --app indexer --zone apps --zone-network --after feed \
   --volume /state
 hive validate
 hive storage --app indexer --live
-hive apply --app indexer --dry-run --require-new-volume indexer-data
+hive apply --app indexer --dry-run --require-new-volume indexer-state
 ```
 
 Check the whole plan and make sure the volume is absent. Keep the
 reviewed checkout fixed. Use both guards for the first apply.
 
 ```sh
-hive apply --app indexer --require-new-volume indexer-data
+hive apply --app indexer --require-new-volume indexer-state
 hive status --app indexer
 hive shell --app feed -- wget -qO- http://127.0.0.1:8080/version
 hive shell --app indexer -- cat /state/version

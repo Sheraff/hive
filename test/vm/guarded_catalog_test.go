@@ -35,7 +35,7 @@ func checkViews(t *testing.T, m *machine) {
 		t.Fatalf("expected a readable marker, got %q", got)
 	}
 	testkit.Wants(t, "read-only feed", m.refusedInApp(t, "apps/feed", "touch /archive/write"), "Read-only file system")
-	testkit.Wants(t, "live storage", m.must(t, asOwner+"owner hive storage --app indexer --live --json"), "indexer-data", `"comparison": "matching"`)
+	testkit.Wants(t, "live storage", m.must(t, asOwner+"owner hive storage --app indexer --live --json"), "indexer-state", `"comparison": "matching"`)
 }
 func rollCatalog(t *testing.T, m *machine) {
 	m.clearOfTick(t, 150)

@@ -18,6 +18,7 @@ type Listing struct {
 	PortsProvisional  bool         `json:"portsProvisional"`  // no local account check
 	HostnamesComplete bool         `json:"hostnamesComplete"` // Caddy read all sites without problems
 	Config            string       `json:"config"`            // the config folder
+	App               string       `json:"app,omitempty"`
 	Zones             []ListedZone `json:"zones"`
 	// Notes say what could not be shown, when something could not.
 	Notes []string `json:"notes,omitempty"`

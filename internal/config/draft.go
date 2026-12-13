@@ -2,14 +2,23 @@ package config
 
 import (
 	"fmt"
+	"strings"
 )
+
+// DraftVolume pairs a named volume with its mount point in the container.
+type DraftVolume struct {
+	Name   string `json:"name"`
+	Target string `json:"target"`
+}
 
 // DraftContainer renders the standard Quadlet for hive new.
 type DraftContainer struct {
-	Name, Image            string
-	Publish, Check, Volume string
-	After                  string
-	Network                bool
+	Name, Image    string
+	Publish, Check string
+	Volumes        []DraftVolume
+	Environment    []string
+	After          string
+	Network        bool
 }
 
 func (d DraftContainer) Render() string {
@@ -20,7 +29,14 @@ func (d DraftContainer) Render() string {
 	if d.Network {
 		network = "Network=" + NetworkFile + "\n"
 	}
-	return fmt.Sprintf(containerTemplate, d.Name, d.Image, d.Publish, d.Check, d.Volume, order, network)
+	var options strings.Builder
+	for _, v := range d.Volumes {
+		fmt.Fprintf(&options, "Volume=%s:%s\n", v.Name, v.Target)
+	}
+	for _, assignment := range d.Environment {
+		fmt.Fprintf(&options, "Environment=%s\n", assignment)
+	}
+	return fmt.Sprintf(containerTemplate, d.Name, d.Image, d.Publish, d.Check, options.String(), order, network)
 }
 
 const containerTemplate = `[Unit]

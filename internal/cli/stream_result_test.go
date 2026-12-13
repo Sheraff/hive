@@ -81,6 +81,8 @@ func TestStreamedApplySafeguards(t *testing.T) {
 	all := url.Values{"intent": {"all"}}
 	const fresh = `{"scope":"share","target":"web/docs","guard":{"target":"share:web/docs","allowed":true,"newVolume":"store","volumeApp":"web"},"ok":true,"outcome":"applied","checks":"passed"}`
 	const preview = `{"scope":"app","target":"web","guard":{"target":"web","allowed":true},"preflight":"passed","refusals":[],"changes":[]}`
+	many := url.Values{"intent": {"fresh"}, "scope": {"share:web/docs"}, "new-volume": {"store", "index"}}
+	both := strings.Replace(fresh, `"newVolume":"store"`, `"newVolumes":["store","index"]`, 1)
 	const zonePreview = `{"scope":"zone","target":"web","guard":{"target":"zone:web","allowed":true},"preflight":"passed","refusals":[],"changes":[]}`
 	for _, tc := range []struct {
 		path  string
@@ -90,6 +92,10 @@ func TestStreamedApplySafeguards(t *testing.T) {
 		valid bool
 	}{
 		{wire.Apply, share, 0, fresh, true},
+		{wire.Apply, many, 0, both, true},
+		{wire.Apply, many, 0, fresh, false},
+		{wire.Apply, share, 0, both, false},
+		{wire.Apply, many, 0, strings.Replace(both, "index", "other", 1), false},
 		{wire.Apply, share, 0, strings.Replace(fresh, "store", "other", 1), false},
 		{wire.Apply, share, 0, strings.Replace(fresh, "share:web/docs", "share:web/other", 1), false},
 		{wire.Apply, share, 0, strings.Replace(fresh, `"volumeApp":"web"`, `"volumeApp":"other"`, 1), false},

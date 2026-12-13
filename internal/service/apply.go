@@ -32,8 +32,8 @@ func (s *Server) host(ctx context.Context, out *stream) reconcile.Env {
 		State:        s.State,
 		Machine:      whileCalled{Machine: changer, ctx: ctx},
 		Root:         true,
-		VolumeAbsent: func(zone string, uid int, name string) error {
-			return s.volumeAbsent(ctx, zone, uid, name)
+		VolumeAbsent: func(zone string, uid int, names []string) error {
+			return s.volumeAbsent(ctx, zone, uid, names)
 		},
 		// "hive apply" ends with the checks of "hive check".
 		Checks: func(fresh []string, compared *diff.Result) (look.Report, error) {
@@ -49,7 +49,19 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	for key, values := range q {
 		valid := len(values) == 1 && values[0] != ""
 		switch key {
-		case "intent", "scope", "new-volume", "config":
+		case "intent", "scope", "config":
+		case "new-volume":
+			// Only the fresh intent accepts any names. Older services
+			// refuse repeated parameters before planning a change.
+			seen := make(map[string]bool)
+			valid = len(values) > 0
+			for _, name := range values {
+				if seen[name] || !config.ValidNewVolume(name) {
+					valid = false
+					break
+				}
+				seen[name] = true
+			}
 		case wire.JSON, wire.NoDNSCheck:
 			valid = valid && values[0] == "1"
 		default:
@@ -62,7 +74,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	req := reconcile.Request{
 		DryRun: r.URL.Path != wire.Apply, JSON: q.Has(wire.JSON), NoDNSCheck: q.Has(wire.NoDNSCheck),
-		Config: q.Get("config"), Scope: q.Get("scope"), NewVolume: q.Get("new-volume"),
+		Config: q.Get("config"), Scope: q.Get("scope"), NewVolumes: q["new-volume"],
 	}
 	switch {
 	case req.Config != "" && !req.DryRun:
@@ -78,14 +90,14 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	valid := false
 	switch wire.ApplyIntent(q.Get("intent")) {
 	case wire.ApplyAll:
-		valid = req.Scope == "" && req.NewVolume == ""
+		valid = req.Scope == "" && len(req.NewVolumes) == 0
 	case wire.ApplyScoped:
-		valid = reconcile.ValidScope(req.Scope) && req.NewVolume == ""
+		valid = reconcile.ValidScope(req.Scope) && len(req.NewVolumes) == 0
 	case wire.ApplyFresh:
-		valid = reconcile.ValidVolumeScope(req.Scope) && config.ValidNewVolume(req.NewVolume)
+		valid = reconcile.ValidVolumeScope(req.Scope) && len(req.NewVolumes) > 0
 	case wire.ApplyRefresh:
 		req.Refresh = true
-		valid = zone.ValidName(req.Scope) && req.NewVolume == "" && req.Config == "" && !req.NoDNSCheck
+		valid = zone.ValidName(req.Scope) && len(req.NewVolumes) == 0 && req.Config == "" && !req.NoDNSCheck
 	}
 	if !valid {
 		fail(w, http.StatusBadRequest, "Expected all, scoped, fresh or refresh intent with its exact guard options.")

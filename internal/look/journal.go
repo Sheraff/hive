@@ -9,15 +9,20 @@ import (
 	"time"
 )
 
-// JournalFields is what the service asks the journal for
-// ("journalctl -o json --output-fields="): an entry also carries the whole
-// command line of the process that wrote it.
-const JournalFields = "MESSAGE,PRIORITY,CONTAINER_ID,SYSLOG_IDENTIFIER"
+// Limit journalctl --output-fields to the information we display. A full
+// entry also carries the command line of the process that wrote it.
+const (
+	outputFields      = "MESSAGE,PRIORITY,CONTAINER_ID"
+	JournalFields     = outputFields + ",SYSLOG_IDENTIFIER"
+	ZoneJournalFields = outputFields + ",CONTAINER_NAME"
+)
 
 // LogLine is one entry of the journal.
 type LogLine struct {
 	Time int64  `json:"time"` // microseconds since 1970
 	Text string `json:"text"`
+	// Only zone logs request CONTAINER_NAME to distinguish apps.
+	App string `json:"-"`
 	// Err says that the app wrote the line to its error output.
 	Err bool `json:"err,omitempty"`
 	// Container is the short ID of the container that wrote it; empty for
@@ -32,6 +37,7 @@ func ParseLogLine(line string) (LogLine, error) {
 	var raw struct {
 		Message   json.RawMessage `json:"MESSAGE"`
 		Priority  string          `json:"PRIORITY"`
+		App       string          `json:"CONTAINER_NAME"`
 		Container string          `json:"CONTAINER_ID"`
 		By        string          `json:"SYSLOG_IDENTIFIER"`
 		Time      string          `json:"__REALTIME_TIMESTAMP"`
@@ -39,7 +45,7 @@ func ParseLogLine(line string) (LogLine, error) {
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		return LogLine{}, fmt.Errorf("an entry of the journal cannot be read: %w", err)
 	}
-	out := LogLine{Container: raw.Container}
+	out := LogLine{App: raw.App, Container: raw.Container}
 	out.Time, _ = strconv.ParseInt(raw.Time, 10, 64)
 	// The journal gives a message as text, or as a list of bytes when it
 	// is not valid UTF-8.
@@ -84,11 +90,13 @@ func (l LogLine) Format(where *time.Location) string {
 
 func (l LogLine) format(w io.Writer, where *time.Location) string {
 	when := time.UnixMicro(l.Time).In(where).Format("2006-01-02 15:04:05")
-	text := l.Text
-	if l.By != "" {
+	label, text := "", l.Text
+	if l.App != "" {
+		label = "[" + l.App + "] "
+	} else if l.By != "" {
 		text = "[" + l.By + "] " + text
 	}
-	return Muted(w, when) + " " + strings.ReplaceAll(text, "\n", "\n                    ")
+	return Muted(w, when) + " " + label + strings.ReplaceAll(text, "\n", "\n                    "+label)
 }
 
 // LostReady reports whether the end of a unit's journal shows Podman's

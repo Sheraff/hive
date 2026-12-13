@@ -56,10 +56,10 @@ func TestRequireAbsent(t *testing.T) {
 	}}
 	calls := 0
 	var problem error
-	env := Env{VolumeAbsent: func(zone string, uid int, name string) error {
+	env := Env{VolumeAbsent: func(zone string, uid int, names []string) error {
 		calls++
-		if zone != "apps" || uid != 2001 || name != "notes-data" {
-			t.Fatalf("wrong query %v %d %v", zone, uid, name)
+		if zone != "apps" || uid != 2001 || !slices.Equal(names, []string{"notes-data"}) {
+			t.Fatalf("wrong query %v %d %v", zone, uid, names)
 		}
 		return problem
 	}}
@@ -74,7 +74,7 @@ func TestRequireAbsent(t *testing.T) {
 			t.Errorf("accepted %v", g)
 		}
 	}
-	if err := fresh().requireAbsent(Env{}, d, "notes-data"); err == nil {
+	if g := fresh(); g.requireAbsent(Env{}, d, "notes-data") == nil || g.Allowed {
 		t.Error("allowed without live check")
 	}
 	sibling := &d.Zones[1].Apps[1]
@@ -87,7 +87,7 @@ func TestRequireAbsent(t *testing.T) {
 	}
 	sibling.Volumes = nil
 	g := fresh()
-	if err := g.requireAbsent(env, d, "notes-data"); err != nil || !g.Allowed || g.NewVolume != "notes-data" || calls != 1 {
+	if err := g.requireAbsent(env, d, "notes-data"); err != nil || !g.Allowed || g.VolumeApp != "notes" || calls != 1 {
 		t.Fatal(g, err, calls)
 	}
 	for _, target := range []string{"share:sibling/books", "share:notes/", "share:notes/../books"} {
@@ -107,9 +107,54 @@ func TestRequireAbsent(t *testing.T) {
 	}
 }
 
+func TestRequireMultipleAbsent(t *testing.T) {
+	first := config.Volume{Kind: config.VolumeNamed, Source: "db", Target: "/db"}
+	second := config.Volume{Kind: config.VolumeNamed, Source: "index", Target: "/index"}
+	d := &plan.Desired{Zones: []plan.Zone{{Name: "apps", UID: 2001, Apps: []plan.App{
+		{Name: "notes", Volumes: []config.Volume{first, second}}, {Name: "other"},
+	}}}}
+	req := Request{Scope: "share:notes/books", NewVolumes: []string{"db", "index"}}
+	for _, tc := range []struct {
+		name              string
+		claimed, retained bool
+		want              []string
+	}{
+		{"second name claimed", true, false, nil},
+		{"second name retained", false, true, []string{"db", "index"}},
+		{"both fresh", false, false, []string{"db", "index"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := &d.Zones[0].Apps[1]
+			other.Volumes = nil
+			if tc.claimed {
+				other.Volumes = []config.Volume{second}
+			}
+			var called []string
+			env := Env{VolumeAbsent: func(zone string, uid int, names []string) error {
+				if called != nil || zone != "apps" || uid != 2001 {
+					t.Fatal("unexpected inventory query", zone, uid, names)
+				}
+				called = names
+				if tc.retained {
+					return errors.New("index already present")
+				}
+				return nil
+			}}
+			g := &guard{Target: req.Scope, Allowed: true}
+			err := g.requireAbsent(env, d, req.NewVolumes...)
+			if g.Allowed != (err == nil) || (err != nil) != (tc.claimed || tc.retained) || !slices.Equal(called, tc.want) {
+				t.Fatal(g, called, err)
+			}
+		})
+	}
+	if got := req.review("Review.").Command; got != "hive apply --share notes/books --require-new-volume db --require-new-volume index --dry-run" {
+		t.Fatal(got)
+	}
+}
+
 func TestScopeHintsKeepVolumeGuard(t *testing.T) {
-	o := Request{Scope: "notes", NewVolume: "notes-data"}
-	g := guard{Target: o.Scope, NewVolume: o.NewVolume}
+	o := Request{Scope: "notes", NewVolumes: []string{"notes-data"}}
+	g := guard{Target: o.Scope, NewVolume: o.NewVolumes[0]}
 	const want = " --app notes --require-new-volume notes-data"
 	if o.ScopeFlags() != want || o.review("Preview.").Command != "hive apply"+want+" --dry-run" {
 		t.Fatal(o.ScopeFlags(), g.reason())

@@ -4,9 +4,12 @@
 //	GET  /v1/version                             buildinfo.Info
 //	GET  /v1/status   ?app= &watch=1 &interval= &stats=0 to skip resource samples   look.Status, as JSON; with watch, one per line
 //	GET  /v1/history  ?app= &lines=              []look.Deployment, latest first
+//	GET  /v1/history/zone ?zone= &lines=         []look.Deployment, latest first
 //	GET  /v1/logs     ?app= &lines= &since= &follow=1   a stream
+//	GET  /v1/logs/zone ?zone= &lines= &since= &follow=1   a stream
 //	GET  /v1/check                                look.Report, as JSON
 //	GET  /v2/recovery ?app=                      recovery.Result (owner)
+//	GET  /v2/recovery ?zone=                     []recovery.Result for installed apps (owner)
 //	POST /v2/recovery ?app= &action=             recovery.Result (owner)
 //	POST /v2/recovery ?app= &action=rollback-to|retry-to &digest=    compare saved target (owner)
 //	POST /v1/restart  ?app=                       a stream
@@ -55,7 +58,9 @@ const (
 	Status        = "/v1/status"
 	Storage       = "/v1/storage"
 	History       = "/v1/history"
+	HistoryZone   = "/v1/history/zone"
 	Logs          = "/v1/logs"
+	LogsZone      = "/v1/logs/zone"
 	Check         = "/v1/check"
 	Recovery      = "/v2/recovery"
 	Restart       = "/v1/restart"

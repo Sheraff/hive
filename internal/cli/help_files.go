@@ -9,13 +9,15 @@ Named volumes
   A volume belongs to a zone. Two apps in that zone can share it. The
   same name in another zone refers to separate data. In the .container
   file, mount a named volume with Volume=NAME:/data under [Container].
-  With hive new, --volume /data defaults to APP-data. Use --volume-name
-  to choose a different name. Removing an app keeps its volumes. Pruning
-  its zone deletes them.
+  With hive new, repeat --volume /DIR to get APP plus a dash and the last
+  part of each path. Use --volume /data --volume-name records or the
+  equivalent --volume records:/data to choose a name. Removing an app
+  keeps its volumes. Pruning its zone deletes them.
 
   hive storage --app APP          Check declared paths and other claims
   hive storage --app APP --live   Compare with Podman and mounted views
-  hive storage --live             Find retained volumes after app removal
+  hive storage --zone ZONE --live  Include unclaimed volumes in one zone
+  hive storage --live             Find views left by removed apps
 
   The app filter includes declared volumes, those referenced by the
   same-named container and views under the app name. Use the full

@@ -23,7 +23,8 @@ type Zone struct {
 	HasFolder   bool
 	Created     bool
 	Provisional bool   // offline draft, no knowledge of host accounts
-	Used        []Used // sorted by port
+	App         string // optional display filter
+	Used        []Used // every binding in the block, sorted by port
 }
 
 // Used is one published port.
@@ -65,6 +66,27 @@ func block(name string, uid int, created map[string]bool) Zone {
 	return Zone{Name: name, User: user, UID: uid, First: first, Last: last, Created: created[user]}
 }
 
+// Bindings filters only the display. Next still sees every port in use.
+func (z Zone) Bindings() []Used {
+	if z.App == "" && z.Used != nil {
+		return z.Used
+	}
+	out := []Used{}
+	for _, u := range z.Used {
+		if u.App == z.App {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (z Zone) EmptyMessage() string {
+	if z.App != "" {
+		return "nothing is published by " + z.App
+	}
+	return "nothing is published"
+}
+
 // Next returns the lowest port of the block that nothing publishes. ok is
 // false when the block is full.
 func (z Zone) Next() (port int, ok bool) {
@@ -83,15 +105,16 @@ func (z Zone) Next() (port int, ok bool) {
 // Write prints one zone's block.
 func Write(w io.Writer, z Zone) {
 	fmt.Fprintf(w, "%s: ports %d-%d (%s)\n", z.Name, z.First, z.Last, z.Account())
-	for _, u := range z.Used {
+	bindings := z.Bindings()
+	for _, u := range bindings {
 		open := ""
 		if u.Open {
 			open = ", open to the network (" + config.OpenAddress + ")"
 		}
 		fmt.Fprintf(w, "  %d  %s, port %d in its container%s\n", u.Port, u.App, u.Container, open)
 	}
-	if len(z.Used) == 0 {
-		fmt.Fprintln(w, "  nothing is published")
+	if len(bindings) == 0 {
+		fmt.Fprintln(w, "  "+z.EmptyMessage())
 	}
 	if next, ok := z.Next(); ok {
 		fmt.Fprintf(w, "  next free: %d\n", next)

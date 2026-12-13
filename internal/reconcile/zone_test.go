@@ -111,7 +111,7 @@ func TestZoneScopeLimits(t *testing.T) {
 			t.Fatal(invalid)
 		}
 	}
-	for _, req := range []Request{{Scope: "zone:absent"}, {Scope: scope, Refresh: true}, {Scope: scope, NewVolume: "web-data"}} {
+	for _, req := range []Request{{Scope: "zone:absent"}, {Scope: scope, Refresh: true}, {Scope: scope, NewVolumes: []string{"web-data"}}} {
 		if _, err := req.guardPlan(d, &diff.Result{}); err == nil {
 			t.Fatal(req)
 		}

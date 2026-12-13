@@ -126,7 +126,7 @@ func TestScopedApply(t *testing.T) {
 	w.usageError("--require-new-volume needs --app", "apply", "--all", "--require-new-volume", "data")
 	w.usageError("--share needs APP/NAME", "apply", "--share", "demo-clock/", "--require-new-volume", "data")
 	w.usageError("--require-new-volume needs one", "apply", "--app", "demo-clock", "--require-new-volume", "../data")
-	w.usageError("--require-new-volume was given twice", "apply", "--app", "demo-clock", "--require-new-volume", "v", "--require-new-volume", "other")
+	w.usageError("--require-new-volume was given twice", "apply", "--app", "demo-clock", "--require-new-volume", "v", "--require-new-volume", "v")
 	w.usageError("--refresh was given twice", "apply", "--app", "demo-clock", "--refresh", "--refresh")
 	w.usageError("--refresh takes no value", "apply", "--app", "demo-clock", "--refresh=false")
 	for _, args := range [][]string{
@@ -187,7 +187,9 @@ func TestApplyIntent(t *testing.T) {
 			"intent=scoped&scope=sso&dryrun=1", "intent=scoped&scope=sso&refresh=1",
 			"intent=scoped&scope=sso&require-new-volume=v", "intent=scoped&scope=sso&new-volume=v",
 			"intent=fresh&new-volume=v", "intent=fresh&scope=sso", "intent=fresh&scope=sso&new-volume=",
-			"intent=fresh&scope=sso&new-volume=bad:name", "intent=fresh&scope=sso&new-volume=v&new-volume=b",
+			"intent=fresh&scope=sso&new-volume=bad:name", "intent=fresh&scope=sso&new-volume=v&new-volume=v",
+			"intent=fresh&scope=sso&new-volume=v&new-volume=", "intent=fresh&scope=sso&new-volume=v&new-volume=bad:name",
+			"intent=scoped&scope=sso&new-volume=v&new-volume=other",
 			"intent=fresh&scope=share:sso/&new-volume=v", "intent=fresh&scope=sso&new-volume=v&dry-run=true",
 			"intent=refresh", "intent=refresh&scope=group:apps", "intent=refresh&scope=share:sso/data",
 			"intent=refresh&scope=sso&scope=sso", "intent=refresh&scope=sso&config=/tmp/draft",

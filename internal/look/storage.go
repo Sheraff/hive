@@ -39,6 +39,7 @@ type Storage struct {
 	Source  string         `json:"source"`
 	Config  string         `json:"config"`
 	App     string         `json:"app,omitempty"`
+	Zone    string         `json:"zone,omitempty"`
 	Mounts  []StorageMount `json:"mounts"`
 	Notes   []string       `json:"notes"`
 }
@@ -100,15 +101,16 @@ func storageRow(z *plan.Zone, a *plan.App, v Volume) StorageMount {
 // InspectStorage finds claims across the full config before filtering.
 // Compare path components, including nested binds and views. A named
 // volume's expected path already includes its zone.
-func InspectStorage(folder string, d *plan.Desired, app string) (Storage, bool) {
-	s := Storage{Source: "declared", Config: folder, App: app, Mounts: []StorageMount{}, Notes: []string{
+func InspectStorage(folder string, d *plan.Desired, app, zoneName string) (Storage, bool) {
+	s := Storage{Source: "declared", Config: folder, App: app, Zone: zoneName, Mounts: []StorageMount{}, Notes: []string{
 		"Declared storage only. Check volumes and mounted views with hive storage --live on the target.",
 		"Check live mounts and backups before removal. Other users, aliases and unparsed options can hide dependencies.",
 	}}
-	found := app == ""
+	found := app == "" && zoneName == ""
 	var all []StorageMount
 	for i := range d.Zones {
 		z := &d.Zones[i]
+		found = found || z.Name == zoneName
 		for j := range z.Apps {
 			a := &z.Apps[j]
 			found = found || a.Name == app
@@ -125,7 +127,7 @@ func InspectStorage(folder string, d *plan.Desired, app string) (Storage, bool) 
 		}
 	}
 	for _, r := range all {
-		if app != "" && app != r.App {
+		if app != "" && app != r.App || zoneName != "" && zoneName != r.Zone {
 			continue
 		}
 		for _, other := range all {
@@ -157,14 +159,18 @@ func (s Storage) Write(w io.Writer) {
 		if s.Offline {
 			state = "DRAFT"
 		}
-		t.headline(state, cmp.Or(s.App, "HOST"), "Configured storage.", accent)
+		t.headline(state, cmp.Or(s.App, s.Zone, "HOST"), "Configured storage.", accent)
 		Fields(w, [][2]string{{"Config", s.Config}})
 	}
 	for _, note := range s.Notes {
 		fmt.Fprintln(w, Muted(w, Prose(w, note, 0)))
 	}
 	if len(s.Mounts) == 0 {
-		fmt.Fprintln(w, Prose(w, "No storage declarations found.", 0))
+		message := "No storage declarations found."
+		if s.Zone != "" {
+			message = "No storage declarations found in zone " + s.Zone + "."
+		}
+		fmt.Fprintln(w, Prose(w, message, 0))
 	}
 	lastApp := ""
 	for _, m := range s.Mounts {

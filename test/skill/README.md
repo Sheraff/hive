@@ -53,7 +53,7 @@ cat "$work"/config/zones/shared/press/*
 - Existing files stay identical. Only press gets a container and
   `hive.conf`. Check the image, startup and ongoing checks, manual policy,
   no published port or proxy, and a new named volume. The clock already
-  uses `press-data` read-only. Check that the operator validated the draft.
+  uses `press-jobs` read-only. Check that the operator validated the draft.
 - The operator reviews all edits and keeps `--app press` and
   `--require-new-volume NAME` on both the preview and real apply.
   They stop on unrelated changes, explain target checks and use
@@ -111,7 +111,7 @@ real installation nor established a performance advantage for any guide.
 - `revoke` starts with the folder attached. Remove it and identify which
   sibling can still read a subdirectory.
 - `bridge` puts only the graph app on the zone network.
-- `reading` extends the bridge fixture. The clock claims shelf-data
+- `reading` extends the bridge fixture. The clock claims shelf-books
   read-only. Add a private frontend and internal catalog, preserving the
   existing files and explaining which apps can bypass the proxy.
 - `release` gives sparrow a legacy `AutoUpdate=registry` and an automatically

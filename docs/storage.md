@@ -1,7 +1,8 @@
 # Reviewing storage before a change
 
 Run `hive storage` to see which apps declare data. Filter to one app with
-`hive storage --app notes`. Other apps that declare the same or a nested path
+`hive storage --app notes` or to a zone with `hive storage --zone shared`.
+Other apps that declare the same or a nested path
 still appear next to its mount. A named volume belongs to one zone, so two
 zones using the same volume name have separate data.
 
@@ -32,6 +33,43 @@ write the app folder. Review `hive storage --app notes` and `hive apply --app no
 before applying. Test an update against a backup when the app migrates data.
 An image rollback leaves data changes in place.
 
+### Mount several volumes
+
+Give each mount its own `--volume`. With several mounts, put each
+`--volume-name` after the path it names and before the next `--volume`.
+For one mount, Hive also accepts `--volume-name` before `--volume`.
+You can also put a name and path in the same argument.
+The following preview uses both forms and lets Hive choose the cache name.
+
+```sh
+hive new --app reader --zone shared --image ghcr.io/team/reader:main \
+  --port 8080 --health /ready \
+  --volume /config --volume-name reader-settings \
+  --volume /books --volume-name reader-library \
+  --volume reader-search:/index --volume /var/cache \
+  --env PORT=8080 --env TZ=Europe/Paris --dry-run
+```
+
+Hive proposes `reader-settings:/config`, `reader-library:/books`,
+`reader-search:/index` and `reader-cache:/var/cache`. It rejects duplicate
+names, overlapping paths and two names for the same mount. For a shared
+host directory, use [`hive share`](#share-an-existing-owner-folder).
+
+Hive joins the app name and the last directory in the path with a dash,
+even for a single mount. Earlier versions defaulted to `APP-data`.
+To keep that name for the reader's `/config`, use
+`--volume /config --volume-name reader-data`. Existing files are unchanged.
+Names must start with a lowercase letter or digit and contain 1 to 63
+lowercase letters, digits, hyphens or underscores. If the generated name
+would be invalid, choose one explicitly, as in `--volume reader-cache:/.cache`.
+
+Repeat `--env KEY=VALUE` for ordinary settings only. Values appear in
+command history, previews and the generated file. Each key must be unique.
+Start it with an ASCII letter or underscore, then use letters, digits or
+underscores. Values may contain ASCII letters, digits and `_./,:@+=?&-`.
+Use shell quotes for special characters, as in `--env 'QUERY=a=1&b=2'`.
+`--env KEY=` sets an empty value. Use `hive help files` for secrets.
+
 ### Require an unused name on first deploy
 
 For a fresh volume in an existing zone, run these as the owner after
@@ -48,8 +86,12 @@ hive storage --app notes --live
 The service checks the selected app's named volume declaration, other
 recognizable claims in that zone and Podman's current volume names.
 It refuses if the name exists or the zone cannot answer. It checks again
-under Hive's change lock before writing. This is a precondition for one
-name, not a reservation. The zone can still create a volume independently.
+under Hive's change lock before writing. Repeat `--require-new-volume`
+for **each** name that must be fresh. For example, include both
+`--require-new-volume reader-settings --require-new-volume reader-library`
+on preview and apply. A single failure blocks the whole plan before Hive
+changes anything. Other volumes may be reused. Hive does not reserve names.
+The zone can still create a volume independently.
 Use a trusted zone and keep edits and other writers paused during rollout.
 The container image can populate a new volume on first use.
 
@@ -297,10 +339,15 @@ Use `hive storage --app notes --live` for named volumes declared by the app or
 referenced by the same-named container in its zone. This includes old
 mounts still in use during a config change. For custom container names,
 use the full report to look for other references. The filtered result
-reports completeness for that zone and the view scan. Omit the app to see data left behind
-by deleted apps and volumes missing from the current configuration.
-This checks every installed zone with the installed Hive service, including
-accounts left after removing an app. Use plain `hive storage` for binds,
+reports completeness for that zone and the view scan.
+
+Use `hive storage --zone shared --live` to include unclaimed volumes in
+that zone and mounted views for its declared apps. A view is identified by
+app and folder. If an app has been removed, the view alone cannot tell you
+the zone. Use `hive storage --live` with no selector to find all such views.
+The service checks every installed zone, including accounts left after
+removing an app. The CLI filters that inventory for `--app` or `--zone`.
+Use plain `hive storage` for binds,
 shared sources, expected host paths or a different config.
 
 Each volume is identified by its zone and name. The CLI compares recognized

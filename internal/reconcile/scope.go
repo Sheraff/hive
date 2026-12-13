@@ -16,12 +16,13 @@ import (
 // Match the actual plan objects, not filenames, descriptions or a scope
 // string (a zone can itself be called "proxy").
 type guard struct {
-	Target    string   `json:"target"`
-	Allowed   bool     `json:"allowed"`
-	Refresh   bool     `json:"refresh,omitempty"`
-	VolumeApp string   `json:"volumeApp,omitempty"`
-	NewVolume string   `json:"newVolume,omitempty"`
-	Effects   []string `json:"-"`
+	Target     string   `json:"target"`
+	Allowed    bool     `json:"allowed"`
+	Refresh    bool     `json:"refresh,omitempty"`
+	VolumeApp  string   `json:"volumeApp,omitempty"`
+	NewVolume  string   `json:"newVolume,omitempty"` // The original single-volume result.
+	NewVolumes []string `json:"newVolumes,omitempty"`
+	Effects    []string `json:"-"`
 }
 
 func ValidScope(scope string) bool {
@@ -43,6 +44,28 @@ func shareScope(scope string) (string, string, bool) {
 	return app, name, share && ok && zone.ValidName(app) && zone.ValidName(name)
 }
 
+// A scope and its volume checks must resolve to the same unique consumer.
+func scopeApp(d *plan.Desired, name string) (*plan.Zone, *plan.App, error) {
+	var z *plan.Zone
+	var app *plan.App
+	for i := range d.Zones {
+		current := &d.Zones[i]
+		for j := range current.Apps {
+			if current.Apps[j].Name != name {
+				continue
+			}
+			if app != nil {
+				return nil, nil, fmt.Errorf("ambiguous app %s for --app", name)
+			}
+			z, app = current, &current.Apps[j]
+		}
+	}
+	if app == nil {
+		return nil, nil, fmt.Errorf("No declared app %s for --app. See hive list.", name)
+	}
+	return z, app, nil
+}
+
 func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, error) {
 	if app, folder, share := shareScope(scope); share {
 		return checkShareScope(d, changes, scope, app, folder)
@@ -57,21 +80,9 @@ func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, e
 		return checkZoneScope(d, changes, scope, name)
 	}
 	g := &guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
-	var z *plan.Zone
-	var app *plan.App
-	for i := range d.Zones {
-		current := &d.Zones[i]
-		for j := range current.Apps {
-			if current.Apps[j].Name == scope {
-				if app != nil {
-					return nil, fmt.Errorf("ambiguous app %s for --app", scope)
-				}
-				z, app = current, &current.Apps[j]
-			}
-		}
-	}
-	if app == nil {
-		return nil, fmt.Errorf("No declared app %s for --app. See hive list.", scope)
+	z, app, err := scopeApp(d, scope)
+	if err != nil {
+		return nil, err
 	}
 	sites := map[*plan.File]bool{}
 	for k := range d.Proxy.Sites {
@@ -109,13 +120,20 @@ func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, e
 // a missing service with its Quadlet already on disk. Reload before
 // starting it, even when a plain comparison would only ask for a start.
 func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*guard, error) {
-	if o.Refresh && (!zone.ValidName(o.Scope) || o.Config != "" || o.NewVolume != "" || o.NoDNSCheck) {
+	if o.Refresh && (!zone.ValidName(o.Scope) || o.Config != "" || len(o.NewVolumes) != 0 || o.NoDNSCheck) {
 		return nil, fmt.Errorf("--refresh needs one app and the installed configuration")
 	}
-	if o.NewVolume != "" && !ValidVolumeScope(o.Scope) {
+	if len(o.NewVolumes) != 0 && !ValidVolumeScope(o.Scope) {
 		return nil, fmt.Errorf("--require-new-volume needs --app APP or --share APP/NAME")
 	}
 	g, err := checkScope(d, result.Changes, o.Scope)
+	if g != nil {
+		if len(o.NewVolumes) == 1 {
+			g.NewVolume = o.NewVolumes[0]
+		} else {
+			g.NewVolumes = o.NewVolumes
+		}
+	}
 	if err != nil || !o.Refresh {
 		return g, err
 	}
@@ -153,50 +171,42 @@ func (g *guard) reason() string {
 
 // Validate the caller's assertion against the very plan we are about to
 // use. Check after native preflight, under the change gate on real apply.
-// The owner still needs a trusted zone. This does not reserve the name.
-func (g *guard) requireAbsent(env Env, d *plan.Desired, name string) error {
-	if name == "" {
+// The owner still needs a trusted zone. This does not reserve any names.
+func (g *guard) requireAbsent(env Env, d *plan.Desired, names ...string) error {
+	if len(names) == 0 {
 		return nil
 	}
-	if g == nil || !g.Allowed || !ValidVolumeScope(g.Target) || !config.ValidNewVolume(name) || env.VolumeAbsent == nil {
-		return fmt.Errorf("checking a new volume requires a scope and the installed service")
+	if g == nil || !g.Allowed || !ValidVolumeScope(g.Target) || env.VolumeAbsent == nil {
+		if g != nil {
+			g.Allowed = false
+		}
+		return fmt.Errorf("checking new volumes requires a scope and the installed service")
 	}
+	g.Allowed = false
 	target := g.Target
 	if app, _, share := shareScope(target); share {
 		target = app
 	}
-	g.NewVolume = name
-	g.Allowed = false
-	for _, z := range d.Zones {
-		consumer := ""
-		for _, a := range z.Apps {
-			if a.Name == target {
-				for _, v := range a.Volumes {
-					v = v.ForInventory()
-					if v.Kind == config.VolumeNamed && v.Source == name {
-						consumer = a.Name
-					}
-				}
-			}
-		}
-		if consumer == "" {
-			continue
-		}
-		for _, a := range z.Apps {
-			if a.Name != consumer {
-				for _, v := range a.Volumes {
-					if v.MayClaim(name) {
-						return fmt.Errorf("%s may also claim %s in zone %s. Review hive storage", a.Name, name, z.Name)
-					}
-				}
-			}
-		}
-		g.VolumeApp = consumer
-		if err := env.VolumeAbsent(z.Name, z.UID, name); err != nil {
-			return err
-		}
-		g.Allowed = true
-		return nil
+	z, app, err := scopeApp(d, target)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("%s must declare named volume %s. Review hive storage", target, name)
+	// Verify every declaration and sibling claim before asking Podman.
+	for _, name := range names {
+		if !config.ValidNewVolume(name) || !slices.ContainsFunc(app.Volumes, func(v config.Volume) bool {
+			v = v.ForInventory()
+			return v.Kind == config.VolumeNamed && v.Source == name
+		}) {
+			return fmt.Errorf("%s must declare named volume %s. Review hive storage", target, name)
+		}
+		for _, sibling := range z.Apps {
+			if sibling.Name != target && slices.ContainsFunc(sibling.Volumes, func(v config.Volume) bool { return v.MayClaim(name) }) {
+				return fmt.Errorf("%s may also claim %s in zone %s. Review hive storage", sibling.Name, name, z.Name)
+			}
+		}
+	}
+	g.VolumeApp = target
+	err = env.VolumeAbsent(z.Name, z.UID, names)
+	g.Allowed = err == nil
+	return err
 }

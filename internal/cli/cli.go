@@ -111,7 +111,7 @@ type options struct {
 	args           []string // what is not an option
 	config         string
 	scope          string
-	newVolume      string
+	newVolumes     []string
 	refresh        bool
 	dryRun         bool
 	all, signal    bool
@@ -121,6 +121,7 @@ type options struct {
 	next           bool
 	help           bool
 	live           bool
+	failures       bool
 
 	watch, json, follow, change, offline, plain bool
 	// noDNSCheck lets "hive apply" give the proxy a hostname that does not
@@ -149,23 +150,23 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"new":              {newCommand, helpNew, []string{"--app", "--config", "--offline", "--zone", "--image", "--local-image", "--host", "--port", "--health", "--health-command", "--volume", "--volume-name", "--private", "--updates", "--zone-network", "--after", "--dry-run", "--json"}},
+	"new":              {newCommand, helpNew, []string{"--app", "--config", "--offline", "--zone", "--image", "--local-image", "--host", "--port", "--health", "--health-command", "--volume", "--volume-name", "--env", "--private", "--updates", "--zone-network", "--after", "--dry-run", "--json"}},
 	"validate":         {validate, helpValidate, []string{"--config", "--offline", "--json"}},
 	"apply":            {apply, helpApply, []string{"--dry-run", "--config", "--no-dns-check", "--json", "--app", "--share", "--zone", "--all", "--require-new-volume", "--refresh"}},
 	"prune":            {prune, helpPrune, []string{"--zone"}},
-	"ports":            {portsCommand, helpPorts, []string{"--zone", "--config", "--offline", "--next", "--json"}},
-	"storage":          {storageCommand, helpStorage, []string{"--app", "--config", "--offline", "--json", "--live"}},
+	"ports":            {portsCommand, helpPorts, []string{"--app", "--zone", "--config", "--offline", "--next", "--json"}},
+	"storage":          {storageCommand, helpStorage, []string{"--app", "--zone", "--config", "--offline", "--json", "--live"}},
 	"share":            {shareCommand, helpShare, []string{"--app", "--config", "--offline", "--dry-run", "--json", "--at", "--writable"}},
-	"list":             {listCommand, helpList, []string{"--zone", "--config", "--offline", "--json"}},
-	"diagnose":         {diagnose, helpDiagnose, []string{"--app", "--path", "--host", "--expect", "--json"}},
-	"history":          {history, helpHistory, []string{"--app", "-n", "--json"}},
-	"wait":             {waitCommand, helpWait, []string{"--app", "--revision", "--digest", "--release-digest", "--timeout", "--json"}},
-	"status":           {status, helpStatus, []string{"--app", "--watch", "--json", "--interval"}},
-	"logs":             {logs, helpLogs, []string{"--app", "-n", "--since", "-f"}},
-	"check":            {check, helpCheck, []string{"--json"}},
+	"list":             {listCommand, helpList, []string{"--app", "--zone", "--config", "--offline", "--json"}},
+	"diagnose":         {diagnose, helpDiagnose, []string{"--app", "--zone", "--path", "--host", "--expect", "--json"}},
+	"history":          {history, helpHistory, []string{"--app", "--zone", "-n", "--json"}},
+	"wait":             {waitCommand, helpWait, []string{"--app", "--zone", "--revision", "--digest", "--release-digest", "--timeout", "--json"}},
+	"status":           {status, helpStatus, []string{"--app", "--zone", "--watch", "--json", "--interval"}},
+	"logs":             {logs, helpLogs, []string{"--app", "--zone", "-n", "--since", "-f"}},
+	"check":            {check, helpCheck, []string{"--failures", "--json"}},
 	"setup":            {setup, helpSetup, []string{"--owner", "--config", "--dns", "--memory", "--change"}},
 	"release":          {nil, helpRelease, nil},
-	"release status":   {releaseCommand("recovery"), helpReleaseStatus, []string{"--app", "--json"}},
+	"release status":   {releaseCommand("recovery"), helpReleaseStatus, []string{"--app", "--zone", "--json"}},
 	"release hold":     {releaseCommand("hold"), helpReleaseHold, []string{"--app", "--json"}},
 	"release resume":   {releaseCommand("resume"), helpReleaseResume, []string{"--app", "--json"}},
 	"release retry":    {releaseCommand("retry"), helpReleaseRetry, []string{"--app", "--json", "--release-digest"}},
@@ -210,20 +211,22 @@ func parse(args []string) (options, error) {
 		"--private": &o.app.private, "--zone-network": &o.app.network,
 		"--offline": &o.offline, "--dry-run": &o.dryRun, "--live": &o.live,
 		"--next": &o.next, "--no-dns-check": &o.noDNSCheck, "--refresh": &o.refresh,
-		"--all": &o.all, "--signal": &o.signal, "--writable": &o.writable,
+		"--all": &o.all, "--signal": &o.signal, "--writable": &o.writable, "--failures": &o.failures,
 	}
 	values := map[string]*string{
 		"--app": &o.appName, "--share": &o.share,
-		"--config":             &o.config,
-		"--require-new-volume": &o.newVolume, "--zone": &o.app.zone,
-		"--host": &o.app.host, "--port": &o.app.port, "--image": &o.app.image, "--local-image": &o.app.localImage, "--updates": &o.app.updates,
+		"--config": &o.config,
+		"--host":   &o.app.host, "--port": &o.app.port, "--image": &o.app.image, "--local-image": &o.app.localImage, "--updates": &o.app.updates,
 		"--health": &o.app.health, "--health-command": &o.app.command,
-		"--volume": &o.app.volume, "--volume-name": &o.app.volumeName, "--after": &o.app.after,
+		"--after":    &o.app.after,
 		"--revision": &o.revision, "--digest": &o.digest, "--release-digest": &o.releaseDigest, "--timeout": &o.timeout,
 		"--path": &o.path, "--expect": &o.expect, "--at": &o.shareAt,
 		"-n": &o.lines, "--since": &o.since, "--interval": &o.interval,
 		"--owner": &o.owner, "--dns": &o.dns, "--memory": &o.memory,
 	}
+	// Keep each name next to the mount it names. For a single volume
+	// the former name-first spelling is still unambiguous.
+	var leadingName string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if len(o.args) == 1 && o.args[0] == "shell" && o.appName != "" && !strings.HasPrefix(arg, "-") {
@@ -251,7 +254,8 @@ func parse(args []string) (options, error) {
 		case "--lines":
 			name = "-n"
 		}
-		if slices.Contains(o.given, name) && name != "--zone" || name == "--plain" && o.plain {
+		repeated := name == "--zone" || name == "--volume" || name == "--volume-name" || name == "--env" || name == "--require-new-volume"
+		if !repeated && slices.Contains(o.given, name) || name == "--plain" && o.plain {
 			return o, fmt.Errorf("%s was given twice.", name)
 		}
 		if flag := flags[name]; flag != nil {
@@ -262,7 +266,7 @@ func parse(args []string) (options, error) {
 			if name == "--help" || name == "--plain" {
 				continue
 			}
-		} else if field := values[name]; field != nil {
+		} else if field := values[name]; field != nil || repeated {
 			if !has && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") && args[i+1] != "-h" {
 				i++
 				attached, has = args[i], true
@@ -270,13 +274,37 @@ func parse(args []string) (options, error) {
 			if err := optionValue(name, attached, has); err != nil {
 				return o, err
 			}
-			if name == "--zone" {
+			switch name {
+			case "--zone":
 				if slices.Contains(o.zones, attached) {
 					return o, fmt.Errorf("Zone %q was given twice.", attached)
 				}
 				o.zones = append(o.zones, attached)
+				o.app.zone = attached
+			case "--volume":
+				if leadingName != "" && len(o.app.volumes) != 0 {
+					return o, errors.New("For multiple volumes, put each --volume-name after the --volume it names.")
+				}
+				o.app.volumes = append(o.app.volumes, config.DraftVolume{Target: attached, Name: leadingName})
+			case "--volume-name":
+				n := len(o.app.volumes)
+				if n == 0 && leadingName == "" {
+					leadingName = attached
+				} else if n > 0 && o.app.volumes[n-1].Name == "" {
+					o.app.volumes[n-1].Name = attached
+				} else {
+					return o, errors.New("Use one --volume-name per --volume. Put each name after its mount path.")
+				}
+			case "--env":
+				o.app.env = append(o.app.env, attached)
+			case "--require-new-volume":
+				if slices.Contains(o.newVolumes, attached) {
+					return o, fmt.Errorf("--require-new-volume was given twice for %s.", attached)
+				}
+				o.newVolumes = append(o.newVolumes, attached)
+			default:
+				*field = attached
 			}
-			*field = attached
 		} else {
 			if name == "--scope" {
 				return o, errors.New("Choose --app APP or --share APP/NAME for the same guard. Review the entire plan before applying.")
@@ -418,6 +446,9 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 			return usage(env, fmt.Sprintf("hive %s has no option %s.", verb, flag))
 		}
 	}
+	if slices.Contains(o.given, "--volume-name") && len(o.app.volumes) == 0 {
+		return usage(env, "--volume-name needs a --volume path.")
+	}
 	if o.offline && o.config == "" && !o.live {
 		return usage(env, "--offline requires --config DIR. Specify an isolated configuration folder.")
 	}
@@ -441,7 +472,17 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		if len(rest) > 0 || !oneSelector(o.all, o.appName, o.app.zone) {
 			return usage(env, chooseUpdate)
 		}
-	case "list", "ports", "prune":
+	case "list", "ports", "status", "storage", "logs", "history", "diagnose", "wait", "release status":
+		if len(rest) > 0 || o.appName != "" && o.app.zone != "" {
+			return usage(env, fmt.Sprintf("Choose one target. Use hive %s --app APP or hive %s --zone ZONE.", verb, verb))
+		}
+		optional := verb == "list" || verb == "ports" || verb == "status" || verb == "storage"
+		if o.appName != "" {
+			rest = []string{o.appName}
+		} else if o.app.zone == "" && !optional {
+			return usage(env, fmt.Sprintf("hive %s requires --app APP or --zone ZONE.", verb))
+		}
+	case "prune":
 		if len(rest) > 0 {
 			return usage(env, fmt.Sprintf("Use hive %s --zone ZONE to name a zone.", verb))
 		}
@@ -453,7 +494,7 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 			}
 			if o.appName != "" {
 				rest = append([]string{o.appName}, rest...)
-			} else if verb != "storage" && verb != "status" {
+			} else {
 				return usage(env, fmt.Sprintf("hive %s requires --app APP.", verb))
 			}
 		}
@@ -540,14 +581,14 @@ func apply(env Env, o options, rest []string) int {
 	if o.noDNSCheck && o.dryRun {
 		return usage(env, "--no-dns-check goes with a real apply: a dry run does not ask the DNS.")
 	}
-	if o.refresh && (!zone.ValidName(o.scope) || o.config != "" || o.newVolume != "" || o.noDNSCheck) {
+	if o.refresh && (!zone.ValidName(o.scope) || o.config != "" || len(o.newVolumes) > 0 || o.noDNSCheck) {
 		return usage(env, "Use hive apply --app APP --refresh [--dry-run] [--json] for one installed app.")
 	}
-	if o.newVolume != "" && !reconcile.ValidVolumeScope(o.scope) {
+	if len(o.newVolumes) > 0 && !reconcile.ValidVolumeScope(o.scope) {
 		return usage(env, "--require-new-volume needs --app APP or --share APP/NAME.")
 	}
 	if o.config != "" && !o.dryRun {
-		flags := reconcile.Request{Scope: o.scope, NewVolume: o.newVolume}.ScopeFlags()
+		flags := reconcile.Request{Scope: o.scope, NewVolumes: o.newVolumes}.ScopeFlags()
 		message := fmt.Sprintf("hive apply takes no --config: it changes this machine, from the config folder that %s names.", env.SettingsPath)
 		preview := "hive apply" + flags + " --dry-run --config " + draftArgument(o.config)
 		if t, ok := env.Stderr.(look.Terminal); ok {
@@ -563,7 +604,7 @@ func apply(env Env, o options, rest []string) int {
 	if o.refresh {
 		return failed(env, errors.New("--refresh needs Hive's service. No changes were made."))
 	}
-	if o.newVolume != "" {
+	if len(o.newVolumes) > 0 {
 		return failed(env, errors.New("--require-new-volume needs Hive's service to check Podman. No changes were made."))
 	}
 	env.direct(!o.dryRun)
@@ -588,33 +629,30 @@ func prune(env Env, o options, names []string) int {
 	return reconcile.Prune(env.local(), names)
 }
 
-func portsCommand(env Env, o options, rest []string) int {
-	if len(rest) > 1 || o.dryRun {
-		return usage(env, "hive ports takes one zone at most: hive ports [--zone ZONE] [--next]")
-	}
+func portsCommand(env Env, o options, _ []string) int {
 	if o.next && o.json {
 		return usage(env, "Use --next for one number or --json for the port map including next.")
 	}
-	if o.next && len(rest) == 0 {
+	asked := o.app.zone
+	if o.next && asked == "" {
 		return usage(env, "--next needs a zone: hive ports --zone ZONE --next")
-	}
-	asked := ""
-	if len(rest) == 1 {
-		asked = rest[0]
-		if !named(env, "a zone", asked) {
-			return exitRefused
-		}
 	}
 	m, ok := o.inspect(env.local(), o.settings(env), asked)
 	if !ok {
 		return exitRefused
+	}
+	if o.appName != "" {
+		asked = declaredAppZone(m.Config, o.appName)
+		if asked == "" {
+			return o.noDeclaredApp(env, m.Folder)
+		}
 	}
 	return printPorts(env, o, m, ports.Map(m.Config, m.IDs, m.Created, m.Extra), asked)
 }
 
 func printPorts(env Env, o options, m *reconcile.Model, zones []ports.Zone, asked string) int {
 	if o.json {
-		return portJSON(env, zones, asked, o.offline)
+		return portJSON(env, zones, asked, o)
 	}
 	if o.offline {
 		look.Warn(env.Stderr, offlinePorts)
@@ -633,6 +671,7 @@ func printPorts(env Env, o options, m *reconcile.Model, zones []ports.Zone, aske
 		}
 		if !o.next {
 			z.Provisional = o.offline
+			z.App = o.appName
 			if interactive {
 				printPortBlock(t, z)
 			} else {
@@ -650,6 +689,21 @@ func printPorts(env Env, o options, m *reconcile.Model, zones []ports.Zone, aske
 	return exitDone
 }
 
+// Look up the declaration, including apps which publish no ports.
+func declaredAppZone(cfg *config.Config, name string) string {
+	for _, z := range cfg.Zones {
+		if slices.ContainsFunc(z.Apps, func(a config.App) bool { return a.Name == name }) {
+			return z.Name
+		}
+	}
+	return ""
+}
+
+func (o options) noDeclaredApp(env Env, folder string) int {
+	return o.suggestList(env, folder, fmt.Sprintf("No app %s in %s.", o.appName, folder),
+		suggestion{"Find declared apps in this configuration.", "hive list"})
+}
+
 // errNoCaddy says that this command cannot ask Caddy: a test.
 var errNoCaddy = errors.New("this hive cannot ask Caddy")
 
@@ -661,33 +715,25 @@ var errNoCaddy = errors.New("this hive cannot ask Caddy")
 // The hostnames are read as "hive status" reads them: Caddy is given a copy
 // of the proxy's files of the config folder, and says which names it would
 // answer to.
-func listCommand(env Env, o options, rest []string) int {
-	if len(rest) > 1 {
-		return usage(env, "hive list takes one zone at most: hive list [--zone ZONE] [--json]")
-	}
-	asked := ""
-	if len(rest) == 1 {
-		asked = rest[0]
-		if !named(env, "a zone", asked) {
-			return exitRefused
-		}
-	}
+func listCommand(env Env, o options, _ []string) int {
+	asked := o.app.zone
 	m, ok := o.inspect(env.local(), o.settings(env), "")
 	if !ok {
 		return exitRefused
 	}
-	if asked != "" && !reconcile.HasZone(m.Config, asked) {
+	if o.appName != "" {
+		asked = declaredAppZone(m.Config, o.appName)
+		if asked == "" {
+			return o.noDeclaredApp(env, m.Folder)
+		}
+	} else if asked != "" && !reconcile.HasZone(m.Config, asked) {
 		zones := "The config has no zone."
 		if names := m.Config.ZoneNames(); len(names) > 0 {
 			zones = "The zones are: " + strings.Join(names, ", ") + "."
 		}
-		for _, z := range m.Config.Zones {
-			for _, a := range z.Apps {
-				if a.Name == asked {
-					message := fmt.Sprintf("There is no zone %s in %s. %s is an app in %s.", asked, m.Folder, asked, z.Name)
-					return o.suggestList(env, m.Folder, message, suggestion{"Inspect the app's zone in this configuration.", "hive list --zone " + z.Name})
-				}
-			}
+		if name := declaredAppZone(m.Config, asked); name != "" {
+			message := fmt.Sprintf("There is no zone %s in %s. %s is an app in %s.", asked, m.Folder, asked, name)
+			return o.suggestList(env, m.Folder, message, suggestion{"Inspect the app's zone in this configuration.", "hive list --zone " + name})
 		}
 		return failed(env, fmt.Errorf("There is no zone %s in %s. %s", asked, m.Folder, zones))
 	}
@@ -702,7 +748,7 @@ func listCommand(env Env, o options, rest []string) int {
 	}
 
 	listing := look.Listing{
-		Source: "declared", Offline: o.offline, Config: m.Folder, Zones: []look.ListedZone{},
+		Source: "declared", Offline: o.offline, Config: m.Folder, App: o.appName, Zones: []look.ListedZone{},
 		PortsProvisional: o.offline, HostnamesComplete: sites != nil && len(sites.Problems) == 0,
 	}
 	for _, z := range m.Config.Zones {
@@ -711,6 +757,9 @@ func listCommand(env Env, o options, rest []string) int {
 		}
 		listed := look.ListedZone{Name: z.Name, Apps: []look.ListedApp{}}
 		for _, a := range z.Apps {
+			if o.appName != "" && a.Name != o.appName {
+				continue
+			}
 			app := look.ListedApp{Name: a.Name, Zone: z.Name, Image: a.Image, Ports: a.Ports,
 				AutoUpdate: a.AutoUpdate(), HasProxyFile: a.Proxy != nil,
 				Hostnames: sites.Of(a.Name), PrivateHostnames: sites.PrivateOf(a.Name),

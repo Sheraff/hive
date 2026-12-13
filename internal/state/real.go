@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -279,9 +278,10 @@ func (Real) FirewallChain() (string, error) {
 }
 
 // ReadHistory limits both the records selected and the text returned to
-// the service. Only root's own service journal can supply an update.
-func ReadHistory(prefix string, n int) (string, error) {
-	out, diagnostic, status, err := run(journalctl, "--no-pager", "--quiet", "--reverse", "--output=cat", "--case-sensitive=yes", "--lines", strconv.Itoa(n), "--grep=^"+regexp.QuoteMeta(prefix), "_SYSTEMD_UNIT=hive.service", "_UID=0")
+// the service. The service builds the pattern from a validated app or zone.
+// Only root's own service journal can supply an update.
+func ReadHistory(pattern string, n int) (string, error) {
+	out, diagnostic, status, err := run(journalctl, "--no-pager", "--quiet", "--reverse", "--output=cat", "--case-sensitive=yes", "--lines", strconv.Itoa(n), "--grep=^"+pattern, "_SYSTEMD_UNIT=hive.service", "_UID=0")
 	if err != nil {
 		return "", err
 	}

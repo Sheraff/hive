@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sheraff/hive/internal/client"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/probe"
 	"github.com/Sheraff/hive/internal/wire"
@@ -46,6 +48,12 @@ type routeCheck struct {
 }
 
 func diagnose(env Env, o options, rest []string) int {
+	if o.app.zone != "" {
+		if o.path != "" || o.app.host != "" || o.expect != "" {
+			return usage(env, "--path, --host and --expect require --app APP. Zone diagnosis makes no HTTPS requests.")
+		}
+		return diagnoseZone(env, o)
+	}
 	name, ok := oneApp(env, "diagnose", rest)
 	if !ok {
 		return exitUsage
@@ -92,6 +100,76 @@ func diagnose(env Env, o options, rest []string) int {
 		return exitRefused
 	}
 	return exitDone
+}
+
+func diagnoseZone(env Env, o options) int {
+	apps, err := inspectZone(env.service(), o.app.zone)
+	if o.json {
+		result := map[string]any{"action": "diagnose", "zone": o.app.zone, "apps": apps}
+		if err != nil {
+			result["apps"], result["error"] = []diagnosis{}, err.Error()
+		}
+		if document(env, result) != exitDone {
+			return exitRefused
+		}
+	} else if err != nil {
+		return failed(env, err)
+	} else {
+		for i, d := range apps {
+			if i != 0 {
+				fmt.Fprintln(env.Stdout)
+			}
+			d.print(env.Stdout)
+		}
+	}
+	if err != nil || slices.ContainsFunc(apps, func(d diagnosis) bool { return !d.OK }) {
+		return exitRefused
+	}
+	return exitDone
+}
+
+// The zone sample names the apps. Each later app sample includes its own
+// container inspection and proxy comparison. Recheck membership before
+// using any detail because the app may have moved between samples.
+func inspectZone(c *client.Client, selected string) ([]diagnosis, error) {
+	if c == nil {
+		return nil, fmt.Errorf("Missing service socket. Check hive.socket or see hive setup --help.")
+	}
+	sample := func(scope, target string) (look.Status, error) {
+		q := url.Values{"stats": {"0"}, scope: {target}}
+		var data json.RawMessage
+		if err := c.JSON(context.Background(), "GET", wire.Status, q, &data); err != nil {
+			return look.Status{}, err
+		}
+		p, ok := readStatus(data, q.Get("app"), q.Get("zone"))
+		if !ok {
+			return look.Status{}, fmt.Errorf("Hive could not verify the apps in zone %s. Check hive version --service.", selected)
+		}
+		return p, nil
+	}
+	p, err := sample("zone", selected)
+	if err != nil {
+		return nil, err
+	}
+	z := p.Zones[0]
+	if len(z.Apps) == 0 {
+		return nil, fmt.Errorf("No apps to diagnose in zone %s. See hive status --zone %s.", selected, selected)
+	}
+	apps := make([]diagnosis, 0, len(z.Apps))
+	for _, a := range z.Apps {
+		d := diagnosis{App: a.Name, Zone: selected, Action: "diagnose", RouteState: "skipped"}
+		d.Time = time.Now()
+		detail, err := sample("app", a.Name)
+		if err != nil || detail.Zones[0].Name != selected {
+			d.Add("status", "Hive can inspect "+a.Name+" in "+selected, "Could not confirm the app in this zone. It may have moved or been removed.")
+			d.suggest(suggestion{"Check the current apps in this zone.", "hive status --zone " + selected})
+		} else {
+			d.inspect(detail, nil)
+		}
+		d.finish()
+		apps = append(apps, d)
+	}
+	return apps, nil
 }
 
 func (d *diagnosis) inspect(p look.Status, get func(host, path string, private bool) (int, string)) {

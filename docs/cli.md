@@ -37,14 +37,17 @@ These hints do not change JSON, shell sessions or log streams.
 successful writes. The diff omits existing lines, which can contain secrets.
 Check the first line to distinguish a preview from a completed edit.
 
-## Inspect an app
+## Inspect an app or zone
 
 Replace `notes` with an app name and `shared` with its zone. App names
 are unique on the host. A zone can have the same name as an app.
+Choose either `--app notes` or `--zone shared` for inspection. Omit both
+on `status`, `list`, `ports` or `storage` for a host-wide view.
 
 | Question | Command |
 | --- | --- |
 | Which apps and routes are declared in the zone? | `hive list --zone shared` |
+| Which ports does the app declare? | `hive ports --app notes` |
 | Which port can I declare next? | `hive ports --zone shared --next` |
 | What is running across the host? | `hive status` |
 | Is the app restarting? | `hive status --app notes --watch` |
@@ -55,6 +58,24 @@ are unique on the host. A zone can have the same name as an app.
 | What images and decisions did Hive save? | `hive release status --app notes` |
 | Is the expected commit healthy now? | `hive wait --app notes --revision "$APP_SHA"` |
 | Do the host, zones and routes pass their checks? | `hive check` |
+| Which host checks failed, and why? | `hive check --failures` |
+
+For several apps in the same zone, choose the view that fits the question.
+
+| Question | Command |
+| --- | --- |
+| Which apps and stray containers are running? | `hive status --zone shared --watch` |
+| What did the installed apps log in the last 15 minutes? | `hive logs --zone shared --since=-15m` |
+| Which releases did Hive try in this zone? | `hive history --zone shared` |
+| What release state is saved for each installed app? | `hive release status --zone shared` |
+| Is any volume left behind in this zone? | `hive storage --zone shared --live` |
+| Do the apps pass their individual checks? | `hive diagnose --zone shared` |
+| Are all declared apps ready in the same observation? | `hive wait --zone shared --timeout 2m` |
+
+Zone logs mark each line with the app name. The line limit applies to
+the combined journal. History can include past deployments of apps that
+have since moved or been removed. Diagnosis inspects each app in turn.
+Select an individual app to test a specific HTTPS path or wait for a build.
 
 A successful status query can show a failed app. Check the app’s actual
 response separately, especially when testing private routes or data recovery.
@@ -63,7 +84,8 @@ response separately, especially when testing private routes or data recovery.
 
 Use `hive new --app notes --zone shared --image ghcr.io/team/notes:main --port 3100`
 to create the app files. Choose [health and route settings](../README.md#add-an-app-on-a-configured-host)
-for your image. For a read-only folder use
+for your image. Repeat [`--volume` and `--env`](storage.md#mount-several-volumes)
+for multiple mounts and non-secret settings. For a read-only folder use
 `hive share --app notes /home/ada/Library --at /books`.
 Add [`--writable`](storage.md#share-a-writable-folder) only if you trust
 the whole zone to edit and delete the owner's files. See `hive help folders`.
@@ -86,7 +108,7 @@ automatically. To proceed after a successful review, remove only
 `--dry-run`. Hive computes the plan again under the change lock.
 
 With `--app` or `--share`, keep [`--require-new-volume NAME`](storage.md#require-an-unused-name-on-first-deploy)
-on both requests if the volume must be new. For an [interrupted apply](automation.md#recovering-an-interrupted-apply),
+on both requests for each volume that must be new. For an [interrupted apply](automation.md#recovering-an-interrupted-apply),
 review `hive apply --app notes --refresh --dry-run` before restarting
 the app with reloaded settings.
 
@@ -130,6 +152,12 @@ Check both hashes in `hive version --service --json` against the intended
 build. Update the CLI, service, timer and calling scripts together.
 Positional app and zone names, implicit full applies and the former
 top-level release commands are no longer accepted.
+
+Check scripts that generate app files with `hive new --volume`. A path
+such as `/state` now defaults to `APP-state`. To keep the old name for
+`indexer`, use `--volume /state --volume-name indexer-data`. Hive leaves
+existing files and volumes in place. [Check the volume names](storage.md#mount-several-volumes)
+in your preview and in any `--require-new-volume` flags.
 
 Use the [automation reference](automation.md) for result fields. Check
 the exit code before reading a response. Hive uses 0 for success, 1 for
