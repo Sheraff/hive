@@ -33,7 +33,8 @@ func TestParse(t *testing.T) {
 		{"an empty dns: zones may ask no server", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\n", Settings{Config: "/srv/hive", Owner: "sam", Memory: "4G"}},
 		{"memory in megabytes, in terabytes", "config = /srv/hive\nowner = sam\ndns =\nmemory=512M\n", Settings{Config: "/srv/hive", Owner: "sam", Memory: "512M"}},
 		{"an IPv4 address written as an IPv6 one", "config = /srv/hive\nowner = sam\ndns = ::ffff:192.0.2.53\nmemory = 4G\n", Settings{Config: "/srv/hive", Owner: "sam", DNS: addrs("192.0.2.53"), Memory: "4G"}},
-		{"the suffix of the private hostnames", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.com\n", Settings{Config: "/srv/hive", Owner: "sam", Memory: "4G", Private: "home.example.com"}},
+		{"the suffix of the private hostnames", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.com\n", Settings{Config: "/srv/hive", Owner: "sam", Memory: "4G", Private: []string{"home.example.com"}}},
+		{"multiple private suffixes in file order", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = lab.example.net   \thome.example.org\n", Settings{Config: "/srv/hive", Owner: "sam", Memory: "4G", Private: []string{"lab.example.net", "home.example.org"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -71,12 +72,20 @@ func TestParseRefuses(t *testing.T) {
 		{"an owner given as a number", "config = /srv/hive\nowner = 1000\ndns =\nmemory = 4G\n", []string{"hive.conf, line 2: owner is the name of a user"}},
 		{"a setting that does not exist", "config = /srv/hive\nowner = sam\ndns =\nregistry = ghcr.io\nmemory = 4G\n", []string{`hive.conf, line 4: there is no setting "registry". The settings are config, owner, dns, memory and private.`}},
 		{"a private suffix written as a wildcard", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = *.home.example.com\n",
-			[]string{`hive.conf, line 5: private: "*.home.example.com" is not the suffix of hostnames. Write one name in small letters, with nothing before it, for example: private = home.example.com`}},
+			[]string{`hive.conf, line 5: private: "*.home.example.com" is not the suffix of hostnames. Write lowercase names separated by spaces, for example private = home.example.org lab.example.net`}},
 		{"a private suffix with a dot before it", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = .home.example.com\n", []string{`hive.conf, line 5: private: ".home.example.com" is not the suffix of hostnames.`}},
 		{"a private suffix in capitals", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = Home.Example.com\n", []string{`hive.conf, line 5: private: "Home.Example.com" is not the suffix of hostnames.`}},
-		{"two private suffixes", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.com lab.example.com\n", []string{`hive.conf, line 5: private: "home.example.com lab.example.com" is not the suffix of hostnames.`}},
+		{"duplicate suffix", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.org lab.example.net home.example.org\n", []string{`hive.conf, line 5: private: home.example.org is there twice.`}},
+		{"overlapping suffixes", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = example.org home.example.org\n", []string{`hive.conf, line 5: private: example.org and home.example.org overlap.`}},
+		{"overlap in reverse order", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.org example.org\n", []string{`hive.conf, line 5: private: home.example.org and example.org overlap.`}},
+		{"a second private line", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.org\nprivate = lab.example.net\n", []string{`hive.conf, line 6: "private" is set twice.`}},
+		{"each bad suffix is reported", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home.example.org, lab.example.net 192.0.2.1 *.bad.example\n", []string{
+			`hive.conf, line 5: private: "home.example.org," is not the suffix of hostnames.`,
+			`hive.conf, line 5: private: "192.0.2.1" is not the suffix of hostnames.`,
+			`hive.conf, line 5: private: "*.bad.example" is not the suffix of hostnames.`,
+		}},
 		{"a private suffix of one label", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate = home\n", []string{`hive.conf, line 5: private: "home" is not the suffix of hostnames.`}},
-		{"an emptied private line", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate =\n", []string{`hive.conf, line 5: private: "" is not the suffix of hostnames.`}},
+		{"an emptied private line", "config = /srv/hive\nowner = sam\ndns =\nmemory = 4G\nprivate =\n", []string{`hive.conf, line 5: private: add a suffix or omit the line`}},
 		{"a DNS server given by name", "config = /srv/hive\nowner = sam\ndns = 192.0.2.53 router.example\nmemory = 4G\n",
 			[]string{`hive.conf, line 3: dns: "router.example" is not an IP address. Write the addresses of the DNS servers, separated by spaces, for example: dns = 192.0.2.53 2001:db8::53`}},
 		{"a range", "config = /srv/hive\nowner = sam\n\ndns = 192.0.2.0/24\nmemory = 4G\n", []string{`hive.conf, line 4: dns: "192.0.2.0/24" is a range. Write the address of each DNS server.`}},
@@ -107,6 +116,40 @@ func TestParseRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPrivateDomains(t *testing.T) {
+	domains, problems := parsePrivate("home.example.org lab.example.net mylab.example.net")
+	if len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	for host, want := range map[string]string{
+		"home.example.org":         "home.example.org",
+		"notes.home.example.org":   "home.example.org",
+		"lab.example.net":          "lab.example.net",
+		"*.lab.example.net":        "lab.example.net",
+		"deep.api.lab.example.net": "lab.example.net",
+		"api.lab.example.net.":     "lab.example.net",
+		"api.mylab.example.net":    "mylab.example.net",
+		"fakehome.example.org":     "",
+		"notlab.example.net":       "",
+		"lab.example.net.example":  "",
+		"example.net":              "",
+	} {
+		if got := domains.Suffix(host); got != want {
+			t.Errorf("suffix of %s is %q, want %q", host, got, want)
+		}
+	}
+	original := Settings{Private: domains}
+	reordered := Settings{Private: []string{"lab.example.net", "mylab.example.net", "home.example.org"}}
+	if !original.Equal(reordered) || original.Equal(Settings{Private: domains[:1]}) || original.Private.String() != "home.example.org lab.example.net mylab.example.net" {
+		t.Errorf("settings lost suffix membership or file order: %s", original.Summary())
+	}
+	for _, bad := range []string{"lab.example.net.", "lab..example", "lab.example:443", "https://lab.example", strings.Repeat("x", 64) + ".example", strings.Repeat("word.", 50) + "example"} {
+		if got, wrong := parsePrivate("home.example.org " + bad); len(wrong) == 0 || got != nil {
+			t.Errorf("accepted a bad private suffix %q: %v", bad, got)
+		}
 	}
 }
 
@@ -177,7 +220,7 @@ func TestFormat(t *testing.T) {
 		{Config: "/srv/my hive", Owner: "ada", DNS: addrs("2001:db8::53", "192.0.2.53"), Memory: "4G"},
 		{Config: "/srv/hive", Owner: "ada", DNS: addrs("192.0.2.53"), Memory: "512M"},
 		{Config: "/srv/hive", Owner: "ada", Memory: "1T"},
-		{Config: "/srv/hive", Owner: "ada", Memory: "4G", Private: "home.example.com"},
+		{Config: "/srv/hive", Owner: "ada", Memory: "4G", Private: []string{"home.example.com"}},
 	} {
 		written := Format(want)
 		got, problems := Parse("hive.conf", written)
@@ -202,7 +245,7 @@ func TestFormat(t *testing.T) {
 // A file that the owner edited by hand, comments and all, read and written
 // again as a second "hive setup" does: every value is kept, in its order.
 func TestAHandEditedFileSurvivesSetup(t *testing.T) {
-	edited := "# my notes\nowner = ada\n\n# the router, then Tailscale\ndns = 192.0.2.254 100.100.100.100 fd7a:115c:a1e0::53\nprivate = home.example.com\nmemory = 6G\nconfig = /srv/hive\n"
+	edited := "# my notes\nowner = ada\n\n# the router, then Tailscale\ndns = 192.0.2.254 100.100.100.100 fd7a:115c:a1e0::53\nprivate = lab.example.net   home.example.org\nmemory = 6G\nconfig = /srv/hive\n"
 	current, problems := Parse("hive.conf", []byte(edited))
 	if len(problems) > 0 {
 		t.Fatal(problems)
@@ -212,7 +255,7 @@ func TestAHandEditedFileSurvivesSetup(t *testing.T) {
 		t.Fatal(refusal)
 	}
 	written := string(Format(wanted))
-	if !strings.HasSuffix(written, "config = /srv/hive\nowner = ada\ndns = 192.0.2.254 100.100.100.100 fd7a:115c:a1e0::53\nmemory = 6G\nprivate = home.example.com\n") {
+	if !strings.HasSuffix(written, "config = /srv/hive\nowner = ada\ndns = 192.0.2.254 100.100.100.100 fd7a:115c:a1e0::53\nmemory = 6G\nprivate = lab.example.net home.example.org\n") {
 		t.Errorf("the second setup would write:\n%s", written)
 	}
 	if strings.Contains(written, "my notes") {
@@ -275,7 +318,7 @@ func TestSummary(t *testing.T) {
 	}{
 		{Settings{Config: "/srv/hive", Owner: "ada", DNS: addrs("192.0.2.53", "2001:db8::53"), Memory: "4G"}, "config = /srv/hive, owner = ada, dns = 192.0.2.53 2001:db8::53, memory = 4G"},
 		{Settings{Config: "/srv/hive", Owner: "ada", Memory: "512M"}, "config = /srv/hive, owner = ada, dns = (none), memory = 512M"},
-		{Settings{Config: "/srv/hive", Owner: "ada", Memory: "4G", Private: "home.example.com"}, "config = /srv/hive, owner = ada, dns = (none), memory = 4G, private = home.example.com"},
+		{Settings{Config: "/srv/hive", Owner: "ada", Memory: "4G", Private: []string{"home.example.com"}}, "config = /srv/hive, owner = ada, dns = (none), memory = 4G, private = home.example.com"},
 	}
 	for _, tt := range tests {
 		if got := tt.s.Summary(); got != tt.want {

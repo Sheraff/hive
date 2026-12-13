@@ -166,7 +166,7 @@ memory = 4G
 - **`owner`** is the user who runs hive without sudo.
 - **`dns`** names the DNS servers that zones may ask: IP addresses separated by spaces, IPv4 and IPv6 in any order. A name, a range, a port or an address written twice is refused, with the line.
 - **`memory`** is the most memory that everything a zone runs may take together, the same for every zone: a whole number and `M`, `G` or `T`.
-- **`private`** is a fifth line, and the only one that a file need not have: the suffix of the machine's private hostnames, one name in small letters, as in `private = home.example.com`. It is written by hand; `hive setup` has no option for it and keeps it. Without it the machine has no private hostname. See "Private hostnames".
+- **`private`** is optional. Write one or more lowercase DNS suffixes on one line, separated by spaces, as in `private = home.example.org lab.example.net`. Each needs at least two labels. Omit wildcards and leading or trailing dots. Hive rejects duplicates, nested suffixes and a blank value. Omit the line to have no private hostnames. Edit this setting by hand as root. `hive setup` preserves it. See [Private hostnames](#private-hostnames).
 
 **Why `dns`.** The zones' firewall table (`inet hive_zones`, installed as `/etc/hive/zones.nft`) refuses a zone everything that is not the internet: this machine, the private ranges, the tailnet. It has one exception, for every zone: port 53 of the servers of `dns`, and nothing else of them. A zone's user reads the machine's `/etc/resolv.conf` like every user and must resolve names to pull an image, so `dns` should name the servers of that file: a home router, or Tailscale's resolver (`100.100.100.100`, `fd7a:115c:a1e0::53`). Containers do not use them: they are given public resolvers. `hive apply --all` writes the table's two rules for DNS from the setting, one for IPv4 and one for IPv6, each only when it has an address, with the addresses sorted; the rest of the table is the same on every machine.
 
@@ -374,7 +374,15 @@ The config folder's `Caddyfile` is installed as `/etc/caddy/Caddyfile`, and ever
 
 ### Private hostnames
 
-Set `private = home.example.com` in the host settings. Hive treats the suffix itself and every descendant as private. Use one label under the suffix, such as `notes.home.example.com`, for the shared wildcard certificate. Configure tailnet DNS to return this machine’s Tailscale addresses.
+For one private namespace, set `private = home.example.org` in `/etc/hive/hive.conf`. To add a second, extend the same line.
+
+```ini
+private = home.example.org lab.example.net
+```
+
+Hive treats each suffix itself and every descendant as private. For example, `notes.lab.example.net` is private and `notes.notlab.example.net` is public. Configure tailnet DNS for both private namespaces to return this machine’s Tailscale addresses. Install a version of Hive that supports this setting before extending the line. The CLI and service reread it on each command.
+
+Choose one label under a suffix for a wildcard certificate. On the configured host, `hive new` adds the guard automatically for `--host notes.lab.example.net`. Include `--private` to catch a typo that would otherwise create a public site. Offline drafts require the explicit flag to generate the guard.
 
 **Before publishing a private site**, restrict incoming traffic for those addresses to Tailscale and local loopback in the host firewall, for both IPv4 and IPv6. The Caddy guard checks the destination address. A routed LAN connection to that same destination must be denied by the host. Hive manages zone isolation separately. It does not install this host rule. `hive check` probes local addresses and cannot verify external ingress. Verify from a real tailnet client and a separate LAN client before relying on the restriction.
 
@@ -391,8 +399,13 @@ The following Caddyfile uses example addresses and a local CA for a disposable g
 	abort @private_elsewhere
 }
 
-# The one certificate of the private names, and the answer to a private name that no app has.
-*.home.example.com {
+# Each wildcard supplies a certificate and refuses names with no app.
+*.home.example.org {
+	tls internal
+	abort
+}
+
+*.lab.example.net {
 	tls internal
 	abort
 }
@@ -405,28 +418,24 @@ http://, https:// {
 }
 ```
 
-Put the guard first in the app’s `proxy.caddy` block.
+Put `import private` first in every private site block. An app can share one guarded block across both suffixes in its `proxy.caddy`.
 
 ```
-notes.home.example.com {
+notes.home.example.org, notes.lab.example.net {
 	import private
 	reverse_proxy 127.0.0.1:20000
 }
 ```
 
-- **`order abort first`** puts the snippet's `abort` before every other line of a site, wherever `import private` is written in the block. Without it Caddy sorts `abort` after `redir`, `handle` and `route`, and those would answer first.
-- **The snippet** lists the machine's Tailscale addresses (`tailscale ip`). `{http.request.local.host}` is the address of this machine that the connection arrived on, not the caller's: a caller's address proves little here, since what comes through a router arrives from the router. `abort` closes the connection without an HTTP answer.
-- **The wildcard site** has the one certificate of every private name: Caddy then asks for none per name, although its JSON still gives each name a policy of its own. A public authority can only vouch for such names through the DNS, which is why that site's `tls` lines need a plugin of Caddy's for the owner's DNS provider. Its `abort` is the answer to a private name that no app has.
+- **`order abort first`** makes Caddy run the snippet's `abort` before handlers such as `redir`, `handle` and `route`. Without it those handlers can answer first even if the import appears at the top.
+- **The snippet** checks the local destination address against the machine’s Tailscale addresses (`tailscale ip`). It closes other connections without an HTTP answer.
+- **Each wildcard** needs an HTTPS site in the top-level Caddyfile. Configure the appropriate certificate source for each domain. A public CA requires DNS validation for a wildcard. The fallback `abort` refuses unknown names. A wildcard covers one label. The suffix itself and deeper names need their own certificate configuration.
 
-**What every apply refuses**, with the config check, before anything changes. It reads Caddy's JSON, where the snippet is the first route of the site (`handle: [static_response, abort]`, `match: [not: [vars: {http.request.local.host}: [addresses]]]`), and knows this spelling only:
+**Validation before apply** uses Caddy’s adapted routes. For every private hostname, Hive checks that the first effective route aborts connections arriving outside the listed destinations and that every address belongs to `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. It also checks for an HTTPS wildcard in the Caddyfile for each suffix in use. The top-level wildcard sites themselves are exempt from the guard check. This checks for configuration mistakes. Verify the actual certificate and access from clients separately.
 
-- a site under the suffix, in an app's `proxy.caddy` or in the Caddyfile, that does not begin with it: the snippet is missing, or is not the first thing (no `order abort first`, or the import inside a `handle`). The site of the wildcard name itself is the exception.
-- an address in it that is outside Tailscale's ranges (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), such as the machine's address on the home network or `127.0.0.1`: the site would be served to more than the tailnet.
-- a config with a private hostname and no site for `*.<suffix>` in the Caddyfile: Caddy would ask a public authority for a certificate per name.
+**Adding a suffix** can be staged. Set it in the host settings first, then add its wildcard site. Run `hive validate` and review `hive apply --all --dry-run` because changing the Caddyfile affects the host. Apply the reviewed plan and verify wildcard TLS before adding the new alias. If only one app’s site changes next, review `hive apply --app notes --dry-run` and keep that scope on apply. Hive excludes private names under every configured suffix from public DNS checks, including when it looks up existing sites for comparison.
 
-A hostname outside the suffix is none of this rule's business, whatever its block holds. As everywhere, the check is for mistakes: it does not go after a site that is written to get around it. The DNS rule for new hostnames leaves out every private hostname: it resolves to the tailnet, and says nothing about where a public authority finds this machine. A private name that the wildcard does not stand for (the suffix itself, a name two labels under it) gets a certificate of its own, which Caddy too can only obtain through the DNS: its `tls` lines are the owner's as well.
-
-**What `hive check` asks**, two lines per private hostname in place of one: an HTTPS request by its name on each Tailscale address that its site lists and the machine has, which must be answered as for every hostname (with none of those addresses on the machine, Tailscale down or a wrong address in the snippet, the line fails); and the same request on `127.0.0.1`, where the TLS handshake must end well and no HTTP answer must come. `hive list` and `hive status` mark the name, `notes.home.example.com (private)`, and their JSON lists it once more under `privateHostnames`.
+**What `hive check` asks**, two lines per private hostname in place of one: an HTTPS request by its name on each Tailscale address that its site lists and the machine has, which must be answered as for every hostname (with none of those addresses on the machine, Tailscale down or a wrong address in the snippet, the line fails); and the same request on `127.0.0.1`, where the TLS handshake must end well and no HTTP answer must come. `hive list` and `hive status` mark the name, `notes.home.example.org (private)`, and their JSON lists it once more under `privateHostnames`.
 
 ## Secrets and the registry login
 

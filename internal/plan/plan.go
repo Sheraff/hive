@@ -19,6 +19,7 @@ import (
 	"github.com/Sheraff/hive/internal/proxy"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/rights"
+	"github.com/Sheraff/hive/internal/settings"
 	"github.com/Sheraff/hive/internal/zone"
 )
 
@@ -219,12 +220,10 @@ type Proxy struct {
 	Caddyfile File
 	SitesDir  Dir    // hive owns the whole folder
 	Sites     []Site // one per app that has a proxy.caddy, sorted by path
-	// Private is the suffix of the machine's private hostnames, as the
-	// machine's settings have it, or "". No file is written from it, so
-	// Build does not ask for it: whoever reads the settings puts it here,
-	// and Caddy's reading of the files is checked against it (package
-	// proxy).
-	Private string
+	// Private lists the private suffixes from the machine's settings.
+	// Build writes no file from them. The caller supplies them for the
+	// checks of Caddy's reading of the files (package proxy).
+	Private settings.PrivateDomains
 }
 
 // Site is one app's block for the proxy.

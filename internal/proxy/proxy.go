@@ -21,6 +21,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/Sheraff/hive/internal/settings"
 )
 
 // File is one app's block for the proxy: its proxy.caddy.
@@ -37,10 +39,8 @@ type File struct {
 type Set struct {
 	Caddyfile []byte
 	Sites     []File
-	// Private is the suffix of the machine's private hostnames, the setting
-	// "private": a hostname that is this name, or ends in it after a dot,
-	// is for the tailnet only (private.go). Empty: the machine has none.
-	Private string
+	// Private lists the machine's tailnet-only suffixes (private.go).
+	Private settings.PrivateDomains
 }
 
 // Refused is the error of an Adapter for a set that Caddy does not accept.
@@ -82,7 +82,7 @@ type Site struct {
 	TLS bool `json:"tls"`
 	// Cert is Public, Internal or Own. Empty without TLS.
 	Cert string `json:"cert,omitempty"`
-	// Private says that the hostname is under the machine's private suffix.
+	// Private says that the hostname is under a configured private suffix.
 	// Only then lists the addresses of this machine that its site answers
 	// on: those of the restriction that the site begins with, or none when
 	// it does not begin with one.

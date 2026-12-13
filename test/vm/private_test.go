@@ -3,16 +3,25 @@
 package vm
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/testkit"
 )
+
+func TestPrivateSuffixes(t *testing.T) {
+	chain(t, step{"a machine with its apps", installed},
+		step{"one private suffix", privateNames},
+		step{"two private suffixes for one app", privateSuffixes})
+}
 
 // What the owner of a machine with private hostnames has in the Caddyfile,
 // before the import line: the snippet with the machine's Tailscale
@@ -135,5 +144,67 @@ echo "$lines"
 	// The working copy is as it was applied, for whatever comes after.
 	if err := os.WriteFile(filepath.Join(m.config, site), applied, 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Keep the first route in service while the owner adds an alias under a
+// second wildcard. Neither an unguarded alias nor a missing wildcard can
+// borrow the protection of the first hostname.
+func privateSuffixes(t *testing.T, m *machine) {
+	const site = "zones/beta/site/proxy.caddy"
+	const first, second = "site.home.example.com", "site.lab.example.net"
+	const installed = "sha256sum /etc/caddy/Caddyfile /etc/caddy/sites/site.caddy"
+	before := m.must(t, installed)
+	started := m.started(t, "beta", "site")
+	m.must(t, `sed -i 's/^private = home.example.com$/& lab.example.net/' /etc/hive/hive.conf`)
+	reject := func(reason string) {
+		t.Helper()
+		m.sendConfig(t)
+		for _, cmd := range []string{"validate", "apply --all"} {
+			out, code := m.sh(asOwner + "owner hive " + cmd)
+			if code != 1 || !strings.Contains(out, reason) {
+				t.Fatalf("%s: expected refusal with %q, got %d: %s", cmd, reason, code, out)
+			}
+		}
+		if got := m.must(t, installed); got != before {
+			t.Fatal("a refused change replaced installed proxy files")
+		}
+	}
+
+	alias := strings.Replace(privateSite, first, second, 1)
+	m.edit(t, site, func(s string) string { return s + alias })
+	reject("no site for *.lab.example.net, and the config has private hostnames (" + second + ")")
+	m.edit(t, "Caddyfile", func(s string) string {
+		return s + "\n*.lab.example.net {\n\ttls internal\n\tabort\n}\n"
+	})
+	unguarded := strings.Replace(alias, "\timport private\n", "", 1)
+	m.edit(t, site, func(s string) string { return strings.Replace(s, alias, unguarded, 1) })
+	reject("the hostname " + second + " is private")
+
+	// Both concrete names now share the same guarded app block.
+	m.edit(t, site, func(s string) string {
+		return strings.Replace(strings.TrimSuffix(s, unguarded), first, first+", "+second, 1)
+	})
+	m.sendConfig(t)
+	m.must(t, asOwner+"owner hive validate")
+	m.applyOK(t)
+	list := m.must(t, asOwner+"owner hive list --app site")
+	raw := m.must(t, asOwner+"owner hive status --app site --json")
+	var status look.Status
+	if err := json.Unmarshal([]byte(raw), &status); err != nil || len(status.Zones) != 1 || len(status.Zones[0].Apps) != 1 ||
+		!slices.Equal(status.Zones[0].Apps[0].PrivateHostnames, []string{first, second}) {
+		t.Fatalf("expected just the two private hostnames in status: %s", raw)
+	}
+	checks := m.must(t, asOwner+"owner hive check")
+	for _, host := range []string{first, second} {
+		testkit.Wants(t, "private alias", list, host+" (private)")
+		diagnoseJSON(t, m, "site --host "+host+" --path /hostname", 0, `"host": "`+host+`"`, `"private": true`, `"status": 200`)
+		testkit.Wants(t, "host checks", checks,
+			"https://"+host+", a private hostname, answers on this machine's Tailscale addresses",
+			"https://"+host+" is served on no other address: on 127.0.0.1")
+	}
+	testkit.Wants(t, "public route", checks, "https://site.hive.test answers on this machine")
+	if m.started(t, "beta", "site") != started {
+		t.Fatal("adding the private alias restarted the app")
 	}
 }

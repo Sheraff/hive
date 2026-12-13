@@ -21,5 +21,6 @@ Recent output from web.service
   2026-12-10 00:05:54 err-from-web
   2026-12-10 00:34:37 before-restart
 
-Read the last 50 lines of app output.
+Explore
+  Read the last 50 lines of app output.
   hive logs --app web -n 50

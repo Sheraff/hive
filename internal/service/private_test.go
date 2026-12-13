@@ -1,6 +1,7 @@
 package service
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -151,4 +152,35 @@ func TestCheckPrivateHostnameWithoutTheSnippet(t *testing.T) {
 		"  home/notes: https://notes.home.example.com answers on this machine (port 443) with a valid certificate for its name\n")
 	out, _, _ = w.hive("status")
 	testkit.Wants(t, "hive status", out, "notes.home.example.com (private)\n", "The proxy's files of the config have a problem, so the hostnames may not be right. See: hive check\n")
+}
+
+// Only the settings change, so the service must invalidate its cached
+// reading of the same files before the next status and check.
+func TestPrivateAliasAfterSettingsChange(t *testing.T) {
+	const home, lab = "notes.home.example.com", "notes.lab.example.net"
+	const site = "zones/home/notes/proxy.caddy"
+	cfg := maps.Clone(privateConfig)
+	cfg["Caddyfile"] += "\n*.lab.example.net {\n\ttls internal\n\tabort\n}\n"
+	cfg[site] = strings.Replace(cfg[site], home, home+", "+lab, 1)
+	w := startPrivate(t, cfg)
+	w.zones.sites["127.0.0.1:443 "+lab] = aborted
+
+	private := func() []string { return w.statusJSON("--app", "notes").Zones[0].Apps[0].PrivateHostnames }
+	testkit.Lines(t, "before", private(), []string{home})
+	settings, err := os.ReadFile(w.server.SettingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(settings), "private = home.example.com", "private = home.example.com lab.example.net", 1)
+	if err := os.WriteFile(w.server.SettingsPath, []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Lines(t, "after", private(), []string{home, lab})
+	out, stderr, code := w.hive("check")
+	if code != 0 || stderr != "" {
+		t.Fatal(code, stderr, out)
+	}
+	for _, host := range []string{home, lab} {
+		testkit.Wants(t, "private checks", out, "https://"+host+", a private hostname", "https://"+host+" is served on no other address")
+	}
 }

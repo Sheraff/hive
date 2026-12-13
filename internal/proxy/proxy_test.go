@@ -381,8 +381,8 @@ func TestTheStandInAgreesWithCaddy(t *testing.T) {
 		"nothing but the answer":    {Caddyfile: []byte("import sites/*.caddy\nhttp://, https:// {\n\trespond 403\n}\n"), Sites: []proxy.File{api, plain}},
 		"a line of the owner's own": {Caddyfile: []byte("import sites/*.caddy\nhttp://, https:// {\n\tlog\n\tlog_append refused yes\n\trespond 403\n}\n"), Sites: []proxy.File{api, plain}},
 		"two owners":                {Caddyfile: []byte(caddyfile), Sites: []proxy.File{web, app("shop", "web.example.com {\n\trespond 204\n}\n")}},
-		"a private hostname":        {Caddyfile: []byte(privateCaddyfile), Sites: []proxy.File{notes}, Private: "home.example.com"},
-		"one without the snippet":   {Caddyfile: []byte(privateCaddyfile), Sites: []proxy.File{open}, Private: "home.example.com"},
+		"a private hostname":        {Caddyfile: []byte(privateCaddyfile), Sites: []proxy.File{notes}, Private: []string{"home.example.com"}},
+		"one without the snippet":   {Caddyfile: []byte(privateCaddyfile), Sites: []proxy.File{open}, Private: []string{"home.example.com"}},
 		"the fixture of the repo":   fixture(t, "../../testdata/basic"),
 		"the fixture of the VM":     fixture(t, "../../testdata/vm"),
 	}

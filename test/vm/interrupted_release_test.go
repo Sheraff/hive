@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/recovery"
 )
 
@@ -134,6 +135,25 @@ func TestManualRelease(t *testing.T) {
 		if initial.Policy != recovery.Manual {
 			t.Fatal(initial)
 		}
+		// The same read-only command moves from optional inspection to
+		// the first next step once the deployment needs recovery.
+		checkStatus := func(interrupted bool) {
+			t.Helper()
+			raw := m.must(t, asOwner+"owner hive status --app one --json")
+			var status look.Status
+			if err := json.Unmarshal([]byte(raw), &status); err != nil {
+				t.Fatal(err)
+			}
+			steps := status.Explore
+			if interrupted {
+				steps = status.Next
+			}
+			if !interrupted && len(status.Next) != 0 || len(steps) == 0 || steps[0].Command != "hive release status --app one" ||
+				strings.Contains(steps[0].Purpose, "interrupted") != interrupted {
+				t.Fatalf("unexpected advice for interrupted=%v: %s", interrupted, raw)
+			}
+		}
+		checkStatus(false)
 		m.push(t, "one", "broken")
 		guardCmd(t, m, "systemctl start hive-update.service", 0)
 		guardCmd(t, m, "in-zone hooks podman exec asker /hive release update --signal --app one", 1, "skipped, manual updates")
@@ -149,6 +169,7 @@ func TestManualRelease(t *testing.T) {
 		if pending.Pending == "" || pending.CurrentDigest != initial.CurrentDigest || pending.LastRejectedDigest() == "" {
 			t.Fatal(pending)
 		}
+		checkStatus(true)
 		m.must(t, "in-zone apps systemctl --user start one.service; ! in-zone apps systemctl --user is-active --quiet one.service")
 		got := m.must(t, "journalctl --no-pager -o cat _SYSTEMD_USER_UNIT=one.service --since '"+since+"'")
 		if !strings.Contains(got, "Recovery required") {

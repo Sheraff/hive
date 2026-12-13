@@ -153,10 +153,15 @@ Public certificates
   only after confirming the routing separately.
 
 Private sites
-  Set private = SUFFIX in ` + settings.Path + `. Hive treats the suffix
-  and names below it as private. For a new site choose one label under
-  that suffix so the wildcard certificate covers it. Point private DNS at
-  the host's Tailscale address.
+  In ` + settings.Path + `, list one or more lowercase suffixes
+  on one line. Each must be distinct and outside the others.
+
+    private = home.example.org lab.example.net
+
+  Hive treats each suffix and all names below it as private. Choose
+  one label under a suffix for wildcard TLS. On this host, hive new adds
+  the guard automatically. Use --private to catch an incorrect suffix.
+  Point private DNS at this host's Tailscale address.
 
   Add order abort first in Caddy's global options. Define the following
   snippet in the Caddyfile, replacing ADDRESSES with this host's Tailscale
@@ -169,9 +174,15 @@ Private sites
 
   Begin each private site block with import private. Hive checks Caddy's
   interpretation, including the first rule and address ranges. Only
-  100.64.0.0/10 and fd7a:115c:a1e0::/48 qualify. Include a wildcard site
-  for *.SUFFIX in the Caddyfile. Configure its TLS certificate and use
-  abort to refuse private names that have no app.
+  100.64.0.0/10 and fd7a:115c:a1e0::/48 qualify. For each suffix in use
+  include an HTTPS wildcard site in the Caddyfile, e.g. *.lab.example.net.
+  Configure its TLS certificate and use abort to refuse unknown names.
+  An app can share one guarded block across suffixes.
+
+    notes.home.example.org, notes.lab.example.net {
+        import private
+        reverse_proxy 127.0.0.1:20000
+    }
 
   The guard checks the destination address. On the host firewall, restrict
   ingress to Tailscale addresses to traffic arriving via Tailscale or

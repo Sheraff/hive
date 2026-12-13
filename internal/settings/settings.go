@@ -11,7 +11,7 @@
 //	owner = ada
 //	dns = 192.0.2.53 2001:db8::53
 //	memory = 4G
-//	private = home.example.com
+//	private = home.example.org lab.example.net
 package settings
 
 import (
@@ -43,11 +43,9 @@ type Settings struct {
 	// Memory is the most memory that everything a zone runs may take
 	// together, the same for every zone, as the file has it: "4G".
 	Memory string
-	// Private is the suffix of the machine's private hostnames: a hostname
-	// that is this name, or ends in it after a dot, is for the tailnet
-	// only (package proxy). The one line that a file need not have. Empty:
-	// the machine has no private hostnames.
-	Private string
+	// Private lists the machine's tailnet-only suffixes in file order.
+	// Without this optional line the machine has no private hostnames.
+	Private PrivateDomains
 }
 
 // DefaultMemory is the memory setting that "hive setup" writes on a machine
@@ -99,10 +97,11 @@ func Parse(where string, content []byte) (Settings, []string) {
 			}
 			s.Memory = value
 		case key == "private":
-			if !privateForm.MatchString(value) {
-				problem(i+1, "private: %q is not the suffix of hostnames. Write one name in small letters, with nothing before it, for example: private = home.example.com", value)
+			domains, wrong := parsePrivate(value)
+			for _, sentence := range wrong {
+				problem(i+1, "private: %s", sentence)
 			}
-			s.Private = value
+			s.Private = domains
 		default:
 			problem(i+1, "there is no setting %q. The settings are config, owner, dns, memory and private.", key)
 		}
@@ -179,9 +178,59 @@ func ParseMemory(value string) (int64, string) {
 	return n << map[string]uint{"M": 20, "G": 30, "T": 40}[m[2]], ""
 }
 
-// privateForm is the suffix of the private hostnames as the settings have
-// it: a name of two labels or more, as Caddy writes a hostname.
-var privateForm = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+var hostname = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+
+// ValidHostname reports whether a name has two or more lowercase DNS labels.
+func ValidHostname(name string) bool { return len(name) <= 253 && hostname.MatchString(name) }
+
+// PrivateDomains lists the non-overlapping suffixes of private hostnames.
+type PrivateDomains []string
+
+func parsePrivate(value string) (PrivateDomains, []string) {
+	if value == "" {
+		return nil, []string{"add a suffix or omit the line to have no private hostnames."}
+	}
+	var domains PrivateDomains
+	var problems []string
+	for suffix := range strings.FieldsSeq(value) {
+		if _, err := netip.ParseAddr(suffix); err == nil || !ValidHostname(suffix) {
+			problems = append(problems, fmt.Sprintf("%q is not the suffix of hostnames. Write lowercase names separated by spaces, for example private = home.example.org lab.example.net", suffix))
+			continue
+		}
+		// A site must have one unambiguous wildcard, regardless of the
+		// order in which the owner wrote the suffixes.
+		i := slices.IndexFunc(domains, func(other string) bool {
+			return suffix == other || strings.HasSuffix(suffix, "."+other) || strings.HasSuffix(other, "."+suffix)
+		})
+		switch {
+		case i == -1:
+			domains = append(domains, suffix)
+		case domains[i] == suffix:
+			problems = append(problems, fmt.Sprintf("%s is there twice.", suffix))
+		default:
+			problems = append(problems, fmt.Sprintf("%s and %s overlap. Choose separate suffixes.", domains[i], suffix))
+		}
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return domains, nil
+}
+
+// String formats the suffixes as one value for the private setting.
+func (d PrivateDomains) String() string { return strings.Join(d, " ") }
+
+// Suffix returns the private suffix that is the host itself or follows a
+// dot in it. The caller supplies a lowercase name. Public names return "".
+func (d PrivateDomains) Suffix(host string) string {
+	host = strings.TrimSuffix(host, ".")
+	for _, suffix := range d {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return suffix
+		}
+	}
+	return ""
+}
 
 func isPrefix(word string) bool {
 	_, err := netip.ParsePrefix(word)
@@ -218,8 +267,8 @@ func Format(s Settings) []byte {
 		dns += " " + FormatDNS(s.DNS)
 	}
 	private := ""
-	if s.Private != "" {
-		private = "private = " + s.Private + "\n"
+	if len(s.Private) > 0 {
+		private = "private = " + s.Private.String() + "\n"
 	}
 	return fmt.Appendf(nil, `# The settings of hive on this machine. "hive setup" writes this file.
 # To change a setting: sudo hive setup --change ..., or edit the line here.
@@ -232,9 +281,9 @@ func Format(s Settings) []byte {
 # memory: the most memory that everything a zone runs may take together, a
 # number and M, G or T, the same for every zone. "hive apply" writes the
 # settings of each zone from it.
-# private: optional, and written by hand: the suffix of this machine's
-# private hostnames, for example "private = home.example.com". "hive apply"
-# then refuses a site under it that is not for the tailnet only.
+# private: optional, and written by hand. Separate suffixes with spaces,
+# for example "private = home.example.org lab.example.net". "hive apply"
+# requires sites under each suffix to be for the tailnet only.
 config = %s
 owner = %s
 %s
@@ -249,16 +298,17 @@ func (s Settings) Summary() string {
 		dns = "(none)"
 	}
 	private := ""
-	if s.Private != "" {
-		private = ", private = " + s.Private
+	if len(s.Private) > 0 {
+		private = ", private = " + s.Private.String()
 	}
 	return fmt.Sprintf("config = %s, owner = %s, dns = %s, memory = %s%s", s.Config, s.Owner, dns, s.Memory, private)
 }
 
-// Equal reports whether two settings say the same. The order of the DNS
-// servers says nothing.
+// Equal reports whether two settings say the same. Neither the order of
+// DNS servers nor the order of private suffixes matters.
 func (s Settings) Equal(other Settings) bool {
-	return s.Config == other.Config && s.Owner == other.Owner && s.Memory == other.Memory && s.Private == other.Private &&
+	return s.Config == other.Config && s.Owner == other.Owner && s.Memory == other.Memory &&
+		slices.Equal(slices.Sorted(slices.Values(s.Private)), slices.Sorted(slices.Values(other.Private))) &&
 		slices.Equal(sorted(s.DNS), sorted(other.DNS))
 }
 

@@ -2,6 +2,7 @@ package look
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -17,12 +18,63 @@ func TestEmptyStatusWithInvalidConfig(t *testing.T) {
 func TestMissingZoneAdvice(t *testing.T) {
 	s := Status{Zones: []Zone{{Name: "alpha", State: ZoneMissing, Apps: []App{{Name: "web", Quadlet: QuadletDesired}}}}}
 	z := &s.Zones[0]
-	if got := s.Suggestions(); len(got) != 1 || got[0].Command != "hive apply --zone alpha --dry-run" {
+	if got, _ := s.Suggestions(); len(got) != 1 || got[0].Command != "hive apply --zone alpha --dry-run" {
 		t.Fatal(got)
 	}
 	z.Name = "alpha --all"
-	if got := s.Suggestions(); len(got) != 1 || got[0].Command != "hive list" {
+	if got, _ := s.Suggestions(); len(got) != 1 || got[0].Command != "hive list" {
 		t.Fatal(got)
+	}
+}
+
+func TestStatusReleaseAdvice(t *testing.T) {
+	const command = "hive release status --app web"
+	for _, tt := range []struct {
+		name        string
+		release     Release
+		description string
+		optional    bool
+	}{
+		{"manual", Release{Policy: "manual"}, "Manual updates only.", true},
+		{"local build", Release{Policy: "manual", Local: true, Held: true}, "Manual updates only.", true},
+		{"automatic", Release{Policy: "automatic"}, "Automatic updates enabled.", true},
+		{"paused", Release{Policy: "automatic", Held: true}, "Automatic updates on hold.", false},
+		{"saved pause", Release{Policy: "manual", Held: true}, "A pause is saved", false},
+		{"rejected", Release{Policy: "manual", Rejected: []string{"bad"}}, "skipping 1 rejected build", false},
+		{"unreadable", Release{Problem: "Cannot read release record."}, "Cannot read release record.", false},
+		{"unknown policy", Release{}, "Update policy unknown.", false},
+		{"pending only", Release{Pending: true}, "Deployment pending.", false},
+		{"deploying", Release{Pending: true, InProgress: true}, "Deployment in progress.", false},
+		{"interrupted", Release{Policy: "manual", RecoveryRequired: true}, "Recovery required.", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := oneApp(t)
+			a := &s.Zones[0].Apps[0]
+			a.Release = &tt.release
+			s.Next, s.Explore = s.Suggestions()
+			steps := s.Next
+			if tt.optional {
+				if len(s.Next) != 0 || len(s.Explore) != 2 || s.Explore[1].Command != "hive logs --app web -n 50" {
+					t.Fatalf("healthy app advice: %+v, %+v", s.Next, s.Explore)
+				}
+				steps = s.Explore
+			}
+			if len(steps) == 0 || steps[0].Command != command || strings.Contains(steps[0].Purpose, "interrupted") != tt.release.RecoveryRequired {
+				t.Fatal(steps)
+			}
+			var b bytes.Buffer
+			One(Terminal{Writer: &b, Width: 140, Color: true}, s)
+			text := sgr.ReplaceAllString(b.String(), "")
+			if !strings.Contains(text, tt.description) || strings.Count(text, command) != 1 ||
+				strings.Contains(text, "Next steps") == tt.optional ||
+				strings.Contains(text, "Recovery required") != tt.release.RecoveryRequired ||
+				tt.optional && !strings.Contains(text, "Explore\n  View saved images and update policy.\n  "+command) {
+				t.Fatal(text)
+			}
+			if tt.optional && strings.Contains(b.String(), "\x1b[33mManual updates") {
+				t.Fatal(b.String())
+			}
+		})
 	}
 }
 
@@ -66,7 +118,7 @@ func TestOneSeparatesStatusFromAdvice(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := oneApp(t)
 			tt.change(&s.Zones[0].Apps[0])
-			s.Next = s.Suggestions()
+			s.Next, s.Explore = s.Suggestions()
 			var plain, interactive bytes.Buffer
 			One(&plain, s)
 			One(Terminal{Writer: &interactive, Width: 140}, s)
@@ -81,7 +133,7 @@ func TestOneSeparatesStatusFromAdvice(t *testing.T) {
 						t.Errorf("unexpected %q in %s", omit, text)
 					}
 				}
-				for _, step := range s.Next {
+				for _, step := range slices.Concat(s.Next, s.Explore) {
 					if step.Purpose == "" || !strings.Contains(text, step.Purpose+"\n  "+step.Command+"\n") {
 						t.Errorf("suggestion missing its purpose: %+v", step)
 					}

@@ -169,7 +169,7 @@ func loadConfig(env Env, o Request, set SettingsFile) (*Model, bool) {
 // not empty, is a zone to give an ID to even if it has no folder yet. dns
 // names the DNS servers that zones may ask and memory is what a zone may
 // take (zoneSettings); the port map does not depend on them and gives none.
-// The suffix of the private hostnames is the one of the settings, when
+// The private suffixes come from the settings, when
 // there are settings. On a problem it prints it and returns false.
 //
 // The apps of the config may share the folders of the owner that the
@@ -288,11 +288,11 @@ func Resolvers(env Env) (taken []netip.Addr, left, none string) {
 // from the users and groups that the machine has, and with the IDs the
 // desired state. folder is the config folder, dns names the DNS servers
 // that zones may ask, memory is the most memory that a zone may take,
-// private is the suffix of the private hostnames, or "", and
+// private lists the suffixes of private hostnames, and
 // owner is the user whose folders apps may share, who is looked up among
 // the users. The command and hive's service both work it
 // out here.
-func Desired(cfg *config.Config, folder string, users []state.User, groups []state.Group, dns []netip.Addr, memory, private, owner string) (map[string]int, *plan.Desired, []string) {
+func Desired(cfg *config.Config, folder string, users []state.User, groups []state.Group, dns []netip.Addr, memory string, private settings.PrivateDomains, owner string) (map[string]int, *plan.Desired, []string) {
 	ids, problems := zone.AssignIDs(cfg.Wants(), accounts(users), groupAccounts(groups))
 	if len(problems) > 0 {
 		return nil, nil, problems

@@ -43,7 +43,7 @@ func (s *Server) Sites(set proxy.Set) (*proxy.Picture, error) {
 		hash.Write(b)
 	}
 	part(set.Caddyfile)
-	part([]byte(set.Private))
+	part([]byte(set.Private.String()))
 	for _, site := range set.Sites {
 		part([]byte(site.App))
 		part([]byte(site.Source))

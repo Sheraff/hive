@@ -29,8 +29,11 @@ type Status struct {
 	// Zone is set only for a zone request, even on a single-zone host.
 	Zone string `json:"zone,omitempty"`
 	// Notes say what could not be shown, when something could not.
-	Notes []string     `json:"notes,omitempty"`
-	Next  []Suggestion `json:"next,omitempty"`
+	Notes []string `json:"notes,omitempty"`
+	// For one app, keep checks prompted by a problem separate from
+	// optional ways to inspect a healthy deployment.
+	Next    []Suggestion `json:"next,omitempty"`
+	Explore []Suggestion `json:"explore,omitempty"`
 }
 
 // Suggestion pairs a command with the question or task it addresses.

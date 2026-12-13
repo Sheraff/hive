@@ -64,9 +64,9 @@ func updateColor(r *Release) string {
 	switch {
 	case r.InProgress:
 		return warning
-	case r.Problem != "" || r.RecoveryRequired || r.Pending:
+	case r.Problem != "" || r.RecoveryRequired:
 		return bad
-	case r.Held || len(r.Rejected) > 0 || !r.Policy.Valid():
+	case r.needsAttention():
 		return warning
 	default:
 		return accent

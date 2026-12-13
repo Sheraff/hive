@@ -291,7 +291,7 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 		}
 		app.Detail = d
 		if l.diagnose {
-			status.Next = status.Suggestions()
+			status.Next, status.Explore = status.Suggestions()
 		}
 	}
 	return status, nil

@@ -14,6 +14,7 @@ import (
 	"github.com/Sheraff/hive/internal/client"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/probe"
+	"github.com/Sheraff/hive/internal/settings"
 	"github.com/Sheraff/hive/internal/wire"
 )
 
@@ -63,7 +64,7 @@ func diagnose(env Env, o options, rest []string) int {
 		if !probe.SimplePath(o.path) {
 			return usage(env, "--path needs a simple absolute path such as /ready, without a query or fragment.")
 		}
-		if o.app.host != "" && !routeName(o.app.host) {
+		if o.app.host != "" && !settings.ValidHostname(o.app.host) {
 			return usage(env, "--host needs the app's lowercase DNS name without a scheme, port or path.")
 		}
 		r := &routeCheck{Path: o.path, Host: o.app.host, Expected: 200}
@@ -289,8 +290,6 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 	}
 }
 
-func routeName(name string) bool { return len(name) <= 253 && hostname.MatchString(name) }
-
 func (d *diagnosis) checkRoute(a look.App, get func(host, path string, private bool) (int, string)) {
 	r := d.Route
 	if r.Host == "" && len(a.Hostnames) == 1 {
@@ -301,7 +300,7 @@ func (d *diagnosis) checkRoute(a look.App, get func(host, path string, private b
 		d.suggest(inspectApp(d.App))
 		return
 	}
-	if !routeName(r.Host) || !slices.Contains(a.Hostnames, r.Host) {
+	if !settings.ValidHostname(r.Host) || !slices.Contains(a.Hostnames, r.Host) {
 		d.Add("route", "The hostname belongs to this app", "Skipped. Choose a concrete --host from "+strings.Join(a.Hostnames, ", ")+".")
 		return
 	}

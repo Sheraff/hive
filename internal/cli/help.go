@@ -203,7 +203,7 @@ Use --config DIR to read another folder. Hive does not query running apps.
 
   ?          A proxy file exists but its hostnames could not be read
   -          No declaration
-  (private)  A hostname under the configured private suffix
+  (private)  A hostname matching a configured private suffix
   open:      A port published beyond loopback
 
 Inspect one zone before adding an app.

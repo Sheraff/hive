@@ -17,6 +17,7 @@ import (
 	"github.com/Sheraff/hive/internal/ports"
 	"github.com/Sheraff/hive/internal/reconcile"
 	"github.com/Sheraff/hive/internal/recovery"
+	"github.com/Sheraff/hive/internal/settings"
 	"github.com/Sheraff/hive/internal/zone"
 )
 
@@ -24,7 +25,6 @@ import (
 // into a systemd unit or Caddyfile, not escaped command-line arguments.
 var (
 	imageRef      = regexp.MustCompile(`^([a-z0-9][a-z0-9.-]*)(:[0-9]{1,5})?(/[a-z0-9]+([._-]+[a-z0-9]+)*)+(:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$`)
-	hostname      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 	healthCommand = regexp.MustCompile(`^[a-zA-Z0-9_./][a-zA-Z0-9_./-]*( [a-zA-Z0-9_./-]+)*$`)
 	healthPath    = regexp.MustCompile(`^/[a-zA-Z0-9._/-]*$`)
 	// One literal assignment, without word splitting, escapes, systemd
@@ -65,7 +65,7 @@ func (opt appOptions) validate() error {
 	if opt.updates != "" && (!recovery.Policy(opt.updates).Valid() || strings.Contains(opt.image, "@")) {
 		return fmt.Errorf("--updates needs automatic or manual and a tagged image. Omit the policy for a digest pin")
 	}
-	if opt.host != "" && (len(opt.host) > 253 || !hostname.MatchString(opt.host)) {
+	if opt.host != "" && !settings.ValidHostname(opt.host) {
 		return fmt.Errorf("--host needs a lowercase DNS name without a scheme, port or path")
 	}
 	if opt.private && opt.host == "" {
@@ -187,11 +187,11 @@ func newCommand(env Env, o options, rest []string) int {
 	}
 	if o.offline {
 		if opt.private {
-			note("Private suffix unknown. Confirm one label under the target's configured suffix.")
+			note("Private suffix unknown. Confirm one label under a private suffix on the target.")
 		} else if opt.host != "" {
 			note("Private suffix unknown. This site has no private guard. For a tailnet site, add --private.")
 		}
-	} else if opt.private && set.Private == "" {
+	} else if opt.private && len(set.Private) == 0 {
 		// An offline fixture can draft a guarded route. Never mistake
 		// an explicit path to the configured folder for an offline draft.
 		if configured {
@@ -199,18 +199,15 @@ func newCommand(env Env, o options, rest []string) int {
 		}
 		note("Draft only. No private suffix is configured here. Verify the private route on the target before applying.")
 	}
-	if set.Private != "" && opt.host != "" {
-		matches := opt.host == set.Private || strings.HasSuffix(opt.host, "."+set.Private)
-		if opt.private && !matches {
-			return usage(env, "Private hostnames must be under "+set.Private+".")
+	if len(set.Private) > 0 && opt.host != "" {
+		suffix := set.Private.Suffix(opt.host)
+		if opt.private && suffix == "" {
+			return usage(env, "Private hostnames must be under "+strings.Join(set.Private, " or ")+".")
 		}
-		if matches {
-			_, suffix, _ := strings.Cut(opt.host, ".")
-			if suffix != set.Private {
-				return usage(env, "The private wildcard covers one label under "+set.Private+". See hive help routes.")
-			}
+		if _, parent, _ := strings.Cut(opt.host, "."); suffix != "" && parent != suffix {
+			return usage(env, "The private wildcard covers one label under "+suffix+". See hive help routes.")
 		}
-		opt.private = matches
+		opt.private = suffix != ""
 	}
 	if !o.dryRun && folder != "" {
 		lock, err := execute.LockApps(folder)

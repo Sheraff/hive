@@ -8,20 +8,23 @@ import (
 	"github.com/Sheraff/hive/internal/zone"
 )
 
-// Suggestions describes how to inspect one observed app. No suggested action
-// changes the host or assumes that a prior deployment finished.
-func (s Status) Suggestions() []Suggestion {
+// Suggestions separates follow-up checks from optional inspection of one
+// observed app. No suggested action changes the host.
+func (s Status) Suggestions() (next, explore []Suggestion) {
 	if len(s.Zones) != 1 || len(s.Zones[0].Apps) != 1 {
-		return nil
+		return nil, nil
 	}
 	z := s.Zones[0]
 	a := z.Apps[0]
 	if !zone.ValidName(a.Name) || s.App != "" && a.Name != s.App {
-		return nil
+		return nil, nil
 	}
-	var next []Suggestion
-	if a.Release != nil {
-		next = append(next, reviewRelease(a.Name))
+	if r := a.Release; r != nil {
+		if r.needsAttention() {
+			next = append(next, r.review(a.Name))
+		} else {
+			explore = append(explore, r.review(a.Name))
+		}
 	}
 	switch {
 	case s.ConfigError != "":
@@ -31,13 +34,20 @@ func (s Status) Suggestions() []Suggestion {
 	case a.Quadlet != "" && a.Quadlet != QuadletMatching, z.State == ZoneStopped,
 		a.State == Missing, a.Detail != nil && a.Detail.ProxyProblem != "":
 		next = append(next, Suggestion{"Preview the full plan and flag changes outside this app.", "hive apply --app " + a.Name + " --dry-run"})
-	case !a.Up() || a.InspectionProblem() != "" || a.Health == "starting":
+	case !a.Up() || a.InspectionProblem() != "" || a.Health == "starting" || a.LatestCheckFailed():
 		next = append(next, Suggestion{"Check the installed files and container health.", "hive diagnose --app " + a.Name})
 	}
-	if a.Detail != nil && len(a.Detail.Recent) > 0 || a.State == Failed || a.State == Restarting || a.Health == "unhealthy" {
-		next = append(next, Suggestion{"Read the last 50 lines of app output.", "hive logs --app " + a.Name + " -n 50"})
+	logs := Suggestion{"Read the last 50 lines of app output.", "hive logs --app " + a.Name + " -n 50"}
+	if a.State == Failed || a.State == Restarting || a.Health == "unhealthy" || a.LatestCheckFailed() {
+		next = append(next, logs)
+	} else if a.Detail != nil && len(a.Detail.Recent) > 0 {
+		if !a.Up() || a.InspectionProblem() != "" || a.Health == "starting" || a.Release != nil && a.Release.RecoveryRequired {
+			next = append(next, logs)
+		} else {
+			explore = append(explore, logs)
+		}
 	}
-	return next
+	return next, explore
 }
 
 // MissingZoneAdvice previews the account and all apps in a declared zone.
@@ -53,25 +63,44 @@ func (s Suggestion) Inline() string {
 	return strings.TrimSuffix(s.Purpose, ".") + " with " + s.Command + "."
 }
 
-func reviewRelease(app string) Suggestion {
-	return Suggestion{"Review saved images and any unfinished deployment.", "hive release status --app " + app}
+const viewRelease = "View saved images and update policy."
+
+func (r Release) review(app string) Suggestion {
+	purpose := viewRelease
+	switch {
+	case r.InProgress:
+		purpose = "Check the saved result after the deployment ends."
+	case r.RecoveryRequired:
+		purpose = "Review the interrupted deployment and saved images."
+	case r.Pending:
+		purpose = "Check the pending deployment."
+	case r.needsAttention():
+		purpose = "Review saved images and update policy."
+	}
+	return Suggestion{purpose, "hive release status --app " + app}
 }
 
 // PrintSuggestions puts the purpose immediately above each copyable command.
 func PrintSuggestions(w io.Writer, next []Suggestion) {
-	if len(next) == 0 {
+	if _, interactive := w.(Terminal); interactive {
+		printGroup(w, "Next steps", next)
 		return
 	}
-	_, interactive := w.(Terminal)
-	if interactive {
-		Section(w, "Next steps", "")
-	}
 	for _, step := range next {
-		if interactive {
-			fmt.Fprintf(w, "  %s\n  %s\n", Muted(w, Prose(w, step.Purpose, 2)), Command(w, step.Command))
-		} else {
-			fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, step.Command)
+		fmt.Fprintf(w, "\n%s\n  %s\n", step.Purpose, step.Command)
+	}
+}
+
+func printGroup(w io.Writer, title string, steps []Suggestion) {
+	if len(steps) == 0 {
+		return
+	}
+	Section(w, title, "")
+	for i, step := range steps {
+		if i == 0 || step.Purpose != steps[i-1].Purpose {
+			fmt.Fprintln(w, "  "+Muted(w, Prose(w, step.Purpose, 2)))
 		}
+		fmt.Fprintln(w, "  "+Command(w, step.Command))
 	}
 }
 
@@ -92,7 +121,7 @@ func quadletWarning(a App) string {
 // An inspection problem takes the headline, so an interrupted deployment
 // still needs its full recovery warning in the updates section.
 func (a App) showsRecovery() bool {
-	if a.Release == nil || !(a.Release.Pending || a.Release.RecoveryRequired) || a.Release.InProgress || a.State == "" {
+	if a.Release == nil || !a.Release.RecoveryRequired || a.Release.InProgress || a.State == "" {
 		return false
 	}
 	return a.State != Running || a.Container != nil && a.Container.State == "running" && a.InspectionProblem() == ""

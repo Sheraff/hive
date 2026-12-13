@@ -66,7 +66,7 @@ func TestOneTerminal(t *testing.T) {
 	a.Ports = append(a.Ports, config.Port{Address: "0.0.0.0", Host: 20002, Container: 2222})
 	a.Detail.Volumes = []Volume{{Kind: config.VolumeNamed, Name: "web-data", Target: "/data",
 		Path: "/var/lib/hive/zones/alpha/volumes/web-data/_data"}}
-	s.Next = s.Suggestions()
+	s.Next, s.Explore = s.Suggestions()
 
 	for _, width := range []int{32, 80, 140} {
 		var output, noColor bytes.Buffer
@@ -232,6 +232,55 @@ func TestTerminalTableAdvice(t *testing.T) {
 	testkit.Wants(t, "missing zones", got, "hive apply --zone new --dry-run", "hive apply --zone extra --dry-run")
 	if strings.Contains(got, "32m") || strings.Count(got, "hive apply ") != 2 {
 		t.Fatal(got)
+	}
+}
+
+func TestTableGroupsManualUpdates(t *testing.T) {
+	manual := &Release{Policy: "manual"}
+	s := Status{Zones: []Zone{
+		{Name: "alpha", Apps: []App{
+			{Zone: "alpha", Name: "web", Release: manual},
+			{Zone: "alpha", Name: "worker", Release: &Release{Policy: "manual", Local: true, Held: true}},
+		}},
+		{Name: "beta", Apps: []App{{Zone: "beta", Name: "reader", Release: manual}}},
+	}}
+	for _, scope := range []string{"host", "zone", "mixed"} {
+		p := s
+		switch scope {
+		case "zone":
+			p.Zone, p.Zones = "alpha", s.Zones[:1]
+		case "mixed":
+			p.Zones = append(p.Zones, Zone{Name: "gamma", Apps: []App{
+				{Zone: "gamma", Name: "db", Release: &Release{Policy: "manual", Pending: true, RecoveryRequired: true}},
+			}})
+		}
+		var plain, tty, color bytes.Buffer
+		Table(&plain, p)
+		Table(Terminal{Writer: &tty, Width: 32}, p)
+		Table(Terminal{Writer: &color, Width: 32, Color: true}, p)
+		if tty.String() != sgr.ReplaceAllString(color.String(), "") {
+			t.Fatalf("%s: color changed the layout", scope)
+		}
+		for _, raw := range []string{plain.String(), tty.String()} {
+			got := strings.Join(strings.Fields(raw), " ")
+			testkit.Wants(t, scope, got, "Manual updates only for alpha/web, alpha/worker", "Explore View saved images and update policy. hive release status --zone alpha")
+			if strings.Count(got, "View saved images") != 1 || strings.Contains(got, "unfinished") ||
+				strings.Contains(got, "hive release status --app reader") != (scope != "zone") ||
+				strings.Contains(got, "hive release status --app web") {
+				t.Fatal(raw)
+			}
+			if scope == "mixed" {
+				testkit.Wants(t, scope, got, "gamma/db", "Recovery required.", "hive release status --app db")
+				if strings.Index(got, "hive release status --app db") > strings.Index(got, "Explore") {
+					t.Fatal(raw)
+				}
+			} else if strings.Contains(got, "!") || strings.Contains(got, "Next steps") || strings.Contains(got, "Recovery") {
+				t.Fatal(raw)
+			}
+		}
+		if scope == "mixed" && strings.Count(color.String(), "\x1b[33m! ") != 1 {
+			t.Fatal(color.String())
+		}
 	}
 }
 

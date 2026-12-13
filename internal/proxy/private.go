@@ -6,19 +6,20 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/Sheraff/hive/internal/settings"
 )
 
 // Private hostnames are for the devices of the tailnet only. They are the
-// names under one suffix, the setting "private" of hive's settings, and
+// names under any suffix in the "private" setting, and
 // their DNS answer is this machine's Tailscale address. Caddy listens on
 // every address of the machine, so the site of a private hostname must
 // itself end every connection that did not arrive on a Tailscale address:
 // it begins with the snippet below, which the owner's Caddyfile holds.
 //
-// hive checks that every site under the suffix begins that way, as Caddy's
+// hive checks that every site under those suffixes begins that way, as Caddy's
 // JSON shows it, that the addresses are Tailscale's, and that the Caddyfile
-// has the site of the wildcard name, which has the one certificate of the
-// private names. It installs none of this.
+// has a wildcard site for each suffix in use. It installs none of this.
 
 // PrivateSnippet is the snippet as it is written in a Caddyfile. Its line
 // "abort" comes before every other line of a site only when the Caddyfile's
@@ -30,12 +31,6 @@ const PrivateSnippet = `    (private) {
 
 // Tailscale's ranges: every address of a tailnet is in one of the two.
 var tailnet = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
-
-// under reports whether a hostname is private: the suffix itself, or a name
-// under it.
-func under(host, suffix string) bool {
-	return suffix != "" && (host == suffix || strings.HasSuffix(host, "."+suffix))
-}
 
 // only returns the addresses of the restriction that a site begins with:
 // the first route of its block ends every connection that did not arrive on
@@ -58,11 +53,13 @@ func (r route) only() []string {
 	return not[0]["vars"]["{http.request.local.host}"]
 }
 
-// privateProblems says what is wrong with the sites under the private
-// suffix. sources names the file of each app, for the messages.
-func (p *Picture) privateProblems(suffix string, sources map[string]string) []string {
-	var problems, names []string
-	wildcard, open := false, false
+// privateProblems checks the guard of every private site and the wildcard
+// for each suffix independently. sources names the file of each app.
+func (p *Picture) privateProblems(private settings.PrivateDomains, sources map[string]string) []string {
+	var problems []string
+	names := map[string][]string{}
+	wildcardTLS := map[string]bool{}
+	open := false
 	say := func(problem string) { // a hostname on two ports is said once
 		if !slices.Contains(problems, problem) {
 			problems = append(problems, problem)
@@ -72,13 +69,14 @@ func (p *Picture) privateProblems(suffix string, sources map[string]string) []st
 		if !s.Private {
 			continue
 		}
+		suffix := private.Suffix(s.Host)
 		if s.App == "" && s.Host == "*."+suffix {
 			// The site of the wildcard name is the Caddyfile's own.
-			wildcard = true
+			wildcardTLS[suffix] = wildcardTLS[suffix] || s.TLS
 			continue
 		}
-		if !slices.Contains(names, s.Host) {
-			names = append(names, s.Host)
+		if !slices.Contains(names[suffix], s.Host) {
+			names[suffix] = append(names[suffix], s.Host)
 		}
 		var outside []string
 		for _, address := range s.Only {
@@ -88,7 +86,7 @@ func (p *Picture) privateProblems(suffix string, sources map[string]string) []st
 		}
 		switch {
 		case len(s.Only) == 0:
-			say(fmt.Sprintf("%s: the hostname %s is private (the settings have private = %s), and its site does not begin by ending every connection that did not arrive on a Tailscale address of this machine: it would be served on every address.", sources[s.App], s.Host, suffix))
+			say(fmt.Sprintf("%s: the hostname %s is private (the settings have private = %s), and its site does not begin by ending every connection that did not arrive on a Tailscale address of this machine: it would be served on every address.", sources[s.App], s.Host, private.String()))
 			open = true
 		case len(outside) > 0:
 			say(fmt.Sprintf("%s: the site of the private hostname %s is also served on %s, which is no Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48): more than the tailnet would reach it. Its restriction lists the Tailscale addresses of this machine and no other (tailscale ip).", sources[s.App], s.Host, strings.Join(outside, ", ")))
@@ -98,8 +96,14 @@ func (p *Picture) privateProblems(suffix string, sources map[string]string) []st
 		// How to write it: once, with the last problem of a site.
 		problems[len(problems)-1] += "\nThe block of a private site has the line \"import private\". The Caddyfile holds that snippet, and in its global options the line \"order abort first\", which puts the snippet's line before every other line of a site:\n" + PrivateSnippet
 	}
-	if len(names) > 0 && !wildcard {
-		problems = append(problems, fmt.Sprintf("Caddyfile: it has no site for *.%s, and the config has private hostnames (%s): Caddy would ask a public authority for a certificate for each of them. Add the site *.%s to the Caddyfile: it has the one certificate of the private names, and its line \"abort\" refuses the private names that no app has.", suffix, strings.Join(names, ", "), suffix))
+	for _, suffix := range private {
+		tls, found := wildcardTLS[suffix]
+		switch {
+		case found && !tls:
+			problems = append(problems, fmt.Sprintf("Caddyfile: the wildcard site for *.%s only serves HTTP. Add an HTTPS site for *.%s to supply the private certificate.", suffix, suffix))
+		case !found && len(names[suffix]) > 0:
+			problems = append(problems, fmt.Sprintf("Caddyfile: it has no site for *.%s, and the config has private hostnames (%s): Caddy would ask a public authority for a certificate for each of them. Add the site *.%s to the Caddyfile: it has the one certificate of the private names, and its line \"abort\" refuses the private names that no app has.", suffix, strings.Join(names[suffix], ", "), suffix))
+		}
 	}
 	return problems
 }

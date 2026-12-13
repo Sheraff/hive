@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/Sheraff/hive/internal/settings"
 )
 
 // What follows reads the JSON that "caddy adapt" prints: Caddy's native
@@ -41,6 +43,7 @@ type policy struct {
 type server struct {
 	Listen         []string          `json:"listen"`
 	Routes         []json.RawMessage `json:"routes"`
+	TLSPolicies    []json.RawMessage `json:"tls_connection_policies"`
 	AutomaticHTTPS struct {
 		Disable             bool     `json:"disable"`
 		DisableCertificates bool     `json:"disable_certificates"`
@@ -182,9 +185,8 @@ func (s parsedServer) on(port int) bool {
 
 // sites lists the hostnames of the config, as the app's. With without, only
 // the hostnames of the routes that without does not have are listed: those
-// that came with the app's file. private is the suffix of the machine's
-// private hostnames, or "".
-func (c *config) sites(app string, without *config, private string) []Site {
+// that came with the app's file.
+func (c *config) sites(app string, without *config, private settings.PrivateDomains) []Site {
 	var out []Site
 	for _, s := range c.servers {
 		known := map[string]int{}
@@ -205,11 +207,14 @@ func (c *config) sites(app string, without *config, private string) []Site {
 			}
 			for _, host := range r.hosts() {
 				site := Site{Host: host, App: app, Port: port, Bind: bind}
-				site.TLS = port != c.httpPort && !s.AutomaticHTTPS.Disable && !slices.Contains(s.AutomaticHTTPS.Skip, host)
+				// Explicit TLS policies can serve a certificate even with
+				// automatic HTTPS disabled.
+				site.TLS = port != c.httpPort && !slices.Contains(s.AutomaticHTTPS.Skip, host) &&
+					(!s.AutomaticHTTPS.Disable || len(s.TLSPolicies) > 0)
 				if site.TLS {
 					site.Cert = c.cert(host, s)
 				}
-				if site.Private = under(host, private); site.Private {
+				if site.Private = private.Suffix(host) != ""; site.Private {
 					site.Only = r.only()
 				}
 				out = append(out, site)
@@ -221,7 +226,7 @@ func (c *config) sites(app string, without *config, private string) []Site {
 
 // cert says how Caddy gets the certificate of a hostname.
 func (c *config) cert(host string, s parsedServer) string {
-	if s.AutomaticHTTPS.DisableCertificates || slices.Contains(s.AutomaticHTTPS.SkipCertificates, host) {
+	if s.AutomaticHTTPS.Disable || s.AutomaticHTTPS.DisableCertificates || slices.Contains(s.AutomaticHTTPS.SkipCertificates, host) {
 		return Own
 	}
 	var general, named *policy

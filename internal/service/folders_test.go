@@ -63,7 +63,7 @@ func startShared(t *testing.T) *world {
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
-	_, d, problems := reconcile.Desired(cfg, dir, []state.User{ada}, nil, []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2001:db8::53")}, "4G", "", "ada")
+	_, d, problems := reconcile.Desired(cfg, dir, []state.User{ada}, nil, []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2001:db8::53")}, "4G", nil, "ada")
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}

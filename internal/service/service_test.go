@@ -432,7 +432,7 @@ func desired(t *testing.T, folder string) *plan.Desired {
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
-	_, d, problems := reconcile.Desired(cfg, "", nil, nil, []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2001:db8::53")}, "4G", "", "")
+	_, d, problems := reconcile.Desired(cfg, "", nil, nil, []netip.Addr{netip.MustParseAddr("192.0.2.53"), netip.MustParseAddr("2001:db8::53")}, "4G", nil, "")
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}

@@ -1,0 +1,109 @@
+{
+	"json": {
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"*.lab.example.net"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "static_response",
+														"status_code": 403
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						],
+						"tls_connection_policies": [
+							{
+								"match": {
+									"sni": [
+										"*.lab.example.net"
+									]
+								},
+								"certificate_selection": {
+									"any_tag": [
+										"cert0"
+									]
+								}
+							},
+							{}
+						],
+						"automatic_https": {
+							"disable": true
+						}
+					},
+					"srv1": {
+						"listen": [
+							":80"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"handler": "static_response",
+										"status_code": 403
+									}
+								]
+							}
+						],
+						"automatic_https": {
+							"disable": true
+						}
+					}
+				}
+			},
+			"tls": {
+				"certificates": {
+					"load_files": [
+						{
+							"certificate": "/example/cert.pem",
+							"key": "/example/key.pem",
+							"tags": [
+								"cert0"
+							]
+						}
+					]
+				}
+			}
+		}
+	}
+}

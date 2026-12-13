@@ -100,15 +100,15 @@ Review the configuration separately with hive help rollout.
 
 Settings
   Hive reads the settings again on each command. The first four entries
-  are required. The optional private suffix is set by hand as root.
+  are required. Set private suffixes by hand as root on one line.
 
     config = DIR
     owner = USER
     dns = ADDRESSES
     memory = 4G
-    private = SUFFIX
+    private = home.example.org lab.example.net
 
-  Setup preserves existing values and the optional suffix. It rewrites
+  Setup preserves existing values and private suffixes. It rewrites
   comments. Use --change with setup to replace an existing value. A DNS
   or memory change needs a separate apply. See hive help zones to review
   its effects and hive help routes before enabling private sites.

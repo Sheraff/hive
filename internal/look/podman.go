@@ -112,7 +112,14 @@ type Release struct {
 }
 
 func (r Release) Summary(app string) string {
-	return r.Description() + " Review saved images with hive release status --app " + app + "."
+	return r.Description() + " " + r.review(app).Inline()
+}
+
+// A local build can only be updated by its owner. A saved hold has no
+// effect there, unlike a pause on a registry image.
+func (r Release) needsAttention() bool {
+	return r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired ||
+		len(r.Rejected) > 0 || !r.Policy.Valid() || r.Held && !r.Local
 }
 
 // Description reports saved release state without suggesting a command.
@@ -120,11 +127,14 @@ func (r Release) Description() string {
 	if r.InProgress {
 		return "Deployment in progress. Wait for it to finish."
 	}
-	if r.RecoveryRequired || r.Pending {
+	if r.RecoveryRequired {
 		return "Recovery required. " + r.interruption()
 	}
 	if r.Problem != "" {
 		return strings.TrimSuffix(r.Problem, ".") + "."
+	}
+	if r.Pending {
+		return "Deployment pending."
 	}
 	words := "Automatic updates enabled"
 	switch {

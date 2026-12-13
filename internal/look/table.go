@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/zone"
 )
 
@@ -26,7 +27,8 @@ func Table(w io.Writer, s Status) {
 		notes = append(notes, "Showing installed apps only. "+s.ConfigError)
 	}
 	_, interactive := w.(Terminal)
-	var next []Suggestion
+	var next, explore []Suggestion
+	var manual []string
 	declared, storage := false, false
 	for _, z := range s.Zones {
 		switch z.State {
@@ -49,6 +51,7 @@ func Table(w io.Writer, s Status) {
 		if len(z.Apps) == 0 {
 			rows = append(rows, []string{z.Name, "-", z.State, "-", "-", "-", "-", "-", "-", "-", "-"})
 		}
+		var manualApps []string
 		for _, a := range z.Apps {
 			rows = append(rows, row(w, s.Time, a))
 			networks.add("NETWORK", networkCell(a.Network, a.NetworkAliases), len(rows)-1)
@@ -60,19 +63,30 @@ func Table(w io.Writer, s Status) {
 			if warning := quadletWarning(a); warning != "" && s.ConfigError == "" {
 				notes = append(notes, label+warning)
 			}
-			if g := a.Release; g != nil && (g.Policy == "manual" || g.Held || g.Pending || len(g.Rejected) > 0 || g.Problem != "") {
-				if interactive {
-					notes = append(notes, label+g.Description())
-					if zone.ValidName(a.Name) {
-						next = append(next, reviewRelease(a.Name))
+			if g := a.Release; g != nil {
+				switch {
+				case !g.needsAttention():
+					if g.Policy == recovery.Manual {
+						manual = append(manual, z.Name+"/"+a.Name)
+						manualApps = append(manualApps, a.Name)
 					}
-				} else {
+				case !zone.ValidName(a.Name):
+					notes = append(notes, label+g.Description())
+				case interactive:
+					notes = append(notes, label+g.Description())
+					next = append(next, g.review(a.Name))
+				default:
 					notes = append(notes, label+g.Summary(a.Name))
 				}
 			}
 			for _, note := range a.Notes {
 				notes = append(notes, label+note)
 			}
+		}
+		if len(manualApps) > 1 && zone.ValidName(z.Name) {
+			explore = append(explore, Suggestion{viewRelease, "hive release status --zone " + z.Name})
+		} else if len(manualApps) == 1 && zone.ValidName(manualApps[0]) {
+			explore = append(explore, Suggestion{viewRelease, "hive release status --app " + manualApps[0]})
 		}
 		for _, name := range z.Strays {
 			notes = append(notes, fmt.Sprintf("The zone %s has a container %s that the config does not have.", z.Name, name))
@@ -96,8 +110,12 @@ func Table(w io.Writer, s Status) {
 			notes = append(notes, hint)
 		}
 	}
+	if len(manual) > 0 {
+		fmt.Fprintln(w, Muted(w, Prose(w, "Manual updates only for "+strings.Join(manual, ", ")+".", 0)))
+	}
 	under(w, notes)
 	PrintSuggestions(w, next)
+	printGroup(w, "Explore", explore)
 }
 
 // Hide a column until at least one app has a value for it.
@@ -350,11 +368,12 @@ func One(w io.Writer, s Status) {
 			fmt.Fprintf(w, "  %s\n", line.format(w, page.where))
 		}
 	}
-	next := s.Next
-	if next == nil {
-		next = s.Suggestions()
+	next, explore := s.Next, s.Explore
+	if next == nil && explore == nil {
+		next, explore = s.Suggestions()
 	}
 	PrintSuggestions(w, next)
+	printGroup(w, "Explore", explore)
 }
 
 // appView collects the same facts for both layouts. The terminal groups

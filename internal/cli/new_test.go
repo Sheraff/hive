@@ -168,14 +168,31 @@ func TestNewPrivateWildcardCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(env.SettingsPath, append(settings, "private = home.example.com\n"...), 0644); err != nil {
+	if err = os.WriteFile(env.SettingsPath, append(settings, "private = home.example.com lab.example.net\n"...), 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range []string{"home.example.com", "api.notes.home.example.com"} {
+	for _, host := range []string{"home.example.com", "api.notes.home.example.com", "lab.example.net", "deep.notes.lab.example.net"} {
 		for _, flags := range [][]string{nil, {"--private"}} {
 			args := []string{"new", "--app", "notes", "--image", "registry.example/notes:main", "--port", "3100", "--zone", "shared", "--host", host}
 			if out, stderr, code := runEnv(t, env, append(args, flags...)...); code != 2 || !strings.Contains(stderr, "one label") {
 				t.Fatal(host, flags, code, stderr, out)
+			}
+		}
+	}
+	for _, host := range []string{"notes.home.example.com", "notes.lab.example.net", "notes.notlab.example.net"} {
+		args := []string{"new", "--app", "notes", "--image", "registry.example/notes:main", "--port", "3100", "--zone", "shared", "--host", host, "--dry-run", "--json"}
+		for _, flags := range [][]string{nil, {"--private"}} {
+			out, stderr, code := runEnv(t, env, append(args, flags...)...)
+			want := host != "notes.notlab.example.net"
+			if !want && len(flags) != 0 {
+				if code != exitUsage || stderr != "" || !strings.Contains(out, "under home.example.com or lab.example.net") {
+					t.Errorf("lookalike %s accepted as private: %d %s %s", host, code, stderr, out)
+				}
+				continue
+			}
+			var draft struct{ PrivateGuard bool }
+			if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &draft) != nil || draft.PrivateGuard != want || strings.Contains(out, "import private") != want {
+				t.Errorf("draft for %s %v: %d %s %s", host, flags, code, stderr, out)
 			}
 		}
 	}

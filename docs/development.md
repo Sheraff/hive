@@ -171,7 +171,7 @@ Every scenario runs on a separate guest. A failure ends its own sequence. A gues
 | Focus | Tests |
 |---|---|
 | Setup, edits, memory and boot | `TestHive`, `TestChange`, `TestReboot` |
-| Networking, proxy and private sites | `TestNetwork`, `TestZoneNetwork`, `TestPrivateDraft` |
+| Networking, proxy and private sites | `TestNetwork`, `TestZoneNetwork`, `TestPrivateDraft`, `TestPrivateSuffixes` |
 | Related services | `TestCatalog`, `TestReadingRollout`, `TestGuardedCatalog` |
 | Interrupted work | `TestInterruptedApply`, `TestInterruptedProxy`, `TestGuardedInterruption`, `TestInterruptedFirstRelease` |
 | Release identity and lifecycle | `TestGuardedIndex`, `TestGuardedRecovery`, `TestGuardedTagAdoption`, `TestGuardedExitToNative` |
@@ -238,7 +238,7 @@ The first run downloads the official Debian image (checksum pinned in `test/vm/v
 | `internal/ports` | The port map |
 | `internal/proxy` | What Caddy made of the proxy's files: every hostname with its app, the block that refuses, one owner per hostname, the DNS rule for new hostnames, what a private hostname's site must begin with. Reads Caddy's JSON; never Caddy's syntax. `proxytest` stands in for Caddy in tests |
 | `internal/secret` | The label that says whether a stored secret is still the owner's file |
-| `internal/settings` | `/etc/hive/hive.conf`: reading it, what `hive setup` writes or refuses to change, which nameservers of a `resolv.conf` it takes, how an amount of memory is written, and the optional suffix of the private hostnames |
+| `internal/settings` | `/etc/hive/hive.conf`: reading it, what `hive setup` writes or refuses to change, which nameservers of a `resolv.conf` it takes, how an amount of memory is written, and the optional list of private suffixes |
 | `internal/reconcile` | Shared host model, preview, scope guards, apply and pruning operations |
 | `internal/recovery` | Automatic and manual release records, local image verification, promotion, suppression and rollback |
 | `internal/buildinfo` | Fingerprint of the executable in use, including a service still running after replacement |

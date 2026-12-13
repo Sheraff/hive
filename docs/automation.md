@@ -13,6 +13,10 @@ running state and saved release before repeating a change.
 observation has `outcome: observed` and can show a stopped app. A terminal
 error can follow successful samples. Check each sample and the exit code.
 
+In `hive status --app APP --json`, `next` lists checks for issues that need
+attention. Optional commands appear in `explore` with the same `purpose`
+and `command` fields. Hive omits either field when its list is empty.
+
 For `list`, `ports`, `storage` and `status`, choose `--app APP`, `--zone ZONE`
 or omit both for the whole host. A zone name can equal an app name.
 
@@ -71,7 +75,7 @@ hive apply --all --dry-run --json
 hive release update --zone shared --dry-run --json
 ```
 
-`list` describes the config. Require `hostnamesComplete == true` before relying on `hostnames` or `privateHostnames`. Offline or after a Caddy problem, these lists can be empty or partial even on exit 0. Check `notes`. An app with `hasProxyFile: true` declares a `proxy.caddy` file. The table shows `?` when its names are unknown. Verify the private suffix, DNS, TLS and actual access on the target.
+`list` describes the config. Require `hostnamesComplete == true` before relying on `hostnames` or `privateHostnames`. Offline or after a Caddy problem, these lists can be empty or partial even on exit 0. Check `notes`. An app with `hasProxyFile: true` declares a `proxy.caddy` file. The table shows `?` when its names are unknown. Verify DNS, TLS and actual access for each [private suffix](reference.md#private-hostnames) on the target.
 
 `portsProvisional: true` means the draft skipped local account checks. Even when false, `ports` describes declarations. Use `hive ports` on the target to check assignments and test connectivity separately.
 
