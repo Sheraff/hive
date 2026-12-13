@@ -28,20 +28,25 @@ Choose the smallest target that covers the intended change
   hive validate                    Check the files and Caddy routes
   hive apply --app APP --dry-run   Compare one app's changes with the host
 
-  With --app or --share, an unrelated action blocks the entire preview or
-  apply. With --all, Hive can install unrelated changes too. Review the
-  full plan and set aside unreviewed edits before proceeding. Shared
-  reloads and startup dependencies can still affect other apps.
+  Each guard checks the entire plan on preview and again on apply. An
+  outside action blocks the request. Stop and review unexpected changes.
+  Shared reloads and startup dependencies can still affect other apps.
 
   --app APP allows the app's unit and site files, its start or restart and
   required reloads. --share APP/NAME allows one new read-only mount, its
   app and required reloads. Stage a new proxy.caddy separately after
   checking the mount, storage and startup. See hive help files.
 
-  New zones, shared networks, removals and changes to existing mounts need
-  a separate review of the entire host. When that is the intended change,
-  use hive apply --all --dry-run. Removing a zone folder leaves its apps
-  running. Only hive prune deletes the zone and its data.
+  hive apply --zone ZONE --dry-run   Review actions for one zone
+
+  Use --zone to create a zone on a configured host, add a zone network,
+  mount a writable folder or deploy several apps together. Review all the
+  apps in that zone. A change to a sibling there can run too.
+
+  Host setup, global settings, rights and cleanup that Hive cannot link
+  to the target need a separate host-wide review. Use --all only when
+  you intend to install the entire plan. Removing a zone folder leaves
+  its apps running. Only hive prune deletes the zone and its data.
 
 Require fresh storage
   Podman can reuse a retained volume. Before a first start, review volumes
@@ -52,7 +57,9 @@ Require fresh storage
   hive apply --app APP --require-new-volume NAME --dry-run
   hive apply --app APP --require-new-volume NAME
 
-  This check needs the installed service. It cannot reserve the name.
+  This check needs the installed service and an app or share target.
+  It cannot reserve the name. For a new zone, review hive storage --live
+  for retained data before applying.
   After a failed attempt the volume may already exist. Check its origin
   and contents before deciding whether it is safe to reuse.
 

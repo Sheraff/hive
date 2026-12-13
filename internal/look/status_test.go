@@ -14,6 +14,18 @@ func TestEmptyStatusWithInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestMissingZoneAdvice(t *testing.T) {
+	s := Status{Zones: []Zone{{Name: "alpha", State: ZoneMissing, Apps: []App{{Name: "web", Quadlet: QuadletDesired}}}}}
+	z := &s.Zones[0]
+	if got := s.Suggestions(); len(got) != 1 || got[0].Command != "hive apply --zone alpha --dry-run" {
+		t.Fatal(got)
+	}
+	z.Name = "alpha --all"
+	if got := s.Suggestions(); len(got) != 1 || got[0].Command != "hive list" {
+		t.Fatal(got)
+	}
+}
+
 func TestOneSeparatesStatusFromAdvice(t *testing.T) {
 	for _, tt := range []struct {
 		name       string

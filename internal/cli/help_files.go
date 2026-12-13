@@ -2,6 +2,9 @@ package cli
 
 const guideFiles = `Volumes, folder access, secrets and registry logins
 
+Use a volume for app data. For editable folders use hive share --writable.
+See hive help folders for the steps and access rules.
+
 Named volumes
   A volume belongs to a zone. Two apps in that zone can share it. The
   same name in another zone refers to separate data. In the .container
@@ -25,26 +28,67 @@ Named volumes
   require a fresh name on preview and apply. Avoid :U on a bind mount.
   It can recursively change ownership on the host.
 
-Add a read-only folder
-  The entire zone may read the view. Review the source and every app in
-  the zone. Use a simple owner directory below /home/OWNER and a new
-  top-level destination such as /NAME. Quote a path containing spaces.
-  Check that it does not overlap another share, bind or the checkout.
+` + guideFolders + `
+Secrets
+  Place each secret in /etc/hive/secrets/APP/FILE and reference it under
+  [Container] with Secret=APP:FILE,target=/PATH. Optional uid, gid and
+  mode control access inside the container. Apply stores the secret in
+  the zone's Podman store. A content change updates it and restarts the
+  app. Apply removes secrets once no app in the zone references them.
+  Hive does not print their contents.
 
-  hive share --app APP SOURCE --at /NAME --dry-run
+Private registries
+  As root, prepare a Podman login file for each zone that needs it.
 
-  The preview shows the additions without opening the source. Keep other
-  writers out of the checkout. Remove --dry-run to edit both files. After
-  an interruption restore the draft from version control or complete the
-  matching entries before applying.
+    sudo podman login --authfile /etc/hive/registry/ZONE.json REGISTRY
+    sudo chmod 600 /etc/hive/registry/ZONE.json
+
+  Apply copies a changed login to the zone's ~/.config/containers/auth.json.
+  Removing the source file leaves an existing login in place.
+`
+
+const guideFolders = `Share an owner's folder
+
+  Read-only is the default. With --writable the app can create, edit and
+  delete files in the original folder. Changes are visible to the owner
+  immediately. Trust every app in the zone with the selected access.
+  Use an absolute SOURCE below /home/OWNER and a new top-level /NAME.
+  Quote paths containing spaces. Avoid overlaps with other shares, bind
+  mounts or the configuration folder.
+
+Preview one of these edits
+  hive share --app APP SOURCE --at /NAME --dry-run             Read-only
+  hive share --app APP SOURCE --at /NAME --writable --dry-run  Read-write
+
+  Review both files and the listed apps. Hive leaves the source unopened.
+  Omit only --dry-run to edit the files. Keep other writers out of the
+  checkout. If interrupted, restore the draft from version control or
+  complete the matching entries before applying.
+
+Review the rollout
+  hive validate                          Check the edited files
+  hive apply --share APP/NAME --dry-run  One new read-only view and its app
+  hive apply --zone ZONE --dry-run       A writable view or a new zone
+
+  Choose one apply target. A zone includes all its apps. Stop on unrelated
+  changes. After review, omit only --dry-run. Verify the app can do its
+  job with a disposable file.
+
+  hive check                     Test mounts and other host settings
+  hive storage --app APP --live  Compare declared and mounted access
+
+Manual configuration
+  The helper leaves units with Secret= or PodmanArgs= for manual review.
+  Check for overlapping mount paths. For a new app, you can draft the
+  share first, then add secrets at separate paths before validation.
 
   In hive.conf, give the folder a name and its full source path.
 
     [folders]
     NAME = /home/OWNER/DIR
 
-  In APP.container, require the mounted view at startup. Keep :ro on every
-  mount of that view to keep it read-only. Use the app's numeric IDs.
+  In APP.container, require the mounted view at startup. Use the app's
+  numeric IDs. For read-only access keep :ro on every mount of the view.
 
     [Unit]
     AssertPathIsMountPoint=/var/lib/hive/folders/APP/NAME
@@ -52,14 +96,9 @@ Add a read-only folder
     User=1000:1000
     Volume=/var/lib/hive/folders/APP/NAME:/NAME:ro
 
-  hive validate                          Check the edited files
-  hive apply --share APP/NAME --dry-run  Review the new mount and app
-
-  Keep the same target and any --require-new-volume on apply.
-  See hive help rollout for staging the mount before a new route.
-  A systemd unit mounts the view before the zone starts, including at boot.
-  Check that the source and read-only access agree with the declaration
-  using hive check.
+  For writable access, replace :ro with :rw. Omitting the suffix also
+  permits writes. A systemd unit mounts the view before the zone starts,
+  including at boot. See hive help rollout for fresh storage and routes.
 
 Change or revoke a share
   Review hive storage --app APP for the source and other declared users.
@@ -68,8 +107,8 @@ Change or revoke a share
   the entry, every Volume= for that view and its AssertPathIsMountPoint=
   together. Removing the Volume= line alone leaves zone access in place.
 
-  Validate and review the whole plan with hive apply --all --dry-run.
-  A share target only permits additions. After a reviewed full apply,
+  Preview a source change with --zone. Revocation needs a full review
+  with hive apply --all --dry-run. After the reviewed apply,
   use hive check for a changed source or hive storage --app APP --live
   to look for a mount left after revocation. Original files stay in place.
   Removing the entire zone folder retains views. Revoke shares first.
@@ -89,21 +128,4 @@ Source and identity rules
   unmapped. Owner files with those groups need the owner's primary group
   before writing. Other users' files can be read when group or public
   permissions allow it. The app cannot change, rename or remove them.
-
-Secrets
-  Place each secret in /etc/hive/secrets/APP/FILE and reference it under
-  [Container] with Secret=APP:FILE,target=/PATH. Optional uid, gid and
-  mode control access inside the container. Apply stores the secret in
-  the zone's Podman store. A content change updates it and restarts the
-  app. Apply removes secrets once no app in the zone references them.
-  Hive does not print their contents.
-
-Private registries
-  As root, prepare a Podman login file for each zone that needs it.
-
-    sudo podman login --authfile /etc/hive/registry/ZONE.json REGISTRY
-    sudo chmod 600 /etc/hive/registry/ZONE.json
-
-  Apply copies a changed login to the zone's ~/.config/containers/auth.json.
-  Removing the source file leaves an existing login in place.
 `

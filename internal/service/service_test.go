@@ -822,7 +822,13 @@ func TestStatusOfAMachineBeforeApply(t *testing.T) {
 	if status != 0 || errOut != "" {
 		t.Fatalf("status %d, stderr %q", status, errOut)
 	}
-	testkit.Wants(t, "the table", out, "shared  demo-clock  missing", "Zone shared has no account hive-shared. Preview host changes with hive apply --all --dry-run.")
+	testkit.Wants(t, "the table", out, "shared  demo-clock  missing", "Zone shared has no account hive-shared. Preview zone creation with hive apply --zone shared --dry-run.", "hive apply --zone sso --dry-run")
+	if out, diag, code := w.hive("status", "--app", "demo-clock", "--json"); code != 0 || !strings.Contains(out, "hive apply --zone shared --dry-run") {
+		t.Fatal(out, diag, code)
+	}
+	if out, diag, code := w.hive("check"); code != 1 || !strings.Contains(out, "The zone has no account hive-shared. Preview zone creation with hive apply --zone shared --dry-run.") {
+		t.Fatal(out, diag, code)
+	}
 	if ran := w.zones.commands(); len(ran) != 0 {
 		t.Errorf("asked in zones that do not exist: %q", ran)
 	}

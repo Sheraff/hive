@@ -247,9 +247,9 @@ func TestFoldersRefused(t *testing.T) {
 		{"a view through PodmanArgs=", container("", "PodmanArgs=--volume /var/lib/hive/folders/tunes/music:/m\n"),
 			[]string{where + "PodmanArgs=--volume /var/lib/hive/folders/tunes/music:/m: a shared folder is mounted with a Volume= line, not through PodmanArgs=: hive would not see it."}},
 		{"an option that changes the owner of the files", container(view+"\n", view+":U\n"),
-			[]string{where + view + `:U: after the path in the container, the line of a shared folder has ":ro" or nothing. "U" is refused: the options of Podman that relabel files or change their owner (z, Z, U, idmap) would act on the owner's own files.`}},
+			[]string{where + view + `:U: use :ro for read-only access or :rw for write access. Omitting the suffix also allows writes. "U" is refused because options that relabel files or change ownership (z, Z, U, idmap) would affect the owner's files.`}},
 		{"ro with another option", container(view+"\n", view+":ro,z\n"),
-			[]string{where + view + `:ro,z: after the path in the container, the line of a shared folder has ":ro" or nothing. "ro,z" is refused`}},
+			[]string{where + view + `:ro,z: use :ro for read-only access or :rw for write access. Omitting the suffix also allows writes. "ro,z" is refused`}},
 
 		// The app must not start with an empty folder.
 		{"an assertion left behind after revoking the last share", func(f fstest.MapFS) {

@@ -105,7 +105,10 @@ Network
 
 Startup
   For a health check, provide ContainerName=APP and HealthCmd=COMMAND
-  under [Container]. Wait for a healthy container and five more seconds.
+  under [Container]. Probe a running process, such as a worker's ready
+  command or a service's readiness URL. A marker on a persistent volume
+  can still exist when the worker is disconnected. Test what happens
+  when its dependency restarts. Wait for health and five more seconds.
 
     [Service]
     ExecStartPost=/usr/bin/podman wait --condition=healthy %N

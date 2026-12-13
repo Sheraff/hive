@@ -65,7 +65,9 @@ Use `hive new --app notes --zone shared --image ghcr.io/team/notes:main --port 3
 to create the app files. Choose [health and route settings](../README.md#add-an-app-on-a-configured-host)
 for your image. For a read-only folder use
 `hive share --app notes /home/ada/Library --at /books`.
-Both commands edit the checkout. Add `--dry-run` to preview the files.
+Add [`--writable`](storage.md#share-a-writable-folder) only if you trust
+the whole zone to edit and delete the owner's files. See `hive help folders`.
+Both `new` and `share` edit the checkout. Add `--dry-run` to preview the files.
 
 `hive validate` checks the configuration and Caddy routes. **Every apply
 checks the entire plan and requires one target**, even with `--dry-run`.
@@ -74,15 +76,17 @@ checks the entire plan and requires one target**, even with `--dry-run`.
 | --- | --- |
 | One app and its required reloads | `hive apply --app notes --dry-run` |
 | One new read-only view and its app | `hive apply --share notes/books --dry-run` |
-| Whole host, including a new zone or bridge | `hive apply --all --dry-run` |
+| One zone, including a new zone, bridge or writable folder | `hive apply --zone shared --dry-run` |
+| Whole host, including initial setup or changes to shared infrastructure | `hive apply --all --dry-run` |
 
-Review every action. An unrelated change blocks an app or share request.
-Set that change aside or review it separately. Never switch to `--all`
+Review every action. Any change outside the chosen app, share or zone
+blocks the request. A zone can include several apps. Set aside unrelated
+changes or review them separately. Never switch to `--all`
 automatically. To proceed after a successful review, remove only
 `--dry-run`. Hive computes the plan again under the change lock.
 
-For fresh data, keep [`--require-new-volume NAME`](storage.md#require-an-unused-name-on-first-deploy)
-on both requests. For an [interrupted apply](automation.md#recovering-an-interrupted-apply),
+With `--app` or `--share`, keep [`--require-new-volume NAME`](storage.md#require-an-unused-name-on-first-deploy)
+on both requests if the volume must be new. For an [interrupted apply](automation.md#recovering-an-interrupted-apply),
 review `hive apply --app notes --refresh --dry-run` before restarting
 the app with reloaded settings.
 

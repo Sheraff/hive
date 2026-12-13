@@ -101,6 +101,9 @@ type ApplyTarget struct {
 
 // Target returns the public selector for a wire request, before any guard runs.
 func (o Request) Target() ApplyTarget {
+	if name, ok := strings.CutPrefix(o.Scope, "zone:"); ok {
+		return ApplyTarget{"zone", name}
+	}
 	if share, ok := strings.CutPrefix(o.Scope, "share:"); ok {
 		return ApplyTarget{"share", share}
 	}
@@ -217,10 +220,8 @@ func (o Request) ScopeFlags() string {
 	if o.Scope == "" {
 		return " --all"
 	}
-	flags := " --app " + o.Scope
-	if share, ok := strings.CutPrefix(o.Scope, "share:"); ok {
-		flags = " --share " + share
-	}
+	t := o.Target()
+	flags := " --" + t.Scope + " " + t.Target
 	if o.Refresh {
 		flags += " --refresh"
 	}

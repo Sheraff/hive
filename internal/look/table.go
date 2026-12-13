@@ -32,13 +32,13 @@ func Table(w io.Writer, s Status) {
 		switch z.State {
 		case ZoneMissing:
 			note := fmt.Sprintf("Zone %s has no account %s.", z.Name, z.User)
+			preview := MissingZoneAdvice(z.Name)
 			if interactive {
-				preview := Suggestion{"Preview host changes.", "hive apply --all --dry-run"}
 				if !slices.Contains(next, preview) {
 					next = append(next, preview)
 				}
 			} else {
-				note += " Preview host changes with hive apply --all --dry-run."
+				note += " " + preview.Inline()
 			}
 			notes = append(notes, note)
 		case ZoneStopped:

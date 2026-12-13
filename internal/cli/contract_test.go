@@ -11,7 +11,12 @@ import (
 // opening the socket or silently falling back to a host-wide operation.
 func TestTargetUsage(t *testing.T) {
 	for _, line := range []string{
-		"apply", "apply --dry-run", "apply --zone blue", "apply --app blue --all",
+		"apply", "apply --dry-run", "apply --app blue --all",
+		"apply --zone", "apply --zone=", "apply --zone blue --zone green", "apply --zone blue --zone blue",
+		"apply --zone blue --all", "apply --app blue --zone blue", "apply --share blue/books --zone blue",
+		"apply --zone blue --refresh", "apply --zone blue --require-new-volume saved", "apply --zone ../blue",
+		"apply --share blue/books --writable", "share --app blue /home/ada/Books --at /books --writable=false",
+		"share --app blue /home/ada/Books --at /books --writable --writable",
 		"apply --scope blue", "apply --app blue --share blue/books", "apply --share blue",
 		"apply --share /books", "apply --share blue/books --all", "apply --all --refresh",
 		"apply --all --require-new-volume saved", "apply --app --dry-run",

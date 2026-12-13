@@ -20,9 +20,10 @@ error can follow successful samples. Check each sample and the exit code.
 | `hive storage [--app APP]` | [Declared storage](storage.md), filtered after checking other apps | `mounts[].path`, `target`, `access`, `viewAccess`, `alsoUsedBy[]`, `removal`, `notes[]` |
 | `hive storage [--app APP] --live` | [Podman volumes and host views](storage.md#check-mounted-shared-views) | `complete`, `zones[].problem`, `zones[].volumes[].comparison`, `claims[]`, `references[]`, `viewSource`, `viewProblem`, `views[]` |
 | `hive new --app APP --zone ZONE … [--dry-run]` | Draft one app | `outcome`, `config`, `zone`, `files[].path`, preview-only `files[].content`, `privateGuard`, `hostPort`, `portsProvisional`, `createsNetwork`, `volumeName`, `notes[]` |
-| `hive share --app APP SOURCE --at /NAME [--dry-run]` | Draft a read-only share | `outcome`, `config`, `app`, `access`, `edits[]`, `notes[]` |
+| `hive share --app APP SOURCE --at /NAME [--writable] [--dry-run]` | Draft an owner folder mount | `outcome`, `config`, `app`, `zone`, `zoneApps[]`, `access` (`ro` or `rw`), `edits[]`, `notes[]` |
 | `hive ports [--zone ZONE]` | Config and local account assignments | `zones[].first`, `last`, `next` (null if full), `used[]` |
 | `hive validate` | Local config and Caddy routes | `valid`, `problems[]`, `notes[]` |
+| `hive apply --zone ZONE --dry-run` | [Check the whole plan against one zone](#restrict-a-change-to-a-zone) | `scope`, `target`, `guard`, `preflight`, `changes[]`, `refusals[]`, `notes[]` |
 | `hive apply --all --dry-run` | Comparison with this host | `preflight`, `changes[]`, `refusals[]`, `notes[]` |
 | `hive release update --app notes --dry-run` | Owner update scope and, for [local builds](recovery.md#local-builds), the owner tag | `only: true`, `target`, one entry in `zones[].apps[]`, `localImageId` when inspected |
 | `hive release update --zone shared --dry-run` | Declared update scope | `scope`, `target`, `zones[].apps[].autoUpdate` |
@@ -133,7 +134,7 @@ review the whole affected component separately.
 An interrupted or failed reload can leave the old routes answering despite
 matching files and healthy apps. Check `hive check` and review the **whole**
 `hive apply --all --dry-run` plan. A pending reload is outside every app
-scope, even when the target's site also changed. Never switch to `--all` in
+and zone scope, even when the target's site also changed. Never switch to `--all` in
 automation to work around a refusal. After owner review, a full `hive apply --all`
 asks Caddy to reload and checks the result. Verify the affected routes
 directly, including the private address and the refusal on other addresses.
@@ -198,9 +199,10 @@ hive apply --app notes --json
 
 The second command is a real apply. Use it only after review. The first command shows the complete plan. When the scope guard runs, `guard.target` names the app and `guard.allowed` is the verdict. Every proposed action has an `effect` of `target`, `shared-reload` or `outside`. Outside changes cause exit 1 while leaving the plan visible. Always check exit status and refusals. An invalid config or failed preflight can prevent classification entirely.
 
-The top-level `scope` is `app`, `share` or `all`. For the first two, `target`
-is the selected app or `APP/NAME`. On a lost reply, `requestedRefresh` and
-`requestedNewVolume` can describe options the client sent. Only a response
+The top-level `scope` is `app`, `share`, `zone` or `all`. The `target` is
+the app name, `APP/NAME` or zone name, and is omitted for `all`.
+On a lost reply, `requestedRefresh` and `requestedNewVolume` can describe
+options the client sent. Only a response
 from the service can confirm which checks ran. A refusal with
 `code: outside_target` means the plan included other actions. Resolve those
 separately and repeat the same guarded preview.
@@ -215,8 +217,24 @@ the check. An incompatible service cannot perform this request. A
 successful check records an observation and does not reserve the name.
 
 For one new read-only mount use [`--share reader/library`](storage.md#what-changes-in-the-draft)
-on both requests. Only this scope permits installing that mount. An
-ordinary app scope continues to reject all system mounts.
+on both requests. An ordinary app scope rejects all system mounts.
+
+## Restrict a change to a zone
+
+On a configured host, use `hive apply --zone media --dry-run --json` to
+create the `media` zone or change several of its resources together.
+Require exit 0, `scope: zone`, `target: media`, `guard.target: zone:media`
+and `guard.allowed: true`. Inspect **all** proposed actions, including other
+apps in `media`. After a successful review, keep the same checkout and
+run `hive apply --zone media --json`. Hive checks the entire plan again
+before writing. Any outside action blocks the entire request.
+
+The zone can include its account, network, app units, secrets, declared
+folder mounts (including [writable ones](storage.md#share-a-writable-folder)),
+sites and required reloads. Shared reloads can affect other apps. Changes
+to other zones, global files, rights and cleanup of undeclared resources
+block the request. Review these separately. A zone target accepts neither
+`--require-new-volume` nor `--refresh`.
 
 ## Verify several services
 

@@ -148,7 +148,7 @@ func TestStart(t *testing.T) {
 			t.Errorf("line can wrap: %q", line)
 		}
 	}
-	for _, s := range []string{"hive --help", "hive COMMAND --help", "hive help rollout", "hive shell --app APP -- id", "hive apply --app APP --dry-run", "hive release update --app APP --dry-run", "hive release rollback --help"} {
+	for _, s := range []string{"hive --help", "hive COMMAND --help", "hive help rollout", "hive share --help", "hive shell --app APP -- id", "hive apply --app APP --dry-run", "hive release update --app APP --dry-run", "hive release rollback --help"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("missing %q", s)
 		}

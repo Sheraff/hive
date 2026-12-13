@@ -14,6 +14,7 @@ Inspect
 
 Prepare a change
   hive new --help                          Learn how to add an app
+  hive share --help                        Share a folder, optionally writable
   hive validate                            Check the configuration
   hive apply --app APP --dry-run           Review and flag unrelated actions
   hive release update --app APP --dry-run  Check the app's update policy
@@ -40,7 +41,7 @@ Inspect
 
 Configure
   new          Add an app to your files
-  share        Draft a read-only folder mount
+  share        Share an owner's folder read-only or with --writable
   validate     Check configuration files
   apply        Preview or install the configuration
 
@@ -61,7 +62,8 @@ Use hive help TOPIC for a guide.
   updates       Choose how apps get new images
   releases      Recover an interrupted deployment or pin an image
   checks        Understand the host checks and their pass conditions
-  files         Manage volumes, shared folders, secrets and registry logins
+  folders       Share a folder read-only or writable, or revoke access
+  files         Manage volumes, folders, secrets and registry logins
   routes        Configure Caddy and private sites
   zones         Set DNS and memory limits
   quadlet       Configure startup, ports and networks
@@ -270,33 +272,38 @@ The image must run as UID 1000 with a read-only root. HTTP checks need
 wget and default to /internal/health. --port is inside the container.
 Only --host publishes a loopback port and adds a route. For a private
 site use --private and check the requirements in hive help routes.
-For a worker give a simple --health-command that exits 0 when ready.
+For a worker, choose a --health-command that exits 0 only while it can
+do its job. A file or directory on a volume can survive a failed start.
 
   --volume /DIR   Mount APP-data unless you choose another --volume-name
   --zone-network  Let peers reach each other's listening ports directly
   --after APP     Request startup of another app in this zone first
 
-Check for retained volumes with hive storage --live. See hive help rollout
-for fresh storage and hive help quadlet for startup dependencies.
+For an existing host folder, use hive share after creating the app.
+See hive help folders for writable access. Check hive storage --live for
+retained volumes and hive help rollout for the right apply target.
 `
 
-const helpShare = `hive share --app APP SOURCE --at /NAME [--config DIR] [--dry-run] [--json]
+const helpShare = `hive share --app APP SOURCE --at /NAME [--writable]
+           [--config DIR] [--dry-run] [--json]
 
-Edit the app's .container file and hive.conf to share a folder read-only.
-Use --config DIR to edit another folder. Hive does not open or mount the
-source here. The whole zone may read the view after you apply the change.
+Share a folder below /home/OWNER. Access is read-only by default.
+With --writable, the app can create, edit and delete the owner's files.
+Trust the whole zone with that access. New files belong to the owner.
 
-Preview both files. SOURCE must be an absolute path below /home/OWNER.
+Preview the additions to hive.conf and APP.container. Use an absolute path.
   hive share --app APP SOURCE --at /NAME --dry-run
 
-Review the folder contents. A blocked write shows the proposed edits
-and exits 1. After a successful preview, omit --dry-run to write the
-files. Check them with hive validate, then preview the mount and app.
-  hive apply --share APP/NAME --dry-run
+Add --writable to both preview and edit when the app needs to write.
+Remove only --dry-run to edit the files. Use --config DIR for another
+checkout. Neither step opens or mounts the source. A blocked edit exits 1.
 
-Keep --share APP/NAME on apply. For a new site, add the route separately
-after verifying startup. See hive help files to change or revoke a share
-and hive help rollout to require a fresh volume.
+Run hive validate. Preview the smallest target covering the change.
+  hive apply --share APP/NAME --dry-run  One new read-only view and its app
+  hive apply --zone ZONE --dry-run       A writable view or a new zone
+
+Review the whole plan. A zone can include other apps. Keep the same target
+on apply. See hive help folders for manual edits and revocation.
 `
 
 const helpValidate = `hive validate [--config DIR] [--json]
@@ -317,20 +324,25 @@ skips the native checks by nft, Quadlet and Caddy.
 
 const helpApply = `hive apply (--app APP | --share APP/NAME) [--require-new-volume NAME]
            [--dry-run [--config DIR] | --no-dns-check] [--json]
-hive apply --all [--dry-run [--config DIR] | --no-dns-check] [--json]
+hive apply (--zone ZONE | --all) [--dry-run [--config DIR] | --no-dns-check]
+           [--json]
 hive apply --app APP --refresh [--dry-run] [--json]
 
 Preview or install the configured files on this host. Choose one target
-even for a preview. Hive checks the entire plan each time. With --app or
---share, unrelated actions block the request. With --all, they can run.
+even for a preview. Hive checks the entire plan each time. Changes outside
+the target block the request. With --all, unrelated changes can run too.
 
   --app APP         Install one app's unit or site and start or restart it
   --share APP/NAME  Add one read-only view and its app, without site changes
-  --all             Allow the full plan, including removals and new zones
+  --zone ZONE       Create or change one zone, including apps and folders
+  --all             Allow the whole host plan, including global changes
 
-Required reloads and startup dependencies can affect other apps.
-Preview one app and investigate any unrelated changes before proceeding.
-  hive apply --app APP --dry-run
+Preview the smallest target covering the change.
+  hive apply --app APP --dry-run    One app's changes
+  hive apply --zone ZONE --dry-run  A new zone, network or writable folder
+
+The zone target allows changes to every app in that zone. Investigate
+unexpected actions. Required reloads and dependencies can affect other apps.
 
 After reviewing the configured folder, remove only --dry-run. Keep the
 files and target fixed. For fresh storage, keep --require-new-volume NAME

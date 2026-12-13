@@ -13,7 +13,7 @@ import (
 // until the owner previews the rollout on the target.
 func shareCommand(env Env, o options, rest []string) int {
 	if len(rest) != 2 || o.shareAt == "" {
-		return usage(env, "hive share --app APP SOURCE --at /NAME [--config DIR] [--dry-run] [--json]")
+		return usage(env, "hive share --app APP SOURCE --at /NAME [--writable] [--config DIR] [--dry-run] [--json]")
 	}
 	app, source := rest[0], rest[1]
 	if !named(env, "an app", app) {
@@ -38,7 +38,7 @@ func shareCommand(env Env, o options, rest []string) int {
 	if !ok {
 		return exitRefused
 	}
-	plan, err := m.Config.PreviewShare(m.Folder, app, source, o.shareAt)
+	plan, err := m.Config.PreviewShare(m.Folder, app, source, o.shareAt, o.writable)
 	if err != nil {
 		message := err.Error()
 		// The source can include spaces. Keep it intact in path diagnostics.
@@ -59,25 +59,28 @@ func shareCommand(env Env, o options, rest []string) int {
 		}
 		outcome = "written"
 	}
-	notes := []string{
-		"The source directory was not checked or mounted. Verify its owner, contents and the image’s mount points before applying.",
-		fmt.Sprintf("The whole zone %s may read this view. Declared apps are %s.", plan.Zone, strings.Join(plan.ZoneApps, ", ")),
-		"Add any new proxy route separately after startup. If storage must be fresh, keep --require-new-volume NAME on both preview and apply.",
+	notes := []string{"The source directory was not checked or mounted. Verify its owner, contents and the image’s mount points before applying."}
+	apps := strings.Join(plan.ZoneApps, ", ")
+	preview := suggestion{"For an installed zone, preview the folder and app together. Keep the same --share when applying. For a new zone, see hive help rollout.", "hive apply --share " + app + o.shareAt + " --dry-run"}
+	if o.writable {
+		notes = append(notes,
+			fmt.Sprintf("After deployment, %s can change or delete the owner's files in %s. New files belong to the owner.", app, source),
+			fmt.Sprintf("Proceed only if you trust every app in zone %s with write access. Declared apps are %s.", plan.Zone, apps))
+		preview = suggestion{"Review all changes in this zone on the target. Keep the same --zone when applying.", "hive apply --zone " + plan.Zone + " --dry-run"}
+	} else {
+		notes = append(notes,
+			fmt.Sprintf("The whole zone %s may read this view. Declared apps are %s.", plan.Zone, apps),
+			"With --share, add any new proxy route separately after startup. If storage must be fresh, keep --require-new-volume NAME on both preview and apply.")
 	}
 	next := []suggestion{}
-	_, interactive := env.Stdout.(look.Terminal)
 	if o.dryRun && inputProblem == "" {
-		preview := "hive apply --share " + app + o.shareAt + " --dry-run"
-		if interactive {
-			next = append(next, suggestion{"After writing the files, preview the folder and app together on the target.", preview})
-		} else {
-			notes = append(notes, "After writing the files, preview the folder and app together with "+preview+" on the target.")
-		}
+		preview.Purpose = "Write the files first. " + preview.Purpose
+		next = append(next, preview)
 	} else if !o.dryRun {
 		next = []suggestion{
 			{"Check the edited files.", "hive validate" + o.fileFlags()},
 			{"Review the declared folder and existing storage.", "hive storage --app " + app + o.fileFlags()},
-			{"On the target, preview the system mount and the app together. Keep the same --share when applying.", "hive apply --share " + app + o.shareAt + " --dry-run"},
+			preview,
 		}
 		if o.config != "" {
 			notes = append(notes, "Preview deployment only after putting the reviewed files in the target’s configured directory.")
@@ -88,7 +91,7 @@ func shareCommand(env Env, o options, rest []string) int {
 			"outcome": outcome, "config": m.Folder, "offline": o.offline,
 			"changed": !o.dryRun, "sourceChecked": false, "next": next,
 			"app": app, "zone": plan.Zone, "zoneApps": plan.ZoneApps,
-			"access": "ro", "edits": plan.Edits, "notes": notes,
+			"access": plan.Access, "edits": plan.Edits, "notes": notes,
 			"inputProblem": inputProblem,
 		}
 		if inputProblem != "" {
@@ -112,7 +115,7 @@ func shareCommand(env Env, o options, rest []string) int {
 	printEditFolder(env.Stdout, m.Folder)
 	printAdditions(env.Stdout, plan.Conf.File, plan.Conf.Before, plan.Conf.After)
 	printAdditions(env.Stdout, plan.Container.File, plan.Container.Before, plan.Container.After)
-	if interactive {
+	if _, interactive := env.Stdout.(look.Terminal); interactive {
 		reconcile.PrintNotes(env.Stdout, notes)
 	} else {
 		fmt.Fprintln(env.Stdout)

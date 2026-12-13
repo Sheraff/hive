@@ -10,4 +10,4 @@ alpha/api   it was stopped. The process exited with status 143, which systemd re
 alpha/new   its unit is not installed.
 alpha/upd   The container is healthy. With Notify=healthy, systemd may miss Podman's startup notification. Startup times out at 00:36:13.
 Zone beta is stopped. The user manager user@2001.service is not running.
-Zone gamma has no account hive-gamma. Preview host changes with hive apply --all --dry-run.
+Zone gamma has no account hive-gamma. Preview zone creation with hive apply --zone gamma --dry-run.

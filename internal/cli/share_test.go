@@ -123,6 +123,8 @@ func TestSharePreviewRefusals(t *testing.T) {
 		{source, "/music", user + "[Container]", "", "repeated"},
 		{source, "/music", user + "# text\r", "", "line endings"},
 		{source, "/music", user + "PodmanArgs=--label=do-not-print", "", "PodmanArgs"},
+		{source, "/music", user + "Secret=reader:do-not-print,target=/music/token", "", "Secret="},
+		{source, "/music", user + "Tmpfs=/music", "", "Tmpfs="},
 		{source, "/music", user + "Volume=queue:/music/queue", "", "overlaps"},
 		{source, "/music", user + "Volume=", "", "Volume="},
 		{source, "/music", user + "Mount=type=bind,src=/home/ada,dst=/library", "", "bind mount"},
@@ -137,11 +139,80 @@ func TestSharePreviewRefusals(t *testing.T) {
 			"zones/media/reader/reader.container": "[Container]\nImage=example.org/app:main\n" + tc.lines + "\n",
 			"zones/media/reader/hive.conf":        "[folders]\n" + tc.folder + "\n",
 		})
-		out, stderr, code := runEnv(t, Env{}, "share", "--app", "reader", tc.source, "--config", dir, "--at", tc.target)
-		if code == 0 || out != "" || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "do-not-print") {
-			t.Errorf("%+v => %d %q %q", tc, code, out, stderr)
+		args := []string{"share", "--app", "reader", tc.source, "--config", dir, "--at", tc.target}
+		for _, cmd := range [][]string{args, append(args, "--writable")} {
+			out, stderr, code := runEnv(t, Env{}, cmd...)
+			if code == 0 || out != "" || !strings.Contains(stderr, tc.want) || strings.Contains(stderr, "do-not-print") {
+				t.Errorf("%+v %v => %d %q %q", tc, cmd, code, out, stderr)
+			}
 		}
 	}
+}
+
+func TestWritableShare(t *testing.T) {
+	const base = "zones/notes/mirror/"
+	const unit = base + "mirror.container"
+	const original = "[Container]\nUser=1000:1000\nVolume=state:/data\nEnvironment=TOKEN=do-not-print\n"
+	const source = "/home/ada/Field Notes"
+	const view = "/var/lib/hive/folders/mirror/vault"
+	const mount = "Volume=" + view + ":/vault:rw"
+	const preview = "hive apply --zone notes --dry-run"
+	dir := testkit.Config(t, map[string]string{
+		"Caddyfile": "import sites/*.caddy\n", unit: original,
+		"zones/notes/db/db.container": "[Container]\nImage=example.org/db:main\n",
+	})
+	args := []string{"share", "--app", "mirror", source, "--at", "/vault", "--writable", "--config", dir}
+	run := func(extra ...string) string {
+		t.Helper()
+		out, diag, code := runEnv(t, Env{}, append(args, extra...)...)
+		if code != 0 || diag != "" || strings.Contains(out, "do-not-print") ||
+			strings.Contains(out, "apply --share") || strings.Contains(out, "--require-new-volume") {
+			t.Fatal(code, out, diag)
+		}
+		testkit.Wants(t, "writable", out, "change or delete the owner's files in "+source,
+			"every app in zone notes with write access", "db, mirror", "all changes in this zone", preview, mount)
+		return out
+	}
+	testkit.Wants(t, "proposed edits", run("--dry-run"), "No files changed.", "+++ b/"+unit,
+		"+++ b/"+base+"hive.conf", "+vault = "+source, "+AssertPathIsMountPoint="+view, "+"+mount)
+	tty, diag, code := runTerminal(t, 72, "", append(args, "--dry-run")...)
+	if code != 0 || diag != "" || strings.Contains(tty, "do-not-print") {
+		t.Fatal(code, tty, diag)
+	}
+	testkit.Wants(t, "interactive", tty, "32m+"+mount, "33m! Proceed only if", "36m"+preview)
+	var result struct {
+		Access, Outcome string
+		Changed         bool
+		ZoneApps        []string
+		Next            []suggestion
+	}
+	out := run("--dry-run", "--json")
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Access != "rw" || result.Changed ||
+		result.Outcome != "preview" || !slices.Equal(result.ZoneApps, []string{"db", "mirror"}) ||
+		len(result.Next) != 1 || result.Next[0].Command != preview {
+		t.Fatal(err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, unit)); err != nil || string(b) != original {
+		t.Fatal("preview edited the container", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, base+"hive.conf")); !os.IsNotExist(err) {
+		t.Fatal("preview created hive.conf", err)
+	}
+	out = run("--json")
+	if err := json.Unmarshal([]byte(out), &result); err != nil || result.Access != "rw" || !result.Changed ||
+		result.Outcome != "written" || len(result.Next) != 3 || result.Next[2].Command != preview {
+		t.Fatal(err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, unit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.Wants(t, "saved edits", string(data), mount, "AssertPathIsMountPoint="+view, "Volume=state:/data", "Environment=TOKEN=do-not-print")
+	out, diag, code = runEnv(t, Env{}, "storage", "--app", "mirror", "--config", dir, "--offline", "--json")
+	if code != 0 {
+		t.Fatal(out, diag)
+	}
+	testkit.Wants(t, "writable host view", out, `"viewAccess": "rw"`, source)
 }
 
 func TestShareWritesOnlyDraft(t *testing.T) {

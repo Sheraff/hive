@@ -175,7 +175,7 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 			return
 		}
 		if !m.created[selected] {
-			fail(w, http.StatusConflict, "Zone "+selected+" has no account yet. Preview the changes needed to create it with hive apply --all --dry-run.")
+			fail(w, http.StatusConflict, "Zone "+selected+" has no account yet. "+look.MissingZoneAdvice(targets[i].Name).Inline())
 			return
 		}
 		targets = targets[i : i+1]
@@ -226,7 +226,7 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 			switch {
 			case !m.created[z.Name]:
 				zr.Reason = "The zone account does not exist yet."
-				zr.Next = []look.Suggestion{{Purpose: "Preview the changes needed to create the zone.", Command: "hive apply --all --dry-run"}}
+				zr.Next = []look.Suggestion{look.MissingZoneAdvice(z.Name)}
 			case len(z.Apps) == 0:
 				zr.Reason = "No apps declared."
 			default:

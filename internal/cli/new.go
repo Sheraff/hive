@@ -132,6 +132,13 @@ func newCommand(env Env, o options, rest []string) int {
 	if folder == "" {
 		folder = set.Config
 	}
+	// --config can name the installed checkout through "." or a symlink.
+	configured := !o.offline && folder == set.Config
+	if !configured && set.Config != "" {
+		here, _ := os.Stat(folder)
+		installed, _ := os.Stat(set.Config)
+		configured = here != nil && installed != nil && os.SameFile(here, installed)
+	}
 	notes := []string{}
 	note := func(format string, args ...any) {
 		notes = append(notes, fmt.Sprintf(format, args...))
@@ -145,9 +152,7 @@ func newCommand(env Env, o options, rest []string) int {
 	} else if opt.private && set.Private == "" {
 		// An offline fixture can draft a guarded route. Never mistake
 		// an explicit path to the configured folder for an offline draft.
-		here, _ := os.Stat(folder)
-		installed, _ := os.Stat(set.Config)
-		if o.config == "" || (here != nil && installed != nil && os.SameFile(here, installed)) {
+		if configured {
 			return failed(env, fmt.Errorf("--private requires a private suffix in %s. See hive help routes.", env.SettingsPath))
 		}
 		note("Draft only. No private suffix is configured here. Verify the private route on the target before applying.")
@@ -265,7 +270,9 @@ func newCommand(env Env, o options, rest []string) int {
 	if retained {
 		note("Zone %s already has an account but no folder in this config. Check active apps and rights before reuse. Review retained volumes with hive storage --live.", opt.zone)
 	}
-	newZone := m.Extra != "" || (o.config == "" && !m.Created[zone.User(opt.zone)])
+	// A second app can be added to a newly drafted zone before its
+	// account exists. Keep recommending the zone guard for both apps.
+	newZone := m.Extra != "" || (configured && !m.Created[zone.User(opt.zone)])
 	volume := ""
 	if opt.volume != "" {
 		volume = "Volume=" + opt.volumeName + ":" + opt.volume + "\n"
@@ -394,17 +401,16 @@ func newCommand(env Env, o options, rest []string) int {
 	return exitDone
 }
 
-// A guard protects the whole plan. Creating shared resources needs a
-// separate host-wide review, even when only one app will use them.
+// Creating a zone or its bridge needs a wider target than one app.
 func newPreview(name, zone, volume string, retained, newZone, createNetwork bool) suggestion {
-	const full = "hive apply --all --dry-run"
+	zonePreview := "hive apply --zone " + zone + " --dry-run"
 	switch {
 	case retained:
-		return suggestion{"Review the entire host plan before reusing the existing zone account.", full}
+		return suggestion{"Review all changes and retained data before reusing the existing zone account.", zonePreview}
 	case newZone:
-		return suggestion{"Creating zone " + zone + " affects the host. Review the entire plan on the target.", full}
+		return suggestion{"Creating zone " + zone + " includes all its apps. Review the entire plan on the target.", zonePreview}
 	case createNetwork:
-		return suggestion{"Creating a zone network affects other apps. Review the entire plan on the target.", full}
+		return suggestion{"Creating a zone network affects other apps. Review the entire plan on the target.", zonePreview}
 	}
 	flags := "--app " + name
 	if volume != "" {

@@ -284,11 +284,11 @@ func (c *comparer) folders(z *plan.Zone) (mounted map[string]bool) {
 				// from one that is right.
 				var first []Change
 				if c.zoneUnitActive(z.UID, a.Unit) {
-					first = append(first, Change{Kind: ZoneStop, Scope: z.Name, Zone: z, Unit: a.Unit,
+					first = append(first, Change{Kind: ZoneStop, Scope: z.Name, Zone: z, Folder: f, Unit: a.Unit,
 						Text: fmt.Sprintf("stop %s: its folder %s is mounted again", a.Unit, f.Name)})
 				}
 				if rewritten {
-					first = append(first, Change{Kind: UnmountFolder, Scope: z.Name, Unit: f.UnitName, Path: f.View,
+					first = append(first, Change{Kind: UnmountFolder, Scope: z.Name, Zone: z, Folder: f, Unit: f.UnitName, Path: f.View,
 						Text: fmt.Sprintf("unmount %s: its unit changes", f.View)})
 				}
 				c.res.Changes = slices.Insert(c.res.Changes, at, first...)

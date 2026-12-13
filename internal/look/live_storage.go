@@ -169,6 +169,10 @@ func (s *LiveStorage) CompareViews(d *plan.Desired) {
 	slices.SortFunc(s.Views, func(a, b LiveView) int { return cmp.Compare(a.View, b.View) })
 }
 
+func missingStorageZone(name string) StorageZone {
+	return StorageZone{Zone: name, Problem: "No installed zone account. " + MissingZoneAdvice(name).Inline()}
+}
+
 // Compare never merges identical volume names from different zones.
 func (s *LiveStorage) Compare(declared Storage) {
 	for _, m := range declared.Mounts {
@@ -177,7 +181,7 @@ func (s *LiveStorage) Compare(declared Storage) {
 		}
 		i := slices.IndexFunc(s.Zones, func(z StorageZone) bool { return z.Zone == m.Zone })
 		if i < 0 {
-			s.Zones = append(s.Zones, StorageZone{Zone: m.Zone, Problem: "No installed zone account. Check hive apply --all --dry-run."})
+			s.Zones = append(s.Zones, missingStorageZone(m.Zone))
 			s.Complete = false
 			continue
 		}
@@ -218,7 +222,7 @@ func (s *LiveStorage) ForApp(d *plan.Desired, app string) bool {
 		i := slices.IndexFunc(s.Zones, func(row StorageZone) bool { return row.Zone == z.Name })
 		if i < 0 {
 			s.Complete = false
-			s.Zones = []StorageZone{{Zone: z.Name, Problem: "No installed zone account. Check hive apply --all --dry-run."}}
+			s.Zones = []StorageZone{missingStorageZone(z.Name)}
 			return true
 		}
 		only := s.Zones[i]

@@ -190,7 +190,10 @@ func TestAutomaticCheckEmptyScope(t *testing.T) {
 	if code != 0 || diag != "" || len(w.zones.commands()) != 0 {
 		t.Fatal(out, diag, code)
 	}
-	testkit.Wants(t, "not yet installed", out, "SKIPPED   Zone shared   The zone account does not exist yet.", "hive apply --all --dry-run", "Zones skipped   2")
+	testkit.Wants(t, "not yet installed", out, "SKIPPED   Zone shared   The zone account does not exist yet.", "hive apply --zone shared --dry-run", "hive apply --zone sso --dry-run", "Zones skipped   2")
+	if out, diag, code := w.hive("release", "update", "--zone", "shared"); code != 1 || !strings.Contains(diag, "hive apply --zone shared --dry-run") {
+		t.Fatal(out, diag, code)
+	}
 }
 
 func TestAutomaticCheckRecovery(t *testing.T) {

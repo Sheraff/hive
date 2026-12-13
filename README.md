@@ -43,10 +43,13 @@ hive apply --app notes --dry-run
 Review the generated app and **all pending changes**. The [app guard](docs/automation.md#restrict-a-change-to-an-app) refuses actions outside this app and its associated reloads. When ready, run `hive apply --app notes`, check `hive diagnose --app notes`, request the site as a client and commit your config. The owner’s config is privileged input. Give write access only to people you trust to administer the machine.
 
 Every apply, including a preview, requires one target. Use `--share reader/books`
-for a [new read-only view](docs/storage.md#share-an-existing-owner-folder).
-Reserve `--all` for a reviewed change to the whole host, such as a new zone.
+for a [new read-only view](docs/storage.md#share-an-existing-owner-folder)
+or `--zone shared` for a new zone, bridge or [writable folder](docs/storage.md#share-a-writable-folder).
+Review all changes to that zone. Reserve `--all` for a reviewed host-wide change.
 
-For a worker without an HTTP listener, give a command that exits successfully only when ready. This preview adds a named volume and publishes no port.
+For a worker without an HTTP listener, use a command that checks whether
+the worker can do its job. A marker file on a volume can survive a failed start.
+This preview adds a named volume and publishes no port.
 
 ```sh
 hive new --app indexer --zone shared --image ghcr.io/team/indexer:main \
@@ -88,6 +91,7 @@ workers, port overrides, verification and rollback.
 | Does a safe local HTTPS request return 200? | `hive diagnose --app notes --path /ready` |
 | Which apps use this data? | [`hive storage --app notes`, `hive storage --app notes --live`](docs/storage.md) |
 | How can an app read a folder? | [`hive share --app reader /home/ada/Library --at /books --config ./draft --dry-run`](docs/storage.md#share-an-existing-owner-folder) |
+| How can an app edit my files? | [`hive share --app mirror "/home/ada/Field Notes" --at /vault --writable --dry-run`](docs/storage.md#share-a-writable-folder) |
 | How do I deploy just this app? | `hive release update --app notes --dry-run` then `hive release update --app notes` |
 | Which apps opt into timer checks? | `hive release update --all --dry-run` shows declarations. Check `hive status` for holds. |
 | How can I recover an app? | [`hive release status --app notes`](docs/recovery.md) |

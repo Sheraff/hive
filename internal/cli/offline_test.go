@@ -158,7 +158,7 @@ func TestOfflineSiteHints(t *testing.T) {
 	if code != 0 || strings.Contains(out+diag, "hive apply --app") || strings.Contains(out+diag, "--require-new-volume") {
 		t.Fatal(code, out, diag)
 	}
-	testkit.Wants(t, "first rollout", out, "Creating zone board", "hive apply --all --dry-run", "hive list --zone board")
+	testkit.Wants(t, "first rollout", out, "Creating zone board", "hive apply --zone board --dry-run", "hive list --zone board")
 	testkit.Wants(t, "draft warnings", diag, "provisional port 20100", "hive ports --zone board --next", "PublishPort and reverse_proxy", "order abort first")
 	check := func(want bool) {
 		t.Helper()

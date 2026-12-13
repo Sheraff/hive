@@ -99,7 +99,7 @@ Check validation notes. Hive can flag inconsistent ports on simple
 generated routes. A successful check alone cannot tell you that a route
 reaches the intended app. Confirm the response through its actual URL.
 
-Offline success leaves Caddy routes and private hostnames unchecked. Once the draft is in the target's configured folder, run `hive validate` and `hive apply --app notes --dry-run` there. Review host changes, such as a new zone, separately with `hive apply --all --dry-run`. An explicit `--config` alone still uses the local machine's settings and accounts. A real apply always uses the installed config path.
+Offline success leaves Caddy routes and private hostnames unchecked. Once the draft is in the target's configured folder, run `hive validate` and `hive apply --app notes --dry-run` there. For a new zone or bridge use `hive apply --zone shared --dry-run`. Review host-wide changes separately. An explicit `--config` alone still uses the local machine's settings and accounts. A real apply always uses the installed config path.
 
 ## Focused integration tests
 

@@ -17,10 +17,10 @@ for the running state, health and installed Quadlets of all three apps.
 For a closer look, use `hive status --app automation-redis` or the name of
 another app. Test a real job to verify the whole path.
 
-Review the full `hive apply --all --dry-run` plan when setting up the zone,
-bridge and secrets or editing several apps at once. For a later change
-to the worker alone, replace `--all` with `--app automation-worker` on both preview
-and apply. To review registry updates across this zone, use
+On a configured host, review the full `hive apply --zone automation --dry-run`
+plan when setting up the zone, bridge and secrets or editing several apps at
+once. For a later change to the worker alone, replace `--zone automation` with
+`--app automation-worker` on both preview and apply. To review registry updates across this zone, use
 `hive release update --zone automation --dry-run`. Only the worker opts into automatic updates. Inngest and Redis use fixed images. Use `hive release update --app automation-worker` for an explicit owner trial. Review [recovery after a failed startup](../../docs/recovery.md#if-a-promotion-is-interrupted) before updating.
 
 ## Run the integration test
@@ -49,7 +49,7 @@ The test covers the following cases.
 2. Build the [worker image](worker/Containerfile) with `worker/` as its build context and publish it to your registry. Replace `registry.example.com/automation-worker:main` in the [worker unit](zones/automation/automation-worker/automation-worker.container). For an existing app, use its own image, health check, event names and storage.
 3. Copy the [zone template](zones/automation) into the Hive configuration. Give each additional instance unique app and volume names, a free loopback port and its own private hostname. Match the names in service dependencies, secret references and proxy settings. The alias `inngest` can stay the same in different zones.
 4. Have the owner provision two independent random values per zone, each 32 bytes encoded as hex. Place the same pair in the root-only Hive secret directories for the Inngest and worker apps, as `event-key` and `signing-key`. Keep them out of source control and build contexts. Redis needs neither key.
-5. Verify the private suffix, wildcard certificate, Caddy snippet and host firewall first. Review `hive apply --all --dry-run` before applying. Check `hive check`, submit a job, and verify access from real peers. Confirm a LAN client cannot reach the private site even with a route to the tailnet address through the server.
+5. Verify the private suffix, wildcard certificate, Caddy snippet and host firewall first. Review `hive apply --zone automation --dry-run` before applying with the same target. Run `hive check`, submit a job, and verify access from real peers. Confirm a LAN client cannot reach the private site even with a route to the tailnet address through the server.
 
 ### What survives a failure
 

@@ -82,7 +82,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	case wire.ApplyScoped:
 		valid = reconcile.ValidScope(req.Scope) && req.NewVolume == ""
 	case wire.ApplyFresh:
-		valid = reconcile.ValidScope(req.Scope) && config.ValidNewVolume(req.NewVolume)
+		valid = reconcile.ValidVolumeScope(req.Scope) && config.ValidNewVolume(req.NewVolume)
 	case wire.ApplyRefresh:
 		req.Refresh = true
 		valid = zone.ValidName(req.Scope) && req.NewVolume == "" && req.Config == "" && !req.NoDNSCheck

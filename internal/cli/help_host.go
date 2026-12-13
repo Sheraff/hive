@@ -12,6 +12,7 @@ var guides = map[string]string{
 	"releases":     guideReleases,
 	"checks":       guideChecks,
 	"files":        guideFiles,
+	"folders":      guideFolders,
 	"routes":       guideRoutes,
 	"zones":        guideZones,
 	"quadlet":      guideQuadlet,

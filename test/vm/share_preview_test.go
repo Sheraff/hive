@@ -77,7 +77,40 @@ func sharePreview(t *testing.T, m *machine) {
 // A new private application needs both the read-only collection and
 // independent storage before its first start. Publish the site last.
 func TestPrivateShareRollout(t *testing.T) {
-	chain(t, step{"prepared private zone", readingZone}, step{"storage before publication", privateShareRollout})
+	chain(t, step{"prepared private zone", readingZone},
+		step{"storage before publication", privateShareRollout},
+		step{"new zone with a writable folder", writableZone})
+}
+
+// The zone notes and the existing app apps/notes deliberately share a name.
+// Reuse the image and private ingress already prepared by privateShareRollout.
+func writableZone(t *testing.T, m *machine) {
+	before := m.started(t, "apps", "notes")
+	m.must(t, "chown owner:owner "+configDir+"/zones")
+	m.as(t, "owner", "umask 077; mkdir Vault; echo original > Vault/input")
+	const create = "owner hive new --app mirror --zone notes --zone-network --image " + registryAt + "/notes:latest --port 8080 --health /version --host mirror.home.example.com --private"
+	const share = "owner hive share --app mirror /home/owner/Vault --at /vault --writable"
+	const rollout = "owner hive apply --zone notes"
+	guardCmd(t, m, create, 0, "hive apply --zone notes --dry-run")
+	guardCmd(t, m, share+" --dry-run", 0, "No files changed.", ":/vault:rw")
+	guardCmd(t, m, share, 0, "hive apply --zone notes --dry-run")
+	m.must(t, asOwner+"owner hive validate")
+	guardCmd(t, m, rollout+" --dry-run", 0, "create the user hive-notes", "zone.network", "mirror/vault", "mirror.caddy", "[shared-reload]")
+
+	// Recheck the guard on the real request before creating even the user.
+	const other = notesDir + "/notes.container"
+	m.must(t, "cp "+other+" /tmp/other.unit && echo '# pending' >>"+other)
+	guardCmd(t, m, rollout+" --json", 1, `"code": "outside_target"`, `"made": 0`)
+	m.must(t, "! id hive-notes && test ! -e /var/lib/hive/folders/mirror/vault && cp /tmp/other.unit "+other)
+	guardCmd(t, m, rollout+" --dry-run --json", 0, `"scope": "zone"`, `"target": "notes"`, `"allowed": true`)
+	guardCmd(t, m, rollout+" --json", 0, `"outcome": "applied"`, `"checks": "passed"`)
+	guardCmd(t, m, rollout+" --dry-run", 0, "Nothing to change.")
+	m.must(t, asOwner+`owner hive shell --app mirror -- sh -ec 'test "$(cat /vault/input)" = original && echo received >/vault/output' </dev/null`)
+	m.as(t, "owner", `test "$(cat Vault/output)" = received && test "$(stat -c %U:%G Vault/output)" = owner:owner`)
+	m.must(t, asOwner+"owner hive diagnose --app mirror --path /version")
+	if before != m.started(t, "apps", "notes") {
+		t.Fatal("creating the zone notes restarted apps/notes")
+	}
 }
 
 func privateShareRollout(t *testing.T, m *machine) {

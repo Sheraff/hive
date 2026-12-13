@@ -38,8 +38,8 @@ func privateDraft(t *testing.T, m *machine) {
 	}
 	m.must(t, "cp -a "+configDir+" "+draft+" && chown -R owner:owner "+draft)
 	text := m.must(t, asOwner+"owner hive new --app journal --zone board --host "+site+" --private --port 8080 --health /version --image "+registryAt+"/journal:latest --config "+draft+" --offline 2>&1")
-	testkit.Wants(t, "first zone", text, "provisional port 20200", "hive ports --zone board --next", "hive list --zone board", "order abort first", "hive apply --all --dry-run")
-	wantsNot(t, "first zone", text, "hive apply --app journal")
+	testkit.Wants(t, "first zone", text, "provisional port 20200", "hive ports --zone board --next", "hive list --zone board", "order abort first", "hive apply --zone board --dry-run")
+	wantsNot(t, "first zone", text, "hive apply --app journal", "hive apply --all")
 	testkit.Wants(t, "missing policy hint", m.must(t, asOwner+validate+" --offline --json"), `"valid": true`, "(private) snippet", "order abort first")
 	// The draft misses the retained user. Reconcile against the old config.
 	reject(validate, "Zone saved has no folder here but may retain data")
@@ -66,6 +66,9 @@ echo 'private = home.example.com' >>/etc/hive/hive.conf`)
 	testkit.Wants(t, "target classification", m.must(t, asOwner+"owner hive list --zone board --config "+draft), site+" (private)")
 	m.must(t, "cp -a "+draft+"/zones/board "+configDir+"/zones/")
 	reject("owner hive apply --app journal --dry-run", "outside")
+	// This plan also installs the host's private Caddy policy. Even the
+	// zone target must refuse that shared change.
+	reject("owner hive apply --zone board --dry-run", "outside")
 	testkit.Wants(t, "first rollout", m.must(t, asOwner+"owner hive apply --all --dry-run"), "create the user hive-board, ID 2005", "journal.caddy")
 	m.applyOK(t)
 	m.healthy(t, "board", "journal")

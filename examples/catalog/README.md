@@ -40,12 +40,12 @@ hive new --app feed --zone apps --zone-network \
   --image registry.example/feed:main --port 8080 --health /version
 hive list --zone apps
 hive validate
-hive apply --all --dry-run
+hive apply --zone apps --dry-run
 ```
 
-Creating a shared bridge requires a full plan. Review every action and
-stop on unrelated changes. Apply the reviewed plan with `hive apply --all`.
-If the bridge was already installed, replace `--all` with `--app feed` on both the
+Creating a shared bridge can affect other apps in the zone. Review every
+action and stop on unrelated changes. Apply with `hive apply --zone apps`.
+If the bridge was already installed, replace `--zone apps` with `--app feed` on both the
 preview and apply instead. Confirm `hive status --app feed` reports healthy.
 
 Add the indexer only after the feed is installed. Neither app publishes

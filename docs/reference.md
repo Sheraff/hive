@@ -39,9 +39,10 @@ hive apply --app web --dry-run
 ```
 
 After review, use `hive apply --app web` and verify the result with
-`hive diagnose --app web`. A new zone, bridge or other host change needs a
-separate review with `hive apply --all --dry-run`. Reserve `hive apply --all`
-for a plan you intend to install in full. To deploy an image under the
+`hive diagnose --app web`. On a configured host, review a new zone, bridge
+or writable folder with [`hive apply --zone apps --dry-run`](automation.md#restrict-a-change-to-a-zone).
+Keep the same target on apply. Reserve `hive apply --all` for a reviewed
+host-wide change, such as first installation or a change to the firewall. To deploy an image under the
 existing settings, see [release commands](recovery.md). Removing a zone
 folder can leave apps and storage running. Review [retained data](storage.md)
 and `hive prune --help` before deleting any zone.
@@ -185,7 +186,10 @@ An empty `dns =` means no exception. The line itself must be there: a settings f
 
 **Who may ask.** The socket is open to every user (mode 0666), and the service decides by the user ID that the kernel gives for the other end of each connection (`SO_PEERCRED`). It reads that ID once, when the connection is accepted. Root and the owner named in `/etc/hive/hive.conf` may ask everything. Every other user is refused with a sentence. A zone is refused too, for everything but what the config gives it (see "A right on hive, for an app"): a caller whose ID is a zone's user or in a zone's block of sub-IDs is named as that zone, in the refusal and in the service's journal. Zones do not see the socket at all, apart from a zone that is given it: their view of `/run` is empty. The rule is one small function, `rights.May`, and the table of what each zone may ask, which `hive apply --all` installs.
 
-Hive authorizes each request using the socket peer and the requested action. To name a caller, the service needs the list of the machine's users (`getent passwd`). It keeps that list for five seconds, so the list is not worked out again for every request, and never while a connection is accepted. A zone that `hive apply --all` creates, or that `hive prune` deletes, is known at once: nothing is kept while one of the two works, and what was kept before is dropped. A user who is made or removed by hand is known five seconds later at most.
+Hive authorizes each request using the socket peer and the requested action.
+The service caches the list of users from `getent passwd` for five seconds.
+It drops the cache during apply and prune, so it sees zone account changes
+immediately. A manual account change can take up to five seconds to appear.
 
 **The protocol** is HTTP with JSON on the socket (`internal/wire`):
 
@@ -212,9 +216,20 @@ Hive authorizes each request using the socket peer and the requested action. To 
 | `GET /v1/prune` | `hive prune`, the question | the zones whose folder is gone |
 | `POST /v1/prune?zone=[&zone=...]` | `hive prune --zone ZONE` with a separate flag per zone | a stream of events |
 
-For `TARGET` choose `--app APP`, `--share APP/NAME` or `--all`. On the
-socket these map to `scope=APP`, `scope=share:APP/NAME` or no scope.
-Both apply routes require an explicit `intent`. Use `all` for the whole plan, `scoped` with `scope` for a guarded plan, `fresh` with `scope` and `new-volume` for a volume that must be absent, or `refresh` with one app as `scope`. Refresh uses the installed config and accepts neither `config` nor `no-dns-check`. Both routes accept `json=1`. Every option occurs at most once.
+Both apply routes require an explicit `intent` and accept `json=1`.
+Send each option at most once. Choose one `TARGET` for both requests.
+
+| CLI target | Socket query |
+| --- | --- |
+| `--app APP` | `intent=scoped&scope=APP` |
+| `--share APP/NAME` | `intent=scoped&scope=share:APP/NAME` |
+| `--zone ZONE` | `intent=scoped&scope=zone:ZONE` |
+| `--all` | `intent=all` |
+
+For an app or share with `--require-new-volume NAME`, use `intent=fresh`
+with its `scope` and `new-volume=NAME`. For `--app APP --refresh`, use
+`intent=refresh&scope=APP`. Refresh uses the installed config and accepts
+neither `config` nor `no-dns-check`.
 
 Upgrade the CLI and service together. The former `/v1/apply` routes are retired. Pairing this build with the earlier v1 apply service or client returns HTTP 404. Verify with `hive version --service` before applying.
 
@@ -417,7 +432,13 @@ hive never prints, logs or stores the content of either, in error messages and `
 
 ## Shared folders (a prototype)
 
-An app can work in a folder of the machine's owner, such as a music library in their home, and the owner goes on working in it too. The app's `hive.conf` in the config gets a section `[folders]`, one line per folder, and the `.container` file mounts what hive makes of it:
+An app and the owner can work in the same folder. Run `hive help folders`
+or [preview the edits](storage.md#share-an-existing-owner-folder) with
+`hive share`. The default is read-only. Add `--writable` only if you trust
+the entire zone to change and delete the owner's files.
+
+For a writable music library, the app declares the source in `hive.conf`
+and mounts the view in its `.container` file.
 
 ```ini
 # zones/media/tunes/hive.conf
@@ -432,7 +453,7 @@ AssertPathIsMountPoint=/var/lib/hive/folders/tunes/music
 
 [Container]
 User=1000:1000
-Volume=/var/lib/hive/folders/tunes/music:/music
+Volume=/var/lib/hive/folders/tunes/music:/music:rw
 ```
 
 - **A view, not the folder.** A zone cannot reach a home (`InaccessiblePaths=` of its manager), and its processes are other users than the owner. So hive mounts the folder a second time, at `/var/lib/hive/folders/<app>/<name>`, with a translation of owners (an ID-mapped bind mount): in the view the owner's user is the app's user and the owner's own group is the app's group, and what the app creates there is stored as the owner's. Nothing is copied, no file changes its owner or mode on the disk, and a file is the same file on both sides (the same inode, so a watcher in the container hears what the owner does). The folder `/var/lib/hive/folders/<app>` is `root:hive-<zone>` with mode 750: no other zone enters it.
@@ -442,10 +463,11 @@ Volume=/var/lib/hive/folders/tunes/music:/music
 - **Every other group stays what it is on the disk.** In the view, the owner's user is the app's user and the owner's own group is the app's group; every other group is left as it is on the disk, the app sees it as `nobody` and cannot give it to a file. So the owner's files are the app's to use whatever their group: a library whose files have the group `users`, or a group that a family shares, is the app's as a whole, to read, change, rename and remove. What the app creates is stored as the owner's, with the owner's own group; in a setgid folder it has the folder's group, as it would for the owner. The one group that the app can give a file (`chgrp`) is the owner's own, whatever capabilities its container has, and it sets no setgid bit on a file whose group is another.
 - **Two kinds of group have no number in the view.** The groups that are left as they are have the numbers 0 to 65535, but one: the group of the app's zone (`hive-<zone>`). It is group 0 inside every container of the zone, and with it in the view a container of the zone could leave files of the owner's with the zone's group on the disk, setgid included. So it is left out, and so is every number above 65535. A file of the owner's with such a group can be read by the app, and is changed, renamed or removed by it once the owner or the app gave it the owner's own group.
 - **No other user is translated.** A file of another user is read by the app if its mode lets the owner's own group or everybody read it, and is never changed, renamed or removed by it, although the folder is the owner's (`Value too large for defined data type`). hive does not look through a folder for such files.
-- **What may be shared** is decided before anything changes. The folder exists, is a folder, and belongs to the owner that the settings name. It is not a home or a folder that holds one, not the config folder or one around or inside it, nothing of `/etc/hive` or `/var/lib/hive`. No part of its path is hidden (starts with a dot) or is a link. It does not hold what a home holds (`.ssh`, `.gnupg`, `.config`, `.profile`, `.bashrc`). In the `.container` file, a `Volume=` line under `/var/lib/hive/folders` is a view that the same app declares, with `:ro` or nothing after it; no line mounts a folder of the machine that holds the views (`/var/lib/hive`, `/var`, `/`).
+- **Source directory.** The folder must exist and belong to the configured owner. Hive refuses homes, their parents, the configuration folder and paths inside or around it, `/etc/hive` and `/var/lib/hive`. No part of the path may be hidden or a symlink. The directory cannot contain `.ssh`, `.gnupg`, `.config`, `.profile` or `.bashrc`.
+- **Mount options.** A `Volume=` line under `/var/lib/hive/folders` must use a view declared by that app. Use `:ro` for read-only access. Both `:rw` and an omitted suffix allow writes. Hive refuses other options and mounts of directories containing the views (`/var/lib/hive`, `/var`, `/`).
 - **It is said every time.** Like a port that is open to the network, a shared folder is a note on every apply and dry run (`tunes reads and writes /home/ada/Music, a folder of this machine outside its zone.`), `hive status --app APP` shows the folder, its owner and the view, and `hive check` looks at every view on the machine: mounted, showing the folder that is at the path now, with the owner's files as the app's user and group, with its options, by a unit that has the options of the config. A folder that no `Volume=` line uses is a note, and its view is mounted read-only.
 - **Changes.** A view that is not what the config says (another folder, another user or group for the app, read-only or not) is mounted again with its app stopped first, and the app is started again; no other app is touched. The kernel does not say what translation a mount has, and the folder shows one user and one group of it, so hive also goes by the unit: a view whose unit on the machine has other options than the config gives is mounted again. For the two to stay together, a view that is mounted again is unmounted before its unit is written: an apply that ends in between leaves a view that is not mounted, which the next one mounts. A view follows the folder, not its name: when the owner renames the folder, the app keeps it, `hive check` fails, and any apply refuses until the line names a folder that is there. A line, an app or a zone that leaves the config takes its views with it (for a zone: at `hive prune`): the app is stopped or started without the folder first, then the view is unmounted and its unit and its empty mount point are removed. hive removes nothing of the folder itself, ever.
-- **Several apps, of several zones, can share one folder.** Each has a view of its own, with its own translation and its own `:ro`.
+- **Apps in different zones can share one folder.** Each app has its own view with its own ID mapping and read-only or writable access.
 
 ## Three rules of the config
 
@@ -500,9 +522,9 @@ The service must listen on its network interface. The worker can use either `aut
 
 **What Hive accepts.** The network file contains one `[Network]` section, optionally `Driver=bridge`, blank lines and comments. Each member needs `ContainerName=` equal to its app name. Write one optional `NetworkAlias=` per line. Member names and aliases must be distinct within the network, each a DNS label of 1–63 lowercase letters, digits and dashes with no leading or trailing dash. Quadlet reserves `zone-network.service` in that zone. Each zone user has its own Podman network named `systemd-zone`.
 
-**Apply and verify.** Preview with `hive apply --all --dry-run`, then run `hive apply --all`. Both list the members. The NETWORK column of `hive list` and `hive status` shows the declaration when present. In JSON, `network` and `networkAliases` come from the config. `hive status --app APP` also shows the live named networks from Podman (`container.networks` in JSON, omitted when empty). `hive check` compares the bridge, DNS setting, attached containers and declared aliases with Podman's answer. It does not send application traffic. If a member was disconnected, inspect its status and restart it with `hive restart --app APP`.
+**Apply and verify.** Preview with `hive apply --zone automation --dry-run`. Review the whole plan before running `hive apply --zone automation`. Both list the members. The NETWORK column of `hive list` and `hive status` shows the declaration when present. In JSON, `network` and `networkAliases` come from the config. `hive status --app APP` also shows the live named networks from Podman (`container.networks` in JSON, omitted when empty). `hive check` compares the bridge, DNS setting, attached containers and declared aliases with Podman's answer. It does not send application traffic. If a member was disconnected, inspect its status and restart it with `hive restart --app APP`.
 
-**Leave.** Remove the member's `Network=` and `NetworkAlias=` lines. Remove `zone.network` in the same edit when the last member leaves. Apply again. Hive stops the generated service and removes the Podman network without forcing deletion of containers. A failed removal leaves the network file installed for a retry.
+**Leave.** Remove the member's `Network=` and `NetworkAlias=` lines. Remove `zone.network` in the same edit when the last member leaves. This cleanup needs a full review with `hive apply --all --dry-run` before applying. Hive stops the generated service and removes the Podman network without forcing deletion of containers. A failed removal leaves the network file installed for a retry.
 
 ## A zone answers from its own ports
 
@@ -520,6 +542,11 @@ The zones' firewall table has a second wall, next to the one that keeps zones of
 ## When an app counts as started
 
 A managed unit must finish startup only after its container becomes healthy. Apply, restart and release checks rely on this gate. Keep the two startup checks in the order generated by `hive new`.
+
+Check whether the running app can do its job. A worker can report readiness
+through a command or a local endpoint. A file on persistent storage can
+outlive the process that wrote it. After deployment, exercise a real operation
+and verify the worker reconnects if a dependency restarts.
 
 ```ini
 [Container]

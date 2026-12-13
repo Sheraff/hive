@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/plan"
 )
 
@@ -81,6 +82,19 @@ func TestLiveStorageFilter(t *testing.T) {
 	}
 	if s.ForApp(d, "gone") {
 		t.Fatal("identified missing app")
+	}
+}
+
+func TestMissingStorageZone(t *testing.T) {
+	d := &plan.Desired{Zones: []plan.Zone{{Name: "media", Apps: []plan.App{{Name: "reader"}}}}}
+	for _, named := range []bool{false, true} {
+		s := LiveStorage{Complete: true}
+		if named {
+			s.Compare(Storage{Mounts: []StorageMount{{Zone: "media", App: "reader", Kind: config.VolumeNamed, Name: "books"}}})
+		}
+		if !s.ForApp(d, "reader") || s.Complete || len(s.Zones) != 1 || !strings.Contains(s.Zones[0].Problem, "hive apply --zone media --dry-run") {
+			t.Fatal(s)
+		}
 	}
 }
 

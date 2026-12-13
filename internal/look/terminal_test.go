@@ -229,7 +229,8 @@ func TestTerminalTableAdvice(t *testing.T) {
 	Table(Terminal{Writer: &out, Width: 24, Color: true}, s)
 	got := out.String()
 	testkit.Wants(t, "status", got, "\x1b[33mhealthy", "\x1b[1;36mNotes", "\x1b[36mhive release status --app web\x1b[0m")
-	if strings.Contains(got, "32m") || strings.Count(got, "hive apply --all --dry-run") != 1 {
+	testkit.Wants(t, "missing zones", got, "hive apply --zone new --dry-run", "hive apply --zone extra --dry-run")
+	if strings.Contains(got, "32m") || strings.Count(got, "hive apply ") != 2 {
 		t.Fatal(got)
 	}
 }
@@ -238,6 +239,7 @@ func TestProseKeepsInlineSafeguards(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	for _, command := range []string{
 		"hive apply --all --dry-run",
+		"hive apply --zone apps --dry-run",
 		"hive apply --app web --refresh --dry-run",
 		"hive apply --share web/books --require-new-volume cache --dry-run",
 		"hive release update --zone apps --dry-run",

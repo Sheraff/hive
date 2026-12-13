@@ -176,7 +176,7 @@ func TestAZoneIsNotToldWhatIsWrong(t *testing.T) {
 		}
 		w.caller.Store(ownerID)
 		_, errOut, _ := w.hive("release", "update", "--app", "demo-clock")
-		testkit.Wants(t, "the owner's answer", errOut, "The zone shared of the app demo-clock is not created: there is no user hive-shared. Review the host changes with hive apply --all --dry-run.")
+		testkit.Wants(t, "the owner's answer", errOut, "The zone shared of the app demo-clock is not created. User hive-shared is missing. Preview zone creation with hive apply --zone shared --dry-run.")
 	})
 
 	t.Run("the config has a problem", func(t *testing.T) {

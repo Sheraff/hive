@@ -206,7 +206,7 @@ func checkFolders(app string, content []byte, folders []Folder, volumes []Volume
 			folder.ReadOnly = false
 		default:
 			problems = append(problems, fmt.Sprintf(
-				"%s: after the path in the container, the line of a shared folder has \":ro\" or nothing. %q is refused: the options of Podman that relabel files or change their owner (z, Z, U, idmap) would act on the owner's own files.",
+				"%s: use :ro for read-only access or :rw for write access. Omitting the suffix also allows writes. %q is refused because options that relabel files or change ownership (z, Z, U, idmap) would affect the owner's files.",
 				v.Line, v.Options))
 		}
 		if !slices.Contains(asserted, v.Source) {

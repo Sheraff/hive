@@ -115,6 +115,7 @@ type options struct {
 	refresh        bool
 	dryRun         bool
 	all, signal    bool
+	writable       bool
 	appName, share string
 	zones          []string
 	next           bool
@@ -150,11 +151,11 @@ type command struct {
 var commands = map[string]command{
 	"new":              {newCommand, helpNew, []string{"--app", "--config", "--offline", "--zone", "--image", "--local-image", "--host", "--port", "--health", "--health-command", "--volume", "--volume-name", "--private", "--updates", "--zone-network", "--after", "--dry-run", "--json"}},
 	"validate":         {validate, helpValidate, []string{"--config", "--offline", "--json"}},
-	"apply":            {apply, helpApply, []string{"--dry-run", "--config", "--no-dns-check", "--json", "--app", "--share", "--all", "--require-new-volume", "--refresh"}},
+	"apply":            {apply, helpApply, []string{"--dry-run", "--config", "--no-dns-check", "--json", "--app", "--share", "--zone", "--all", "--require-new-volume", "--refresh"}},
 	"prune":            {prune, helpPrune, []string{"--zone"}},
 	"ports":            {portsCommand, helpPorts, []string{"--zone", "--config", "--offline", "--next", "--json"}},
 	"storage":          {storageCommand, helpStorage, []string{"--app", "--config", "--offline", "--json", "--live"}},
-	"share":            {shareCommand, helpShare, []string{"--app", "--config", "--offline", "--dry-run", "--json", "--at"}},
+	"share":            {shareCommand, helpShare, []string{"--app", "--config", "--offline", "--dry-run", "--json", "--at", "--writable"}},
 	"list":             {listCommand, helpList, []string{"--zone", "--config", "--offline", "--json"}},
 	"diagnose":         {diagnose, helpDiagnose, []string{"--app", "--path", "--host", "--expect", "--json"}},
 	"history":          {history, helpHistory, []string{"--app", "-n", "--json"}},
@@ -209,7 +210,7 @@ func parse(args []string) (options, error) {
 		"--private": &o.app.private, "--zone-network": &o.app.network,
 		"--offline": &o.offline, "--dry-run": &o.dryRun, "--live": &o.live,
 		"--next": &o.next, "--no-dns-check": &o.noDNSCheck, "--refresh": &o.refresh,
-		"--all": &o.all, "--signal": &o.signal,
+		"--all": &o.all, "--signal": &o.signal, "--writable": &o.writable,
 	}
 	values := map[string]*string{
 		"--app": &o.appName, "--share": &o.share,
@@ -424,18 +425,20 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 	// selector must never be treated as permission to apply the whole plan.
 	switch verb {
 	case "apply":
-		if len(rest) > 0 || !oneSelector(o.appName, o.share, o.all) {
-			return usage(env, "Choose exactly one target for hive apply. Use --app APP or --share APP/NAME to refuse unrelated changes, or --all for the whole host.")
+		if len(rest) > 0 || !oneSelector(o.all, o.appName, o.share, o.app.zone) {
+			return usage(env, "Choose exactly one target for hive apply. Use --app APP, --share APP/NAME or --zone ZONE to refuse unrelated changes, or --all for the whole host.")
 		}
 		o.scope = o.appName
 		if o.share != "" {
 			o.scope = "share:" + o.share
+		} else if o.app.zone != "" {
+			o.scope = "zone:" + o.app.zone
 		}
 	case "release update":
 		if o.signal && (len(rest) != 0 || o.appName == "" || o.app.zone != "" || o.all) {
 			return usage(env, "A deployment signal requires one app. Use hive release update --signal --app APP. See hive help rights.")
 		}
-		if len(rest) > 0 || !oneSelector(o.appName, o.app.zone, o.all) {
+		if len(rest) > 0 || !oneSelector(o.all, o.appName, o.app.zone) {
 			return usage(env, chooseUpdate)
 		}
 	case "list", "ports", "prune":
@@ -458,11 +461,17 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 	return c.run(env, o, rest)
 }
 
-func oneSelector(a, b string, all bool) bool {
+func oneSelector(all bool, targets ...string) bool {
+	count := 0
 	if all {
-		return a == "" && b == ""
+		count++
 	}
-	return (a == "") != (b == "")
+	for _, target := range targets {
+		if target != "" {
+			count++
+		}
+	}
+	return count == 1
 }
 
 // named checks a word that was given as the name of a zone or of an app
@@ -534,7 +543,7 @@ func apply(env Env, o options, rest []string) int {
 	if o.refresh && (!zone.ValidName(o.scope) || o.config != "" || o.newVolume != "" || o.noDNSCheck) {
 		return usage(env, "Use hive apply --app APP --refresh [--dry-run] [--json] for one installed app.")
 	}
-	if o.newVolume != "" && o.scope == "" {
+	if o.newVolume != "" && !reconcile.ValidVolumeScope(o.scope) {
 		return usage(env, "--require-new-volume needs --app APP or --share APP/NAME.")
 	}
 	if o.config != "" && !o.dryRun {

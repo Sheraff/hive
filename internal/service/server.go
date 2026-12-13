@@ -36,6 +36,7 @@ import (
 	"github.com/Sheraff/hive/internal/buildinfo"
 	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/execute"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/reconcile"
 	"github.com/Sheraff/hive/internal/recovery"
@@ -439,7 +440,7 @@ func (s *Server) ready(name string) (*machine, *plan.Zone, *plan.App, error) {
 		return nil, nil, nil, err
 	}
 	if !m.created[z.Name] {
-		return nil, nil, nil, &problem{http.StatusConflict, fmt.Sprintf("The zone %s of the app %s is not created: there is no user %s. Review the host changes with hive apply --all --dry-run.", z.Name, name, z.User)}
+		return nil, nil, nil, &problem{http.StatusConflict, fmt.Sprintf("The zone %s of the app %s is not created. User %s is missing. %s", z.Name, name, z.User, look.MissingZoneAdvice(z.Name).Inline())}
 	}
 	return m, z, app, nil
 }

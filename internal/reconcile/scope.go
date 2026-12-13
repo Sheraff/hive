@@ -25,6 +25,14 @@ type guard struct {
 }
 
 func ValidScope(scope string) bool {
+	if name, ok := strings.CutPrefix(scope, "zone:"); ok {
+		return zone.ValidName(name)
+	}
+	return ValidVolumeScope(scope)
+}
+
+// ValidVolumeScope accepts only selectors that identify one consumer.
+func ValidVolumeScope(scope string) bool {
 	_, _, share := shareScope(scope)
 	return share || zone.ValidName(scope)
 }
@@ -44,6 +52,9 @@ func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, e
 	}
 	if !ValidScope(scope) {
 		return nil, fmt.Errorf("invalid apply target %q", scope)
+	}
+	if name, ok := strings.CutPrefix(scope, "zone:"); ok {
+		return checkZoneScope(d, changes, scope, name)
 	}
 	g := &guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
 	var z *plan.Zone
@@ -101,6 +112,9 @@ func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*guard, error)
 	if o.Refresh && (!zone.ValidName(o.Scope) || o.Config != "" || o.NewVolume != "" || o.NoDNSCheck) {
 		return nil, fmt.Errorf("--refresh needs one app and the installed configuration")
 	}
+	if o.NewVolume != "" && !ValidVolumeScope(o.Scope) {
+		return nil, fmt.Errorf("--require-new-volume needs --app APP or --share APP/NAME")
+	}
 	g, err := checkScope(d, result.Changes, o.Scope)
 	if err != nil || !o.Refresh {
 		return g, err
@@ -144,7 +158,7 @@ func (g *guard) requireAbsent(env Env, d *plan.Desired, name string) error {
 	if name == "" {
 		return nil
 	}
-	if g == nil || !g.Allowed || !ValidScope(g.Target) || !config.ValidNewVolume(name) || env.VolumeAbsent == nil {
+	if g == nil || !g.Allowed || !ValidVolumeScope(g.Target) || !config.ValidNewVolume(name) || env.VolumeAbsent == nil {
 		return fmt.Errorf("checking a new volume requires a scope and the installed service")
 	}
 	target := g.Target

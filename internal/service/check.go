@@ -306,7 +306,7 @@ func (s *Server) checkFolders(report *look.Report, m *machine) error {
 func (s *Server) checkApps(report *look.Report, z *plan.Zone, picture look.Zone, waited time.Duration, listeners []look.Listener, network Network) {
 	switch picture.State {
 	case look.ZoneMissing:
-		report.Add(z.Name, "the zone runs", fmt.Sprintf("The zone is not created: there is no user %s. Review the host changes with hive apply --all --dry-run.", z.User))
+		report.Add(z.Name, "the zone runs", fmt.Sprintf("The zone has no account %s. %s", z.User, look.MissingZoneAdvice(z.Name).Inline()))
 		return
 	case look.ZoneStopped, look.ZoneUnknown:
 		report.Add(z.Name, "the zone runs", "The zone is "+picture.State+": "+picture.Note)

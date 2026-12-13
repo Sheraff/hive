@@ -26,7 +26,9 @@ func (s Status) Suggestions() []Suggestion {
 	switch {
 	case s.ConfigError != "":
 		next = append(next, Suggestion{"Check the configuration after fixing the files.", "hive validate"})
-	case a.Quadlet != "" && a.Quadlet != QuadletMatching, z.State == ZoneMissing, z.State == ZoneStopped,
+	case z.State == ZoneMissing:
+		next = append(next, MissingZoneAdvice(z.Name))
+	case a.Quadlet != "" && a.Quadlet != QuadletMatching, z.State == ZoneStopped,
 		a.State == Missing, a.Detail != nil && a.Detail.ProxyProblem != "":
 		next = append(next, Suggestion{"Preview the full plan and flag changes outside this app.", "hive apply --app " + a.Name + " --dry-run"})
 	case !a.Up() || a.InspectionProblem() != "" || a.Health == "starting":
@@ -36,6 +38,19 @@ func (s Status) Suggestions() []Suggestion {
 		next = append(next, Suggestion{"Read the last 50 lines of app output.", "hive logs --app " + a.Name + " -n 50"})
 	}
 	return next
+}
+
+// MissingZoneAdvice previews the account and all apps in a declared zone.
+func MissingZoneAdvice(name string) Suggestion {
+	if !zone.ValidName(name) {
+		return Suggestion{"Check the declared zones.", "hive list"}
+	}
+	return Suggestion{"Preview zone creation.", "hive apply --zone " + name + " --dry-run"}
+}
+
+// Inline joins a short purpose and its command in one sentence.
+func (s Suggestion) Inline() string {
+	return strings.TrimSuffix(s.Purpose, ".") + " with " + s.Command + "."
 }
 
 func reviewRelease(app string) Suggestion {

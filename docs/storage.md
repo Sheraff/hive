@@ -60,9 +60,10 @@ Never delete a volume to make the check pass.
 
 ## Share an existing owner folder
 
-On the target, prepare a read-only view for an existing app in a reviewed checkout.
-First check that the zone may see **all** the contents of this directory.
-Any app in the same zone could read the view.
+`hive share` defaults to read-only. For a two-way mirror, see
+[writable folders](#share-a-writable-folder). Run `hive help folders` for
+the source and ownership rules. Review **all** the contents of the
+directory and every app in the zone. They share the same trust boundary.
 
 ```sh
 hive share --app reader /home/ada/Library --at /library --config ./draft --dry-run
@@ -76,6 +77,7 @@ the proposed source, changes its permissions or mounts anything. Review
 both files, including a new `hive.conf` if one was created. With `--json`,
 `edits` lists only the additions, with `file`, `section` and `line` fields.
 The report names the declared zone and its apps in `zone` and `zoneApps`.
+The `access` field is `ro` by default and `rw` with `--writable`.
 A preview that finds a read-only input exits 1 with `code: write_blocked`.
 It still shows the proposed edits and explains the problem in `inputProblem`.
 Resolve it and preview again before writing.
@@ -97,8 +99,11 @@ Git or complete the matching entry in `[folders]` before proceeding.
 The helper handles simple paths below `/home/<owner>`, a top-level
 container path such as `/library`, and an explicit numeric user and group.
 It refuses recognized source overlaps, conflicting mount targets and
-ambiguous layouts such as continued lines or `PodmanArgs=`. Filesystem
-aliases, image defaults and undisclosed mounts need manual review. A new
+ambiguous layouts such as continued lines, `Secret=` or `PodmanArgs=`.
+For a new app, draft the share first and add any secrets at separate
+paths before validation. For an existing app with these settings, follow
+`hive help folders` to make the edits by hand. Filesystem aliases, image
+defaults and undisclosed mounts need manual review. A new
 system mount falls outside `--app reader`. For this read-only addition
 use the explicit share scope shown below after reviewing both files.
 
@@ -150,6 +155,33 @@ the view on apply and keeps the original directory. For an app that writes,
 first test its startup behavior against a copy with realistic database
 state. Some programs clean up files they fail to find in their database.
 
+### Share a writable folder
+
+For a mirror in the `media` zone, preview access to an existing owner
+directory. The app can change and delete real files there after deployment.
+Proceed only if every app in the zone can be trusted with that access.
+
+```sh
+hive share --app mirror "/home/ada/Field Notes" --at /vault --writable --dry-run
+# After reviewing the edits and the list of apps in the zone
+hive share --app mirror "/home/ada/Field Notes" --at /vault --writable
+hive validate
+hive storage --app mirror
+hive apply --zone media --dry-run
+```
+
+The helper adds the mount assertion and writes
+`Volume=/var/lib/hive/folders/mirror/vault:/vault:rw`. Use the zone target
+because `--share` allows only read-only additions. The zone target covers
+other changes in `media` too. Review the entire plan and keep the checkout
+fixed. If the preview succeeds and every action is intended, run
+`hive apply --zone media`.
+
+Check `hive storage --app mirror --live` for the writable view and run
+`hive check`. With a disposable file, verify that changes travel both ways
+and that the owner can edit files created by the app. A successful mount
+alone cannot establish that the mirror is syncing.
+
 ### Change the source or revoke access
 
 Before editing, run `hive storage --app reader` and note the source, view and
@@ -168,10 +200,11 @@ other users separately.
   Removing the whole zone retains its views until prune. Revoke access
   while the zone is still configured. Pruning deletes the zone's data.
 
-On the target, run `hive validate` and review the **full**
-`hive apply --all --dry-run`. The share scope rejects replacements and removals.
-Set aside unrelated edits before proceeding. After a reviewed `hive apply --all`,
-use `hive check` to verify configured views and `hive status --app reader` to check
+On the target, run `hive validate`. For a changed source, preview with
+`hive apply --zone media --dry-run`. Revocation removes a view that no
+longer has a declaration and needs a full `hive apply --all --dry-run`.
+Set aside unrelated edits. After review, apply with the same target.
+Use `hive check` to verify configured views and `hive status --app reader` to check
 the app. After revocation, run `hive storage --app reader --live`. In a complete
 report, `reader/library` should be gone. A row with `host ro` or `host rw`
 and `declared none` means the mount remains. If the app or zone has left

@@ -24,6 +24,7 @@ var simpleShare = regexp.MustCompile(`^/home/[A-Za-z0-9_-]+/[A-Za-z0-9 _./-]+$`)
 type SharePlan struct {
 	Zone            string
 	ZoneApps        []string
+	Access          string // "ro" by default, "rw" only with --writable
 	Edits           []ShareEdit
 	Container, Conf DraftEdit `json:"-"`
 }
@@ -34,7 +35,7 @@ type DraftEdit struct {
 
 // PreviewShare is intentionally narrower than a hand-written share. Paths
 // are compared lexically. No filesystem operation belongs here.
-func (c *Config) PreviewShare(draft, app, source, target string) (*SharePlan, error) {
+func (c *Config) PreviewShare(draft, app, source, target string, writable bool) (*SharePlan, error) {
 	name, ok := strings.CutPrefix(target, "/")
 	if !ok || !zone.ValidName(name) {
 		return nil, fmt.Errorf("--at needs a top-level /name, using %s", zone.NameRule)
@@ -95,12 +96,16 @@ func (c *Config) PreviewShare(draft, app, source, target string) (*SharePlan, er
 		return nil, err
 	}
 	view := ViewPath(app, name)
+	access := "ro"
+	if writable {
+		access = "rw"
+	}
 	edits := []ShareEdit{
 		{selected.HiveConfPath(), sectionFolders, name + " = " + source},
 		{selected.ContainerPath(), "Unit", assertKey + "=" + view},
-		{selected.ContainerPath(), "Container", "Volume=" + view + ":" + target + ":ro"},
+		{selected.ContainerPath(), "Container", "Volume=" + view + ":" + target + ":" + access},
 	}
-	plan := &SharePlan{Zone: selected.Zone, ZoneApps: zoneApps, Edits: edits}
+	plan := &SharePlan{Zone: selected.Zone, ZoneApps: zoneApps, Access: access, Edits: edits}
 	var err error
 	plan.Container, err = mergeShare(selected.Container, edits[1:])
 	if err != nil {
@@ -142,7 +147,7 @@ func (a App) canPreviewShare() error {
 				continue
 			}
 		}
-		return fmt.Errorf("review %s= in %s manually before adding a share", s.Key, a.ContainerPath())
+		return fmt.Errorf("review %s= in %s manually before adding a share. See hive help folders for the required edits", s.Key, a.ContainerPath())
 	}
 	if _, problems := identity(lines); !seen["User"] || len(problems) > 0 {
 		return fmt.Errorf("confirm an explicit numeric User= and group in [Container] with default ID mapping in %s. The preview cannot infer the image user", a.ContainerPath())

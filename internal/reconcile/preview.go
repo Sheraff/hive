@@ -106,8 +106,10 @@ func preview(env Env, o Request) int {
 			result.Refusals = append(result.Refusals, err.Error())
 		}
 	}
-	if p.Preflight == "passed" && len(result.Refusals) == 0 && len(result.Changes) == 0 && zone.ValidName(o.Scope) && o.NewVolume == "" {
-		result.Notes = append(result.Notes, "If apply was interrupted, the running app may still use old settings. See hive help rollout for --refresh.")
+	if p.Preflight == "passed" && len(result.Refusals) == 0 && len(result.Changes) == 0 && o.NewVolume == "" {
+		if zone.ValidName(o.Scope) || strings.HasPrefix(o.Scope, "zone:") {
+			result.Notes = append(result.Notes, "If apply was interrupted, running apps may still use old settings. See hive help rollout for --app APP --refresh.")
+		}
 	}
 	p.Refusals = append(p.Refusals, result.Refusals...)
 	p.Notes = append(p.Notes, m.withNotes(result.Notes)...)

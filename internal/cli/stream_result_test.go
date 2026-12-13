@@ -75,11 +75,13 @@ func TestUnexpectedStreamResult(t *testing.T) {
 
 func TestStreamedApplySafeguards(t *testing.T) {
 	app := url.Values{"intent": {"scoped"}, "scope": {"web"}}
+	zone := url.Values{"intent": {"scoped"}, "scope": {"zone:web"}}
 	share := url.Values{"intent": {"fresh"}, "scope": {"share:web/docs"}, "new-volume": {"store"}}
 	refresh := url.Values{"intent": {"refresh"}, "scope": {"web"}}
 	all := url.Values{"intent": {"all"}}
 	const fresh = `{"scope":"share","target":"web/docs","guard":{"target":"share:web/docs","allowed":true,"newVolume":"store","volumeApp":"web"},"ok":true,"outcome":"applied","checks":"passed"}`
 	const preview = `{"scope":"app","target":"web","guard":{"target":"web","allowed":true},"preflight":"passed","refusals":[],"changes":[]}`
+	const zonePreview = `{"scope":"zone","target":"web","guard":{"target":"zone:web","allowed":true},"preflight":"passed","refusals":[],"changes":[]}`
 	for _, tc := range []struct {
 		path  string
 		query url.Values
@@ -97,6 +99,10 @@ func TestStreamedApplySafeguards(t *testing.T) {
 		{wire.Apply, all, 1, `{"scope":"all","ok":false,"outcome":"partial","checks":"skipped"}`, true},
 		{wire.Apply, all, 0, `{"scope":"all","ok":true,"outcome":"applied","checks":"failed"}`, false},
 		{wire.PreviewApply, app, 0, preview, true},
+		{wire.PreviewApply, zone, 0, zonePreview, true},
+		{wire.PreviewApply, zone, 0, preview, false},
+		{wire.PreviewApply, app, 0, zonePreview, false},
+		{wire.PreviewApply, zone, 0, strings.Replace(zonePreview, "zone:web", "web", 1), false},
 		{wire.PreviewApply, refresh, 0, preview, false},
 		{wire.PreviewApply, refresh, 0, strings.Replace(preview, `"allowed":true`, `"allowed":true,"refresh":true`, 1), true},
 		{wire.PreviewApply, app, 0, strings.Replace(preview, `"allowed":true`, `"allowed":false`, 1), false},

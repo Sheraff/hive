@@ -30,6 +30,8 @@ func TestApplyNeverFallsBack(t *testing.T) {
 	for _, args := range [][]string{
 		{"apply", "--all"}, {"apply", "--all", "--dry-run"}, {"apply", "--all", "--json"},
 		{"apply", "--app", "notes", "--dry-run", "--json"},
+		{"apply", "--zone", "notes", "--dry-run", "--json"},
+		{"apply", "--zone", "notes"},
 		{"apply", "--app", "notes", "--require-new-volume", "notes-data"},
 		{"apply", "--app", "notes", "--refresh"},
 	} {

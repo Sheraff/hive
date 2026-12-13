@@ -6,8 +6,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sheraff/hive/internal/statetest"
 	"github.com/Sheraff/hive/internal/testkit"
 )
+
+func TestNewSecondAppInUninstalledZone(t *testing.T) {
+	dir := testkit.Config(t, map[string]string{
+		"Caddyfile":                    "import sites/*.caddy\n",
+		"zones/jobs/zone.network":      "[Network]\n",
+		"zones/jobs/api/api.container": "[Container]\nContainerName=api\nImage=registry.test/api:main\nNetwork=zone.network\n",
+	})
+	t.Chdir(dir)
+	env := listEnv(t, statetest.Debian())
+	env.SettingsPath = settingsFor(t, dir)
+	out, diag, code := runEnv(t, env, "new", "--app", "worker", "--zone", "jobs", "--zone-network", "--image", "registry.test/worker:main", "--health-command", "ready", "--volume", "/data", "--config", ".")
+	if code != 0 || !strings.Contains(out, "hive apply --zone jobs --dry-run") ||
+		strings.Contains(out+diag, "--require-new-volume") || strings.Contains(out, "hive apply --app") {
+		t.Fatal(code, out, diag)
+	}
+}
 
 func TestNewZoneNetwork(t *testing.T) {
 	for _, existing := range []bool{false, true} {
@@ -30,8 +47,9 @@ func TestNewZoneNetwork(t *testing.T) {
 		if _, err := os.Stat(file("zone.network")); !os.IsNotExist(err) {
 			t.Fatal("draft wrote network", err)
 		}
-		if _, diag, status = create("feed", "--zone-network"); status != 0 {
-			t.Fatal(diag)
+		written, diag, status := create("feed", "--zone-network")
+		if status != 0 || !strings.Contains(written, "hive apply --zone "+z+" --dry-run") || strings.Contains(written, "apply --all") {
+			t.Fatal(written, diag)
 		}
 		for _, name := range []string{"zone.network", "feed/feed.container"} {
 			content, err := os.ReadFile(file(name))

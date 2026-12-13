@@ -118,6 +118,10 @@ func interruptedApp(t *testing.T, m *machine) {
 			t.Fatalf("expected only second setting loaded")
 		}
 		observe("web")
+		if i == 0 {
+			preview := m.must(t, asOwner+"owner hive apply --zone alpha --dry-run --json")
+			testkit.Wants(t, "zone preview after interruption", preview, `"changes": []`, "--app APP --refresh")
+		}
 		if value() != old {
 			t.Fatal("ordinary retry changed the container")
 		}

@@ -395,6 +395,9 @@ func TestFolderChanges(t *testing.T) {
 				}
 			}
 			for _, c := range result.Changes {
+				if c.Kind == diff.UnmountFolder && (c.Zone != &d.Zones[0] || c.Folder != d.Zones[0].Apps[0].Folder(c.Path)) {
+					t.Errorf("unmount lost its zone or view: %+v", c)
+				}
 				statetest.Apply(f, d, c)
 			}
 			testkit.Lines(t, "changes left", lines(compare(t, d, f).Changes), nil)
