@@ -29,7 +29,7 @@ func Table(w io.Writer, s Status) {
 	_, interactive := w.(Terminal)
 	var next, explore []Suggestion
 	var manual []string
-	declared, storage := false, false
+	var hasApps, declared, storage bool
 	for _, z := range s.Zones {
 		switch z.State {
 		case ZoneMissing:
@@ -53,6 +53,7 @@ func Table(w io.Writer, s Status) {
 		}
 		var manualApps []string
 		for _, a := range z.Apps {
+			hasApps = true
 			rows = append(rows, row(w, s.Time, a))
 			networks.add("NETWORK", networkCell(a.Network, a.NetworkAliases), len(rows)-1)
 			if a.Quadlet != "" {
@@ -98,12 +99,17 @@ func Table(w io.Writer, s Status) {
 		return
 	}
 	networks.appendTo(rows)
-	if overview(w, rows, false) {
+	shortened := overview(w, rows, false)
+	var hints [][2]string
+	if interactive && hasApps {
+		hints = append(hints, LiveAppHint(w, ""))
+	}
+	if shortened && hasApps {
 		command := "hive list"
 		if s.Zone != "" {
 			command += " --zone " + s.Zone
 		}
-		Fields(w, [][2]string{{"Configured ports and routes", Command(w, command)}})
+		hints = append(hints, [2]string{"Configured ports and routes", Command(w, command)})
 	} else if storage || declared {
 		hint := "Ports, hostnames and networks come from the config."
 		if storage {
@@ -115,12 +121,21 @@ func Table(w io.Writer, s Status) {
 			notes = append(notes, hint)
 		}
 	}
+	Fields(w, hints)
 	if len(manual) > 0 {
 		fmt.Fprintln(w, Muted(w, Prose(w, "Manual updates only for "+strings.Join(manual, ", ")+".", 0)))
 	}
 	under(w, notes)
 	PrintSuggestions(w, next)
 	printGroup(w, "Explore", explore)
+}
+
+// LiveAppHint points to a single app's status, using APP in overviews.
+func LiveAppHint(w io.Writer, app string) [2]string {
+	if app == "" {
+		app = "APP"
+	}
+	return [2]string{"Live app details", Command(w, "hive status --app "+app)}
 }
 
 // Hide a column until at least one app has a value for it.

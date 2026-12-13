@@ -2,11 +2,11 @@ package cli
 
 // The first screen fits between two shell prompts on a 24-line terminal.
 // --help is the command index. Longer procedures live under hive help TOPIC.
-const helpStart = `Hive runs apps in zones. Apps in a zone share a Linux account.
-Run Hive as the configured owner. Replace APP with a name from hive status.
+const helpStart = `Run Hive as the configured owner. Apps in a zone share a Linux account.
 
 Inspect
-  hive status                              See what is running
+  hive status                              See each APP and its current state
+  hive status --app APP                    Inspect health, mounts and logs
   hive logs --app APP -n 50                Read recent messages
   hive diagnose --app APP --path /         Test GET / through the local proxy
   hive release status --app APP            See saved images and update rules
@@ -94,6 +94,9 @@ come from your configuration. If they don't fit, use hive list --app APP.
   --interval SECONDS  Choose a watch interval from 0.5 to 3600 seconds
   --plain             Keep earlier samples and use fixed text without color
   --json              Write one document per sample, one line when watching
+
+Inspect one app's running image, health checks and recent logs.
+  hive status --app APP
 
 If restarts keep climbing, check the last 50 lines of app output.
   hive logs --app APP -n 50
@@ -200,7 +203,7 @@ const helpList = `hive list [--app APP | --zone ZONE] [--config DIR] [--json]
 
 Read declared apps, images, networks, ports and hostnames from your files.
 Hive does not query running apps. Use --config DIR to read another folder.
-Use --app APP for full details when the table shortens a row.
+Use --app APP to show one app's row without abbreviations.
 
   ?          A proxy file exists but its hostnames could not be read
   -          No declaration
@@ -211,8 +214,8 @@ Use --app APP for full details when the table shortens a row.
 Inspect one zone before adding an app.
   hive list --zone ZONE
 
-Compare the declarations with live state.
-  hive status
+Inspect one app's running image, health checks and recent logs.
+  hive status --app APP
 `
 
 const helpPorts = `hive ports [--app APP | --zone ZONE] [--config DIR] [--json]

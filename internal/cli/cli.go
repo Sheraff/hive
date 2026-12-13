@@ -751,6 +751,7 @@ func listCommand(env Env, o options, _ []string) int {
 		Source: "declared", Offline: o.offline, Config: m.Folder, App: o.appName, Zones: []look.ListedZone{},
 		PortsProvisional: o.offline, HostnamesComplete: sites != nil && len(sites.Problems) == 0,
 	}
+	hasApps := false
 	for _, z := range m.Config.Zones {
 		if asked != "" && z.Name != asked {
 			continue
@@ -771,6 +772,7 @@ func listCommand(env Env, o options, _ []string) int {
 				app.Hostnames = []string{}
 			}
 			listed.Apps = append(listed.Apps, app)
+			hasApps = true
 		}
 		listing.Zones = append(listing.Zones, listed)
 	}
@@ -790,8 +792,16 @@ func listCommand(env Env, o options, _ []string) int {
 		fmt.Fprintln(env.Stdout, string(document))
 		return exitDone
 	}
-	if look.List(env.Stdout, listing) {
-		look.Fields(env.Stdout, [][2]string{{"Full details", look.Command(env.Stdout, "hive list --app APP"+o.fileFlags())}})
+	shortened := look.List(env.Stdout, listing)
+	if _, interactive := env.Stdout.(look.Terminal); interactive && hasApps {
+		var hints [][2]string
+		if !o.offline && o.config == "" {
+			hints = append(hints, look.LiveAppHint(env.Stdout, o.appName))
+		}
+		if shortened {
+			hints = append(hints, [2]string{"Full row values", look.Command(env.Stdout, "hive list --app APP"+o.fileFlags())})
+		}
+		look.Fields(env.Stdout, hints)
 	}
 	return exitDone
 }

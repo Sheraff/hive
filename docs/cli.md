@@ -15,12 +15,13 @@ explains what each suggested command will tell you or change.
 
 To keep one row per app in a narrow window, `status` gives live data
 priority and `list` can shorten image names and show extra hostnames as
-`+N`. Use `hive list --app notes` for the full image reference and all
-declared hostnames. `history` puts extra fields beneath each row.
+`+N`. `hive list --app notes` shows the same configuration row with the
+full image reference and all declared hostnames. `history` puts extra
+fields beneath each row.
 
-In `status --app notes`, **Runtime** shows the live networks Podman
-reports. **Configuration** lists the declared networks, ports, hostnames
-and mounts.
+Use `hive status --app notes` to inspect the running image, health checks
+and recent logs. **Runtime** shows the live networks Podman reports.
+**Configuration** lists the declared networks, ports, hostnames and mounts.
 
 Only `status --watch` redraws the screen. Set `NO_COLOR` to any nonempty
 value to turn off styling while keeping that layout and redraw. Use `--plain`

@@ -150,9 +150,12 @@ func TestStatusTerminal(t *testing.T) {
 	if nocolor != sgr.ReplaceAllString(styled, "") || strings.Count(nocolor, "failed") != 2 || strings.Contains(strings.ReplaceAll(nocolor, clear, ""), "\x1b") {
 		t.Fatalf("no color: %q", nocolor)
 	}
-	if got := read(150, "NO_COLOR=1", ""); strings.Contains(got, "\x1b") || got != read(0, "", "") {
+	const details = "  Live app details  hive status --app APP\n"
+	if got := read(150, "NO_COLOR=1", ""); strings.Contains(got, "\x1b") || got != read(0, "", "")+details {
 		t.Fatalf("wide terminal: %q", got)
 	}
+	compact := strings.Join(strings.Fields(read(42, "NO_COLOR=1", "")), " ")
+	testkit.Wants(t, "compact status", compact, "Live app details hive status --app APP", "Configured ports and routes hive list")
 	if got := read(42, "", ""); strings.Contains(got, clear) || !strings.Contains(got, "\x1b[31mfailed") {
 		t.Fatalf("single frame: %q", got)
 	}
@@ -163,7 +166,8 @@ func TestStatusTerminal(t *testing.T) {
 		t.Fatalf("plain app status: %q", plain)
 	}
 	styled, nocolor = read(42, "", app), read(42, "NO_COLOR=1", app)
-	if !strings.Contains(styled, "31mFAILED") || strings.Contains(nocolor, "\x1b") || !strings.Contains(nocolor, "Next steps") || nocolor == plain {
+	if !strings.Contains(styled, "31mFAILED") || strings.Contains(nocolor, "\x1b") ||
+		!strings.Contains(nocolor, "Next steps") || strings.Contains(nocolor, "Live app details") || nocolor == plain {
 		t.Fatalf("interactive app status: %q, %q", styled, nocolor)
 	}
 	if got := read(42, "", app+" --watch"); strings.Count(got, clear+styled) != 2 {
@@ -194,9 +198,15 @@ func TestStreamsKeepFileDescriptors(t *testing.T) {
 
 func runTerminal(t *testing.T, width uint16, hint string, args ...string) (string, string, int) {
 	t.Helper()
+	return runTerminalEnv(t, Env{}, width, hint, args...)
+}
+
+func runTerminalEnv(t *testing.T, env Env, width uint16, hint string, args ...string) (string, string, int) {
+	t.Helper()
 	out, readOut := testOutput(t, width)
 	diag, readDiag := testOutput(t, width)
-	env := Env{Stdout: out, Stderr: diag, Getenv: func(key string) string {
+	env.Stdout, env.Stderr = out, diag
+	env.Getenv = func(key string) string {
 		switch key {
 		case "TERM":
 			return "xterm"
@@ -204,7 +214,7 @@ func runTerminal(t *testing.T, width uint16, hint string, args ...string) (strin
 			return "1"
 		}
 		return ""
-	}}
+	}
 	code := Run(args, env)
 	return readOut(), readDiag(), code
 }
@@ -213,6 +223,9 @@ func TestHelpTerminal(t *testing.T) {
 	style := look.Terminal{Color: true}
 	for _, tc := range []struct{ args, heading, command string }{
 		{"", "Inspect", "hive status"},
+		{"", "Inspect", "hive status --app APP"},
+		{"list --help", "hive list", "hive status --app APP"},
+		{"status --help", "hive status", "hive status --app APP"},
 		{"--help", "Configure", "new"},
 		{"help rollout", "Require fresh storage", "hive apply --app APP --require-new-volume NAME --dry-run"},
 		{"help release", "Control automatic updates", "hold"},
@@ -270,28 +283,55 @@ func TestUsageTerminal(t *testing.T) {
 func TestListTerminal(t *testing.T) {
 	image := "registry.example/reader@sha256:" + strings.Repeat("a", 64)
 	dir := testkit.Config(t, map[string]string{
-		"Caddyfile":                           "import sites/*.caddy\n",
+		"Caddyfile":                           "import sites/*.caddy\nhttp://, https:// {\n respond 403\n}\n",
 		"zones/books/reader/reader.container": "[Container]\nImage=" + image + "\n",
 	})
+	env := listEnv(t, converged(t))
+	env.SettingsPath = settingsFor(t, dir)
 	read := func(width uint16, args ...string) string {
 		t.Helper()
-		base := []string{"list", "--offline", "--config", dir}
-		out, diag, code := runTerminal(t, width, "NO_COLOR", append(base, args...)...)
+		out, diag, code := runTerminalEnv(t, env, width, "NO_COLOR", append([]string{"list"}, args...)...)
 		if code != 0 || diag != "" {
 			t.Fatal(code, out, diag)
 		}
 		return out
 	}
-	// A zone with one app is still an overview. The suggested command
-	// must keep the original configuration and offline mode.
+	// A zone with one app is still an overview. Selecting that app
+	// expands its row and lets the live command name the app directly.
 	compact := read(80, "--zone", "books")
-	if strings.Contains(compact, image) || !strings.Contains(compact, "hive list --app APP --offline --config "+draftArgument(dir)) {
+	testkit.Wants(t, "compact list", compact, "Live app details  hive status --app APP", "Full row values   hive list --app APP")
+	if strings.Contains(compact, image) {
 		t.Fatal(compact)
 	}
-	for _, out := range []string{read(80, "--app", "reader"), read(160), read(80, "--plain"), read(0)} {
-		if !strings.Contains(out, image) || strings.Contains(out, "hive list --app") {
+	plain := read(0)
+	if got := read(160); got != plain+"  Live app details  hive status --app APP\n" {
+		t.Fatal(got)
+	}
+	single := read(80, "--app", "reader")
+	testkit.Wants(t, "single app", single, image, "Live app details  hive status --app reader")
+	if strings.Contains(single, "hive list --app") || !strings.Contains(plain, image) ||
+		strings.Contains(plain, "hive status") || read(80, "--plain") != plain {
+		t.Fatal(single, plain)
+	}
+	if got := read(80, "--json"); !json.Valid([]byte(got)) || !strings.Contains(got, image) || strings.Contains(got, "hive status") {
+		t.Fatal(got)
+	}
+	// A draft can refer to an entirely different host.
+	for _, flags := range []string{"--config", "--offline --config"} {
+		args := append(strings.Fields(flags), dir)
+		out := read(80, append(args, "--zone", "books")...)
+		if strings.Contains(out, image) || strings.Contains(out, "hive status") || !strings.Contains(out, "hive list --app APP "+flags+" "+draftArgument(dir)) {
 			t.Fatal(out)
 		}
+		for _, full := range []string{read(80, append(args, "--app", "reader")...), read(160, args...), read(80, append(args, "--plain")...), read(0, args...)} {
+			if !strings.Contains(full, image) || strings.Contains(full, "hive list --app") || strings.Contains(full, "hive status") {
+				t.Fatal(full)
+			}
+		}
+	}
+	env.SettingsPath = settingsFor(t, testkit.Config(t, map[string]string{"Caddyfile": "import sites/*.caddy\n", "zones/.gitkeep": ""}))
+	if out := read(80); strings.Contains(out, "hive status") {
+		t.Fatal(out)
 	}
 }
 

@@ -55,8 +55,12 @@ func TestAppOverviews(t *testing.T) {
 				if got != sgr.ReplaceAllString(color.String(), "") {
 					t.Fatalf("color changed the layout:\n%q\n%q", color.String(), got)
 				}
-				if width == 320 && got != plain.String() {
-					t.Fatalf("wide output differs from plain:\n%s\n%s", got, plain.String())
+				want := plain.String()
+				if tt.name == "status" {
+					want += "  Live app details  hive status --app APP\n"
+				}
+				if width == 320 && got != want {
+					t.Fatalf("wide output differs from expected:\n%s\n%s", got, want)
 				}
 				// Neither the pinned image nor a second private name should
 				// displace the next app from the row immediately below.
