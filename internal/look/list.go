@@ -49,9 +49,9 @@ type ListedApp struct {
 	PrivateHostnames []string `json:"privateHostnames,omitempty"`
 }
 
-// List prints the listing as one table: the columns of Table that the
-// config folder can fill, with the same cells, in the same order of rows.
-func List(w io.Writer, l Listing) {
+// List prints the declared apps in the same order as Table. It reports
+// whether the terminal overview shortened details that --app can show.
+func List(w io.Writer, l Listing) bool {
 	networks := optionalColumn{}
 	rows := [][]string{{"ZONE", "APP", "IMAGE", "PORT", "HOSTNAME"}}
 	for _, z := range l.Zones {
@@ -73,9 +73,15 @@ func List(w io.Writer, l Listing) {
 	}
 	if len(rows) == 1 {
 		noZones(w, l.Config)
-		return
+		return false
 	}
 	networks.appendTo(rows)
-	Columns(w, rows)
+	reduced := false
+	if l.App != "" {
+		Columns(w, rows)
+	} else {
+		reduced = overview(w, rows, true)
+	}
 	under(w, l.Notes)
+	return reduced
 }

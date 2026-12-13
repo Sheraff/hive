@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -145,7 +146,8 @@ func TestStatusTerminal(t *testing.T) {
 		t.Fatalf("interactive watch: %q", styled)
 	}
 	nocolor := read(42, "NO_COLOR=0", "--watch")
-	if strings.Count(nocolor, clear) != 2 || strings.Contains(strings.ReplaceAll(nocolor, clear, ""), "\x1b") || !strings.Contains(nocolor, "MEMORY 8.0 MiB") {
+	sgr := regexp.MustCompile("\x1b\\[[0-9;]*m")
+	if nocolor != sgr.ReplaceAllString(styled, "") || strings.Count(nocolor, "failed") != 2 || strings.Contains(strings.ReplaceAll(nocolor, clear, ""), "\x1b") {
 		t.Fatalf("no color: %q", nocolor)
 	}
 	if got := read(150, "NO_COLOR=1", ""); strings.Contains(got, "\x1b") || got != read(0, "", "") {
@@ -261,6 +263,34 @@ func TestUsageTerminal(t *testing.T) {
 		out, diag, code = runTerminal(t, 60, "", append(args, "--json")...)
 		if code != exitUsage || diag != "" || !json.Valid([]byte(out)) || strings.Contains(out, "\\u001b") {
 			t.Fatal(code, out, diag)
+		}
+	}
+}
+
+func TestListTerminal(t *testing.T) {
+	image := "registry.example/reader@sha256:" + strings.Repeat("a", 64)
+	dir := testkit.Config(t, map[string]string{
+		"Caddyfile":                           "import sites/*.caddy\n",
+		"zones/books/reader/reader.container": "[Container]\nImage=" + image + "\n",
+	})
+	read := func(width uint16, args ...string) string {
+		t.Helper()
+		base := []string{"list", "--offline", "--config", dir}
+		out, diag, code := runTerminal(t, width, "NO_COLOR", append(base, args...)...)
+		if code != 0 || diag != "" {
+			t.Fatal(code, out, diag)
+		}
+		return out
+	}
+	// A zone with one app is still an overview. The suggested command
+	// must keep the original configuration and offline mode.
+	compact := read(80, "--zone", "books")
+	if strings.Contains(compact, image) || !strings.Contains(compact, "hive list --app APP --offline --config "+draftArgument(dir)) {
+		t.Fatal(compact)
+	}
+	for _, out := range []string{read(80, "--app", "reader"), read(160), read(80, "--plain"), read(0)} {
+		if !strings.Contains(out, image) || strings.Contains(out, "hive list --app") {
+			t.Fatal(out)
 		}
 	}
 }

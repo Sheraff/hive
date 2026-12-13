@@ -86,7 +86,7 @@ const helpStatus = `hive status [--app APP | --zone ZONE] [--watch [--interval S
 
 Show live state, restarts and container health. A successful query can
 still show a failed or missing app. Ports, hostnames and expected networks
-come from your configuration.
+come from your configuration. If they don't fit, use hive list --app APP.
 
   --app APP           Include mounts, limits, health output and unit messages
   --zone ZONE         Show the live table for one zone
@@ -199,11 +199,13 @@ if available. See hive help rollout to choose the right identifier.
 const helpList = `hive list [--app APP | --zone ZONE] [--config DIR] [--json]
 
 Read declared apps, images, networks, ports and hostnames from your files.
-Use --config DIR to read another folder. Hive does not query running apps.
+Hive does not query running apps. Use --config DIR to read another folder.
+Use --app APP for full details when the table shortens a row.
 
   ?          A proxy file exists but its hostnames could not be read
   -          No declaration
   (private)  A hostname matching a configured private suffix
+  +N         Additional hostnames
   open:      A port published beyond loopback
 
 Inspect one zone before adding an app.

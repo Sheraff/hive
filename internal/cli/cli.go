@@ -790,7 +790,9 @@ func listCommand(env Env, o options, _ []string) int {
 		fmt.Fprintln(env.Stdout, string(document))
 		return exitDone
 	}
-	look.List(env.Stdout, listing)
+	if look.List(env.Stdout, listing) {
+		look.Fields(env.Stdout, [][2]string{{"Full details", look.Command(env.Stdout, "hive list --app APP"+o.fileFlags())}})
+	}
 	return exitDone
 }
 

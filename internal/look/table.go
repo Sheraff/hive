@@ -98,8 +98,13 @@ func Table(w io.Writer, s Status) {
 		return
 	}
 	networks.appendTo(rows)
-	Columns(w, rows)
-	if storage || declared {
+	if overview(w, rows, false) {
+		command := "hive list"
+		if s.Zone != "" {
+			command += " --zone " + s.Zone
+		}
+		Fields(w, [][2]string{{"Configured ports and routes", Command(w, command)}})
+	} else if storage || declared {
 		hint := "Ports, hostnames and networks come from the config."
 		if storage {
 			hint = "Ports, hostnames, networks, mounts and secret names come from the config."
@@ -233,6 +238,16 @@ func hostnameCell(hostnames, private []string) string {
 	return strings.Join(marked, ",")
 }
 
+func columnWidths(rows [][]string) []int {
+	width := make([]int, len(rows[0]))
+	for _, row := range rows {
+		for i, cell := range row {
+			width[i] = max(width[i], textWidth(cell))
+		}
+	}
+	return width
+}
+
 // Columns aligns a rectangular table with a header row. Measure before
 // adding style codes. A label may contain a tab, so do not feed cells into
 // a tabwriter. Only the interactive layout folds trailing fields below a row.
@@ -241,12 +256,7 @@ func Columns(w io.Writer, rows [][]string) error {
 		return nil
 	}
 	head := rows[0]
-	width := make([]int, len(head))
-	for _, row := range rows {
-		for i, cell := range row {
-			width[i] = max(width[i], textWidth(cell))
-		}
-	}
+	width := columnWidths(rows)
 	t, interactive := w.(Terminal)
 	count := len(head)
 	if interactive && t.Width > 0 {

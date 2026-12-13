@@ -13,9 +13,11 @@ confirmed success, amber calls for attention and red flags a failure or
 refusal. The words carry the same meaning without color. **Next steps**
 explains what each suggested command will tell you or change.
 
-Help, reports and tables adapt to the window. When space is tight,
-`status`, `list` and `history` put extra fields beneath each row.
-Hive keeps paths, digests and suggested commands intact for copying.
+To keep one row per app in a narrow window, `status` gives live data
+priority and `list` can shorten image names and show extra hostnames as
+`+N`. Use `hive list --app notes` for the full image reference and all
+declared hostnames. `history` puts extra fields beneath each row.
+
 In `status --app notes`, **Runtime** shows the live networks Podman
 reports. **Configuration** lists the declared networks, ports, hostnames
 and mounts.
