@@ -115,7 +115,9 @@ Settings
 
 Upgrade
   Review your scripts, timer, update policies and active work before
-  switching versions. Run the new program without new settings.
+  switching versions. For existing public sites, add the hive_internal
+  snippet and imports from hive help routes before upgrading. Check your
+  files with ./hive validate. Run setup without new settings.
 
   sudo ./hive setup                     Install Hive and restart the service
   hive version --service --json         Check both hashes against your build

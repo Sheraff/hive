@@ -11,7 +11,7 @@ import (
 // literal lines in the files already loaded. Don't follow imports or infer
 // a site's policy from a hostname. Even a complete set of lines proves
 // nothing about the directives Caddy will run.
-func privateDraftHint(caddy []byte, app config.App) string {
+func routeDraftHint(caddy []byte, app config.App) string {
 	literal := func(data []byte, want string) bool {
 		for line := range strings.Lines(string(data)) {
 			text, _, _ := strings.Cut(line, "#")
@@ -21,26 +21,33 @@ func privateDraftHint(caddy []byte, app config.App) string {
 		}
 		return false
 	}
-	if !literal(app.Proxy, "import private") {
-		return ""
+	for _, guard := range []string{"private", "hive_internal"} {
+		if !literal(app.Proxy, "import "+guard) {
+			continue
+		}
+		var missing []string
+		if !literal(caddy, "("+guard+") {") {
+			missing = append(missing, "the ("+guard+") snippet")
+		}
+		if !literal(caddy, "order abort first") {
+			missing = append(missing, "order abort first")
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		check := "Check imports and allowed source addresses."
+		if guard == "private" {
+			check = "Check imports and matching wildcard TLS."
+		}
+		return fmt.Sprintf("%s uses import %s. No literal match for %s in the draft Caddyfile. %s See hive help routes.", app.ProxyPath(), guard, strings.Join(missing, " or "), check)
 	}
-	var missing []string
-	if !literal(caddy, "(private) {") {
-		missing = append(missing, "the (private) snippet")
-	}
-	if !literal(caddy, "order abort first") {
-		missing = append(missing, "order abort first")
-	}
-	if len(missing) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("%s uses import private. No literal match for %s in the draft Caddyfile. Check imports and matching wildcard TLS. See hive help routes.", app.ProxyPath(), strings.Join(missing, " or "))
+	return ""
 }
 
 func draftRoutes(cfg *config.Config) string {
 	for _, z := range cfg.Zones {
 		for _, a := range z.Apps {
-			if hint := privateDraftHint(cfg.Caddyfile, a); hint != "" {
+			if hint := routeDraftHint(cfg.Caddyfile, a); hint != "" {
 				return hint
 			}
 		}

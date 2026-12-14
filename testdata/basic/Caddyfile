@@ -1,6 +1,19 @@
 # A small Caddyfile for tests: shared settings, the apps' blocks, and the
 # block that refuses every other hostname.
+{
+	order abort first
+}
+
+(hive_internal) {
+	@outside_internal {
+		path /internal /internal/*
+		not remote_ip 127.0.0.0/8 ::1/128 192.168.1.0/24 100.64.0.0/10 fd7a:115c:a1e0::/48
+	}
+	abort @outside_internal
+}
+
 (site) {
+	import hive_internal
 	encode gzip
 	log
 }

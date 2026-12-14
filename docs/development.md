@@ -70,7 +70,9 @@ The following example assumes a copy at `./config`.
 ./hive release update --zone shared --dry-run --offline --config ./config
 ```
 
-`new` and `share` write to the named folder. Add `--dry-run` to print the proposed files instead. Only an explicit `--private` adds the private guard offline. Hive checks file structure, declarations and port conflicts. Published ports imply the zone's block. A zone without published ports gets a provisional ID in name order. Existing accounts on the target can change or prevent these assignments.
+`new` and `share` write to the named folder. Add `--dry-run` to print the proposed files instead. Offline, `new --host` adds `import hive_internal` unless you explicitly request `--private`. Hive can flag missing snippet declarations in the draft. Only the target can check [Caddy's interpretation](reference.md#internal-paths-on-public-sites) and private suffixes.
+
+Hive checks file structure, declarations and port conflicts. Published ports imply the zone's block. A zone without published ports gets a provisional ID in name order. Existing accounts on the target can change or prevent these assignments.
 
 ### Move a draft to the target
 

@@ -74,14 +74,17 @@ From the repository root, build the binary and create a fresh config as the inte
 )
 ```
 
-After validation succeeds, install the service and review the plan.
+The [starter Caddyfile](../testdata/basic/Caddyfile) allows the example LAN
+`192.168.1.0/24` to reach [internal paths](#internal-paths-on-public-sites).
+Replace that subnet with your own trusted LAN or remove it. Validate the
+edited config again, then install the service and review the plan.
 
 ```sh
 sudo ./hive setup --owner "$(id -un)" --config "$HOME/.config/hive"
 hive apply --all --dry-run
 ```
 
-Review DNS, firewall and Caddy changes before running `hive apply --all`. For an **upgrade** of an existing installation, use `sudo ./hive setup` with no replacement settings. See the [rollback checklist](../test/recovery/README.md#upgrade-and-rollback-checklist).
+Review DNS, firewall and Caddy changes before running `hive apply --all`. For an **upgrade** of an existing installation, [migrate public sites](#internal-paths-on-public-sites) before running `sudo ./hive setup` with no replacement settings. See the [rollback checklist](../test/recovery/README.md#upgrade-and-rollback-checklist).
 
 Plan [enrollment](recovery.md#enable-it) before upgrading. An existing
 `AutoUpdate=registry` line alone leaves the app outside Hive's checks.
@@ -372,6 +375,68 @@ The config folder's `Caddyfile` is installed as `/etc/caddy/Caddyfile`, and ever
 - **Every hostname is asked after a change**, on the machine itself, by its name: the certificate must be valid for the name (`crypto/tls`, against the authorities the machine trusts) and an HTTP answer must come, other than 502, 503 or 504. A hostname that is new gets a minute. A private hostname is asked on its Tailscale addresses, and once more on the loopback, where no answer must come.
 - **An app is started before its site is announced, and its site is taken away before it is stopped.**
 
+### Internal paths on public sites
+
+On public sites, Caddy closes connections from outside the allowed networks
+for `/internal` and everything under `/internal/`. Other paths, including
+`/internal-tools`, keep their usual routing. The container's health check
+still calls `127.0.0.1` inside the container and bypasses Caddy.
+
+**Before upgrading**, add `order abort first` to the global options at the
+top of the config folder's `Caddyfile`. Define this snippet before
+`import sites/*.caddy`. Merge it into the existing file, keeping any other
+options and snippets.
+
+```caddyfile
+{
+	order abort first
+}
+
+(hive_internal) {
+	@outside_internal {
+		path /internal /internal/*
+		not remote_ip 127.0.0.0/8 ::1/128 192.168.1.0/24 100.64.0.0/10 fd7a:115c:a1e0::/48
+	}
+	abort @outside_internal
+}
+```
+
+Replace `192.168.1.0/24` with your trusted LAN subnet or omit it. The
+other entries allow loopback and Tailscale. Hive accepts specific LAN
+subnets strictly inside the RFC 1918 ranges or `fd00::/8`. It rejects
+whole private address blocks, `private_ranges` and public addresses. Only
+the operator can confirm which networks belong here.
+
+Put `import hive_internal` first in **each existing public app site** in
+`proxy.caddy`, including every hostname and port. If sites already start
+with a shared snippet such as `import site`, add `import hive_internal`
+once at the start of that snippet. Avoid duplicate imports.
+`hive new --host` adds the import directly for new public sites. Keep
+[private sites](#private-hostnames) in separate blocks with `import private`
+alone. Their stricter restriction applies to the whole site.
+
+```caddyfile
+notes.example.org {
+	import hive_internal
+	reverse_proxy 127.0.0.1:20000
+}
+```
+
+Run `./hive validate` with the new binary before installing it. Hive checks
+the first effective rule in Caddy's adapted routes. Sites that only refuse
+requests need no extra guard. Review `hive apply --all --dry-run` because
+the shared Caddyfile affects the whole host. Once the plan is approved,
+run `hive apply --all`. Installing Hive alone leaves live routes unchanged.
+Test a known internal endpoint from an allowed client and an outside
+client, then check an ordinary public path.
+
+**Check the network path.** Caddy's [remote_ip matcher](https://caddyserver.com/docs/caddyfile/matchers)
+uses its immediate peer by default. Forwarded HTTP headers have no effect.
+An allowed proxy or gateway that hides client addresses can pass public
+traffic through. Enforce the restriction there too. Directly published
+ports and connections over a zone network bypass Caddy. Review any
+separate routes in the main Caddyfile and any rewrites to internal paths.
+
 ### Private hostnames
 
 For one private namespace, set `private = home.example.org` in `/etc/hive/hive.conf`. To add a second, extend the same line.
@@ -386,7 +451,7 @@ Choose one label under a suffix for a wildcard certificate. On the configured ho
 
 **Before publishing a private site**, restrict incoming traffic for those addresses to Tailscale and local loopback in the host firewall, for both IPv4 and IPv6. The Caddy guard checks the destination address. A routed LAN connection to that same destination must be denied by the host. Hive manages zone isolation separately. It does not install this host rule. `hive check` probes local addresses and cannot verify external ingress. Verify from a real tailnet client and a separate LAN client before relying on the restriction.
 
-The following Caddyfile uses example addresses and a local CA for a disposable guest. Supply your actual Tailscale addresses and a trusted wildcard certificate configuration on the target.
+The following private-only Caddyfile uses example addresses and a local CA for a disposable guest. Supply your actual Tailscale addresses and a trusted wildcard certificate configuration on the target. For a mix of public and private apps, keep the `(hive_internal)` snippet above in the same file.
 
 ```
 {

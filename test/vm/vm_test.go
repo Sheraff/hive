@@ -795,6 +795,11 @@ func refusals(t *testing.T, m *machine) {
 			want:   []string{"REFUSED   HOST   Nothing was changed.", "zones/alpha/web/proxy.caddy: Caddy does not accept it next to the Caddyfile:", "reverse_proxi"},
 		},
 		{
+			name: "a public app without the internal path guard", file: site,
+			change: func(s string) string { return strings.Replace(s, "import site", "tls internal", 1) },
+			want:   []string{"REFUSED   HOST   Nothing was changed.", "zones/alpha/web/proxy.caddy:", "must protect /internal and /internal/*", "import hive_internal"},
+		},
+		{
 			name: "a hostname of two apps", file: site,
 			change: func(s string) string { return strings.Replace(s, "web.hive.test", "api.hive.test", 1) },
 			want:   []string{"The hostname api.hive.test has two owners: the app api (zones/alpha/api/proxy.caddy) and the app web (zones/alpha/web/proxy.caddy)."},
@@ -806,7 +811,7 @@ func refusals(t *testing.T, m *machine) {
 			// config have certificates of Caddy's own: no DNS is asked.)
 			name: "a new hostname that does not resolve", file: site,
 			change: func(s string) string {
-				return s + "nowhere.hive.invalid {\n\treverse_proxy 127.0.0.1:20000\n}\n"
+				return s + "nowhere.hive.invalid {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20000\n}\n"
 			},
 			want: []string{"REFUSED   HOST   Nothing was changed.", "The new hostname nowhere.hive.invalid does not resolve (", "Verify DNS separately before using --no-dns-check. Keep the same apply target."},
 		},
@@ -1508,7 +1513,9 @@ func webProxy(t *testing.T, m *machine) {
 	// run it: a site on a port that is taken (22, by the SSH server). The
 	// run fails with Caddy's words, the previous files are back, and Caddy
 	// goes on serving what it served. A second run does the same.
-	m.edit(t, site, func(s string) string { return s + "http://taken.hive.test:22 {\n\trespond taken\n}\n" })
+	m.edit(t, site, func(s string) string {
+		return s + "http://taken.hive.test:22 {\n\timport hive_internal\n\trespond taken\n}\n"
+	})
 	m.sendConfig(t)
 	for _, run := range []string{"first", "second"} {
 		out, status := m.apply()

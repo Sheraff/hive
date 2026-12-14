@@ -295,7 +295,7 @@ func TestGuardedScaffold(t *testing.T) {
 		m.must(t, "chown owner:owner "+configDir+"/zones/apps")
 		m.must(t, asOwner+newNotes)
 		m.must(t, asOwner+`set -e
-owner sed -i '1a\    import site' `+notesDir+`/proxy.caddy
+owner sed -i 's/import hive_internal/import site/' `+notesDir+`/proxy.caddy
 owner hive validate`)
 		guardCmd(t, m, "owner hive apply --app notes --json", 0, `"outcome": "applied"`)
 		notesVersion(t, m, first)

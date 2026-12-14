@@ -156,6 +156,11 @@ build. Update the CLI, service, timer and calling scripts together.
 Positional app and zone names, implicit full applies and the former
 top-level release commands are no longer accepted.
 
+For scripts that generate `proxy.caddy`, include the
+[internal path guard](reference.md#internal-paths-on-public-sites) first in
+each public site. Migrate existing sites and the Caddyfile before updating
+Hive. Private sites keep their whole-site guard.
+
 Check scripts that generate app files with `hive new --volume`. A path
 such as `/state` now defaults to `APP-state`. To keep the old name for
 `indexer`, use `--volume /state --volume-name indexer-data`. Hive leaves

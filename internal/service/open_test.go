@@ -9,6 +9,7 @@ import (
 
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/probe"
+	"github.com/Sheraff/hive/internal/proxy/proxytest"
 	"github.com/Sheraff/hive/internal/statetest"
 	"github.com/Sheraff/hive/internal/testkit"
 )
@@ -18,7 +19,7 @@ import (
 // Next to it, in a zone of its own, an app as every other: one port, on the
 // machine itself.
 var openConfig = map[string]string{
-	"Caddyfile": "(site) {\n\tlog\n}\n\nimport sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n",
+	"Caddyfile": proxytest.InternalSnippet + "(site) {\n\timport hive_internal\n\tlog\n}\n\nimport sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n",
 	"zones/code/forge/forge.container": `[Container]
 ContainerName=forge
 Image=registry.example/forge:main

@@ -30,6 +30,9 @@ import (
 
 const fixture = "../../testdata/basic"
 
+const publicCaddyfile = "{\n\torder abort first\n}\n" + proxytest.InternalSnippet +
+	"import sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n"
+
 // The DNS servers that zones may ask on the machines of these tests: the
 // "dns" line of their settings file. The addresses are kept for examples,
 // and no machine has them.
@@ -460,12 +463,12 @@ func TestDryRunRefusesAPortOutsideTheBlock(t *testing.T) {
 // apply, whether anything changes or not, and a mark in the port map.
 func TestOpenPorts(t *testing.T) {
 	dir := testkit.Config(t, map[string]string{
-		"Caddyfile": "import sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n",
+		"Caddyfile": publicCaddyfile,
 		// Its site behind the web proxy, and SSH, finger and git, which
 		// the home's router passes on to this machine.
 		"zones/code/forge/forge.container": "[Container]\nContainerName=forge\nImage=registry.example/forge:main\n" +
 			"PublishPort=127.0.0.1:20000:3000\nPublishPort=0.0.0.0:20001:2222\nPublishPort=0.0.0.0:20002:79\nPublishPort=0.0.0.0:20004:9418\n",
-		"zones/code/forge/proxy.caddy":  "forge.example.com {\n\treverse_proxy 127.0.0.1:20000\n}\n",
+		"zones/code/forge/proxy.caddy":  "forge.example.com {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20000\n}\n",
 		"zones/web/blog/blog.container": "[Container]\nContainerName=blog\nImage=registry.example/blog:main\nPublishPort=127.0.0.1:20100:8080\n",
 	})
 	shown := func(out, errOut string) string {
@@ -984,10 +987,10 @@ func TestListJSON(t *testing.T) {
 // one line.
 func TestListOpenPortsAndWhatIsMissing(t *testing.T) {
 	dir := testkit.Config(t, map[string]string{
-		"Caddyfile": "import sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n",
+		"Caddyfile": publicCaddyfile,
 		"zones/code/forge/forge.container": "[Container]\nContainerName=forge\nImage=registry.example/forge:main\n" +
 			"PublishPort=127.0.0.1:20100:3000\nPublishPort=0.0.0.0:20101:2222\nPublishPort=0.0.0.0:20102:79\nPublishPort=0.0.0.0:20103:9418\n",
-		"zones/code/forge/proxy.caddy": "forge.example.com, git.example.com {\n\treverse_proxy 127.0.0.1:20100\n}\n",
+		"zones/code/forge/proxy.caddy": "forge.example.com, git.example.com {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20100\n}\n",
 		// Only a port that is open to the network, and no site.
 		"zones/code/gate/gate.container": "[Container]\nImage=registry.example/gate@sha256:0123abcd\nPublishPort=0.0.0.0:20104:22\n",
 		"zones/later/.gitkeep":           "",
@@ -1006,14 +1009,16 @@ func TestListOpenPortsAndWhatIsMissing(t *testing.T) {
 }
 
 // A hostname under the suffix that the settings call private is marked, in
-// the table and for programs. The same folder on a machine whose settings
-// have no such line has no private hostname.
+// the table and for programs. Before enabling the suffix, both sites are public.
 func TestListMarksPrivateHostnames(t *testing.T) {
+	const site = "zones/home/notes/proxy.caddy"
+	const routes = "notes.home.example.com {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20000\n}\n" +
+		"notes.example.com {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20000\n}\n"
 	dir := testkit.Config(t, map[string]string{
-		"Caddyfile": "{\n\torder abort first\n}\n(private) {\n\t@private_elsewhere not vars {http.request.local.host} 100.64.0.2\n\tabort @private_elsewhere\n}\n" +
+		"Caddyfile": "{\n\torder abort first\n}\n" + proxytest.InternalSnippet + "(private) {\n\t@private_elsewhere not vars {http.request.local.host} 100.64.0.2\n\tabort @private_elsewhere\n}\n" +
 			"*.home.example.com {\n\ttls internal\n\tabort\n}\nimport sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n",
 		"zones/home/notes/notes.container": "[Container]\nContainerName=notes\nImage=registry.example/notes:main\nPublishPort=127.0.0.1:20000:8080\n",
-		"zones/home/notes/proxy.caddy":     "notes.home.example.com, notes.example.com {\n\timport private\n\treverse_proxy 127.0.0.1:20000\n}\n",
+		site:                               routes,
 	})
 	env := listEnv(t, statetest.Debian())
 	const plain = "ZONE  APP    IMAGE                        PORT   HOSTNAME\n" +
@@ -1026,6 +1031,9 @@ func TestListMarksPrivateHostnames(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(env.SettingsPath, append(settings, "private = home.example.com\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, site), []byte(strings.Replace(routes, "import hive_internal", "import private", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, errOut, status := runEnv(t, env, "list", "--config", dir)
@@ -1177,11 +1185,11 @@ func TestListWithoutTheHostnames(t *testing.T) {
 
 	// Two apps with one hostname: Caddy refuses the files together.
 	dir := testkit.Config(t, map[string]string{
-		"Caddyfile":               "import sites/*.caddy\n\nhttp://, https:// {\n\trespond 403\n}\n",
+		"Caddyfile":               publicCaddyfile,
 		"zones/web/a/a.container": "Image=registry.example/a:main\nPublishPort=127.0.0.1:20000:80\n",
-		"zones/web/a/proxy.caddy": "one.example.com {\n\treverse_proxy 127.0.0.1:20000\n}\n",
+		"zones/web/a/proxy.caddy": "one.example.com {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20000\n}\n",
 		"zones/web/b/b.container": "Image=registry.example/b:main\nPublishPort=127.0.0.1:20001:80\n",
-		"zones/web/b/proxy.caddy": "one.example.com {\n\treverse_proxy 127.0.0.1:20001\n}\n",
+		"zones/web/b/proxy.caddy": "one.example.com {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20001\n}\n",
 	})
 	out, errOut, status := runEnv(t, listEnv(t, statetest.Debian()), "list", "--config", dir)
 	if status != 0 || errOut != "" || !strings.HasSuffix(out, "To see the route errors, run hive validate --config "+draftArgument(dir)+"\n") || strings.Contains(out, "hive check") {

@@ -154,6 +154,8 @@ func TestOfflineSiteHints(t *testing.T) {
 	if code != 0 || strings.Contains(out, "import private") || !strings.Contains(diag, "no private guard") {
 		t.Fatal(code, out, diag)
 	}
+	testkit.Wants(t, "public preview", out, "import hive_internal\n+    reverse_proxy 127.0.0.1:20100")
+	testkit.Wants(t, "public setup", diag, "(hive_internal) snippet", "order abort first", "hive help routes")
 	out, diag, code = runEnv(t, env, append(args, "--private")...)
 	if code != 0 || strings.Contains(out+diag, "hive apply --app") || strings.Contains(out+diag, "--require-new-volume") {
 		t.Fatal(code, out, diag)

@@ -41,8 +41,11 @@ type policy struct {
 }
 
 type server struct {
-	Listen         []string          `json:"listen"`
-	Routes         []json.RawMessage `json:"routes"`
+	Listen []string          `json:"listen"`
+	Routes []json.RawMessage `json:"routes"`
+	Errors struct {
+		Routes []json.RawMessage `json:"routes"`
+	} `json:"errors"`
 	TLSPolicies    []json.RawMessage `json:"tls_connection_policies"`
 	AutomaticHTTPS struct {
 		Disable             bool     `json:"disable"`
@@ -87,6 +90,7 @@ type parsedServer struct {
 
 type parsedRoute struct {
 	route
+	errorRoute bool // a separate chain, for handle_errors
 	// same is the route as Caddy wrote it, with its keys in order: two
 	// routes are the same route when this is equal.
 	same string
@@ -112,8 +116,8 @@ func parse(raw []byte) (*config, error) {
 		listen := append([]string{}, s.Listen...)
 		slices.Sort(listen)
 		s.key = strings.Join(listen, " ")
-		for _, rawRoute := range s.Routes {
-			var r parsedRoute
+		for i, rawRoute := range append(s.Routes, s.Errors.Routes...) {
+			r := parsedRoute{errorRoute: i >= len(s.Routes)}
 			if err := json.Unmarshal(rawRoute, &r.route); err != nil {
 				return nil, fmt.Errorf("server %s: %w", name, err)
 			}
@@ -127,6 +131,9 @@ func parse(raw []byte) (*config, error) {
 				return nil, err
 			}
 			r.same = string(ordered)
+			if r.errorRoute {
+				r.same = "error " + r.same
+			}
 			s.routes = append(s.routes, r)
 		}
 		c.servers = append(c.servers, s)
@@ -183,26 +190,40 @@ func (s parsedServer) on(port int) bool {
 	})
 }
 
+// added returns the routes introduced by an app's file, including those
+// without a hostname. Only subtract identical routes on the same listener.
+func (s parsedServer) added(without *config) []parsedRoute {
+	if without == nil {
+		return s.routes
+	}
+	known := map[string]int{}
+	for _, other := range without.servers {
+		if other.key == s.key {
+			for _, r := range other.routes {
+				known[r.same]++
+			}
+		}
+	}
+	var routes []parsedRoute
+	for _, r := range s.routes {
+		if known[r.same] > 0 {
+			known[r.same]--
+			continue
+		}
+		routes = append(routes, r)
+	}
+	return routes
+}
+
 // sites lists the hostnames of the config, as the app's. With without, only
 // the hostnames of the routes that without does not have are listed: those
 // that came with the app's file.
 func (c *config) sites(app string, without *config, private settings.PrivateDomains) []Site {
 	var out []Site
 	for _, s := range c.servers {
-		known := map[string]int{}
-		if without != nil {
-			for _, other := range without.servers {
-				if other.key == s.key {
-					for _, r := range other.routes {
-						known[r.same]++
-					}
-				}
-			}
-		}
 		bind, port := s.listens()
-		for _, r := range s.routes {
-			if known[r.same] > 0 {
-				known[r.same]--
+		for _, r := range s.added(without) {
+			if r.errorRoute {
 				continue
 			}
 			for _, host := range r.hosts() {
@@ -325,7 +346,7 @@ func (c *config) refusesUnknown() []string {
 			listening = true
 			var last *route
 			for i := range s.routes {
-				if len(s.routes[i].Match) == 0 {
+				if !s.routes[i].errorRoute && len(s.routes[i].Match) == 0 {
 					last = &s.routes[i].route
 					break
 				}

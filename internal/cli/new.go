@@ -296,14 +296,14 @@ func newCommand(env Env, o options, rest []string) int {
 				note("Offline draft. Check provisional port %d with hive ports --zone %s --next before copying the app. If needed, update PublishPort and reverse_proxy together.", port, opt.zone)
 			}
 			publish = "PublishPort=" + addr + ":" + opt.port + "\n"
-			guard := ""
+			guard := "hive_internal"
 			if opt.private {
-				guard = "    import private\n"
+				guard = "private"
 			}
-			app.Proxy = []byte(fmt.Sprintf("%s {\n%s    reverse_proxy %s\n}\n", opt.host, guard, addr))
+			app.Proxy = []byte(fmt.Sprintf("%s {\n    import %s\n    reverse_proxy %s\n}\n", opt.host, guard, addr))
 		}
 	}
-	if hint := privateDraftHint(m.Config.Caddyfile, app); hint != "" {
+	if hint := routeDraftHint(m.Config.Caddyfile, app); hint != "" {
 		if o.dryRun {
 			hint += " Run hive validate on the target after writing the files."
 		}

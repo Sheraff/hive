@@ -1,0 +1,182 @@
+{
+	"json": {
+		"admin": {
+			"disabled": true
+		},
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"status.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												],
+												"match": [
+													{
+														"not": [
+															{
+																"remote_ip": {
+																	"ranges": [
+																		"127.0.0.0/8",
+																		"::1/128",
+																		"192.168.1.0/24",
+																		"100.64.0.0/10",
+																		"fd7a:115c:a1e0::/48"
+																	]
+																}
+															}
+														],
+														"path": [
+															"/internal",
+															"/internal/*"
+														]
+													}
+												]
+											},
+											{
+												"handle": [
+													{
+														"encodings": {
+															"gzip": {}
+														},
+														"handler": "encode",
+														"prefer": [
+															"gzip"
+														]
+													},
+													{
+														"body": "up",
+														"handler": "static_response"
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"match": [
+									{
+										"host": [
+											"shop.example.com",
+											"web.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												],
+												"match": [
+													{
+														"not": [
+															{
+																"remote_ip": {
+																	"ranges": [
+																		"127.0.0.0/8",
+																		"::1/128",
+																		"192.168.1.0/24",
+																		"100.64.0.0/10",
+																		"fd7a:115c:a1e0::/48"
+																	]
+																}
+															}
+														],
+														"path": [
+															"/internal",
+															"/internal/*"
+														]
+													}
+												]
+											},
+											{
+												"handle": [
+													{
+														"handler": "static_response",
+														"status_code": 204
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"handler": "static_response",
+														"status_code": 403
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						],
+						"tls_connection_policies": [
+							{}
+						],
+						"logs": {
+							"skip_hosts": [
+								"shop.example.com",
+								"status.example.com",
+								"web.example.com"
+							]
+						}
+					},
+					"srv1": {
+						"listen": [
+							":80"
+						],
+						"routes": [
+							{
+								"handle": [
+									{
+										"handler": "static_response",
+										"status_code": 403
+									}
+								]
+							}
+						],
+						"logs": {}
+					}
+				}
+			}
+		}
+	}
+}

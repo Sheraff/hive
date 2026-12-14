@@ -14,6 +14,32 @@ import (
 	"github.com/Sheraff/hive/internal/testkit"
 )
 
+func TestNewPublicRoute(t *testing.T) {
+	dir := testkit.Config(t, map[string]string{
+		"Caddyfile":             "# order abort first\n# (hive_internal) {\nimport sites/*.caddy\n",
+		"zones/shared/.gitkeep": "",
+	})
+	env := listEnv(t, statetest.Debian())
+	args := []string{"new", "--app", "notes", "--zone", "shared", "--config", dir, "--port", "3100", "--image", "registry.example/notes:main", "--host", "notes.example.org"}
+	out, diag, code := runEnv(t, env, args...)
+	if code != 0 || strings.Contains(out, "import private") || strings.Contains(diag, "wildcard TLS") {
+		t.Fatal(code, diag, out)
+	}
+	testkit.Wants(t, "public route", out, "http://127.0.0.1:3100/internal/health", "import hive_internal\n+    reverse_proxy 127.0.0.1:20000")
+	testkit.Wants(t, "draft cue", diag, "(hive_internal) snippet", "order abort first", "hive help routes")
+	out, diag, code = runEnv(t, env, "validate", "--config", dir, "--offline", "--json")
+	if code != 0 || diag != "" {
+		t.Fatal(code, diag, out)
+	}
+	testkit.Wants(t, "offline validation", out, "unchecked", "zones/shared/notes/proxy.caddy uses import hive_internal")
+	if err := os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte(publicCaddyfile), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, diag, code = runEnv(t, env, "validate", "--config", dir); code != 0 || diag != "" {
+		t.Fatal(code, diag, out)
+	}
+}
+
 func TestNewPrivateApp(t *testing.T) {
 	dir := testkit.Config(t, map[string]string{
 		"Caddyfile":                      "import sites/*.caddy\nhttp://, https:// {\n    respond 403\n}\n",
@@ -30,7 +56,7 @@ func TestNewPrivateApp(t *testing.T) {
 	args := []string{"new", "--app", "notes", "--zone", "shared", "--config", dir, "--port", "3100", "--image", "registry.example/notes:main", "--host", "notes.home.example.com", "--health", "/ready"}
 	app := filepath.Join(dir, "zones/shared/notes")
 	preview, stderr, code := runEnv(t, env, append(args, "--dry-run")...)
-	if code != 0 || strings.Count(stderr, "No literal match") != 1 {
+	if code != 0 || strings.Count(stderr, "No literal match") != 1 || strings.Contains(preview+stderr, "hive_internal") {
 		t.Fatal(code, stderr, preview)
 	}
 	testkit.Wants(t, "private route cue", stderr, "(private) snippet", "order abort first", "Check imports", "hive validate")

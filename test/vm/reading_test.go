@@ -23,7 +23,6 @@ ip addr add 100.64.0.2/32 dev tailscale0
 ip -6 addr add fd7a:115c:a1e0::2/128 dev tailscale0 nodad
 echo 'private = home.example.com' >>/etc/hive/hive.conf`)
 	m.edit(t, "Caddyfile", func(s string) string {
-		s = strings.Replace(s, "\tacme_ca ", "\torder abort first\n\tacme_ca ", 1)
 		return strings.Replace(s, "import sites/*.caddy", privateBlocks+"import sites/*.caddy", 1)
 	})
 	m.put(t, "zones/apps/zone.network", "[Network]\n")

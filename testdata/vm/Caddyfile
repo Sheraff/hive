@@ -3,12 +3,22 @@
 	# No site of the tests may ever ask a public authority for a certificate.
 	# Should one forget "import site", Caddy asks this address, which is
 	# nobody's, on the machine itself.
+	order abort first
 	acme_ca https://127.0.0.1:1/directory
+}
+
+(hive_internal) {
+	@outside_internal {
+		path /internal /internal/*
+		not remote_ip 127.0.0.0/8 ::1/128 192.168.1.0/24 100.64.0.0/10 fd7a:115c:a1e0::/48
+	}
+	abort @outside_internal
 }
 
 # Every site of the tests takes its certificate from Caddy's own authority,
 # which the test machine trusts (test/vm/vm.sh).
 (site) {
+	import hive_internal
 	tls internal
 	log
 }

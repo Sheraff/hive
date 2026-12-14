@@ -9,6 +9,7 @@ import (
 	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/diff"
 	"github.com/Sheraff/hive/internal/plan"
+	"github.com/Sheraff/hive/internal/proxy/proxytest"
 	"github.com/Sheraff/hive/internal/statetest"
 	"github.com/Sheraff/hive/internal/testkit"
 )
@@ -17,7 +18,7 @@ func TestZoneApply(t *testing.T) {
 	// The existing app has the same name as the new zone.
 	const sibling = "zones/shared/notes/notes.container"
 	files := map[string]string{
-		"Caddyfile": "import sites/*.caddy\n",
+		"Caddyfile": proxytest.InternalSnippet + "import sites/*.caddy\n",
 		sibling:     "[Container]\nImage=registry.example/notes:main\n",
 	}
 	fake := statetest.Debian()
@@ -44,7 +45,7 @@ func TestZoneApply(t *testing.T) {
 	const zone = "zone:notes"
 	files["zones/notes/zone.network"] = "[Network]\n"
 	files["zones/notes/db/db.container"] = "[Container]\nContainerName=db\nImage=registry.example/db:main\nNetwork=zone.network\nPublishPort=127.0.0.1:20100:5984\n"
-	files["zones/notes/db/proxy.caddy"] = "db.example.com {\n  reverse_proxy 127.0.0.1:20100\n}\n"
+	files["zones/notes/db/proxy.caddy"] = "db.example.com {\n  import hive_internal\n  reverse_proxy 127.0.0.1:20100\n}\n"
 	fake.PutFile(plan.RegistryDir+"/notes.json", 0600, 0, 0, []byte(statetest.Login))
 	out := run(zone, true, exitDone)
 	testkit.Wants(t, "new zone", out, `"scope": "zone"`, `"target": "notes"`, `"target": "zone:notes"`,

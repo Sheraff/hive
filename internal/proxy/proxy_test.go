@@ -122,9 +122,12 @@ func sameJSON(a, b []byte) bool {
 // "caddy adapt" obtains nothing.
 const caddyfile = `{
 	admin off
+	order abort first
 }
 
+` + proxytest.InternalSnippet + `
 (site) {
+	import hive_internal
 	encode gzip
 }
 
@@ -147,9 +150,9 @@ func app(name, content string) proxy.File {
 
 var (
 	web   = app("web", "web.example.com, www.example.com {\n\timport site\n\treverse_proxy 127.0.0.1:20000\n}\n")
-	api   = app("api", "api.example.com {\n\ttls internal\n\treverse_proxy 127.0.0.1:20001\n}\n")
-	plain = app("plain", "http://plain.example.com:8080 {\n\treverse_proxy 127.0.0.1:20002\n}\n")
-	local = app("local", "tool.home.arpa {\n\treverse_proxy 127.0.0.1:20003\n}\n")
+	api   = app("api", "api.example.com {\n\timport hive_internal\n\ttls internal\n\treverse_proxy 127.0.0.1:20001\n}\n")
+	plain = app("plain", "http://plain.example.com:8080 {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20002\n}\n")
+	local = app("local", "tool.home.arpa {\n\timport hive_internal\n\treverse_proxy 127.0.0.1:20003\n}\n")
 )
 
 func look(t *testing.T, adapt proxy.Adapter, set proxy.Set) *proxy.Picture {
@@ -229,7 +232,7 @@ func TestSiteReadErrorStopsAfterCurrentBatch(t *testing.T) {
 }
 
 func TestOneSiteIsAlreadyTheWholeSet(t *testing.T) {
-	set := proxy.Set{Caddyfile: []byte("import sites/*.caddy\n"), Sites: []proxy.File{api}}
+	set := proxy.Set{Caddyfile: []byte(proxytest.InternalSnippet + "import sites/*.caddy\n"), Sites: []proxy.File{api}}
 	var sizes []int
 	picture := look(t, func(s proxy.Set) ([]byte, error) {
 		sizes = append(sizes, len(s.Sites))
@@ -273,24 +276,24 @@ func TestOneHostnameOneOwner(t *testing.T) {
 	}{
 		{
 			name:  "two apps",
-			sites: []proxy.File{web, app("shop", "shop.example.com, web.example.com {\n\trespond 204\n}\n")},
+			sites: []proxy.File{web, app("shop", "shop.example.com, web.example.com {\n\timport hive_internal\n\trespond 204\n}\n")},
 			want:  "The hostname web.example.com has two owners: the app shop (zones/main/shop/proxy.caddy) and the app web (zones/main/web/proxy.caddy). One hostname belongs to one app: take it out of one of the two.",
 		},
 		{
 			name:  "an app and the Caddyfile",
-			sites: []proxy.File{app("shop", "status.example.com {\n\trespond 204\n}\n")},
+			sites: []proxy.File{app("shop", "status.example.com {\n\timport hive_internal\n\trespond 204\n}\n")},
 			want:  "The hostname status.example.com has two owners: the Caddyfile and the app shop (zones/main/shop/proxy.caddy). One hostname belongs to one app: take it out of one of the two.",
 		},
 		{
 			name:  "one app, twice",
-			sites: []proxy.File{app("shop", "shop.example.com {\n\trespond 204\n}\nshop.example.com {\n\trespond 204\n}\n")},
+			sites: []proxy.File{app("shop", "shop.example.com {\n\timport hive_internal\n\trespond 204\n}\nshop.example.com {\n\timport hive_internal\n\trespond 204\n}\n")},
 			want:  "zones/main/shop/proxy.caddy: Caddy does not accept it next to the Caddyfile: ambiguous site definition: shop.example.com",
 		},
 		{
 			// Caddy would take these two together; hive does not: which
 			// app answers "web.example.com" must not depend on the path.
 			name:  "two apps, one for a path only",
-			sites: []proxy.File{web, app("shop", "web.example.com/shop/* {\n\trespond 204\n}\n")},
+			sites: []proxy.File{web, app("shop", "web.example.com/shop/* {\n\timport hive_internal\n\trespond 204\n}\n")},
 			want:  "The hostname web.example.com has two owners: the app shop (zones/main/shop/proxy.caddy) and the app web (zones/main/web/proxy.caddy). One hostname belongs to one app: take it out of one of the two.",
 		},
 	}
@@ -368,7 +371,7 @@ func TestTheRefusingBlockMustBeThere(t *testing.T) {
 
 // A machine with no site over https has nothing to refuse there.
 func TestWithoutASiteOverHTTPSOnlyHTTPIsAsked(t *testing.T) {
-	set := proxy.Set{Caddyfile: []byte("import sites/*.caddy\n\nhttp:// {\n\trespond 403\n}\n"), Sites: []proxy.File{plain}}
+	set := proxy.Set{Caddyfile: []byte(proxytest.InternalSnippet + "import sites/*.caddy\n\nhttp:// {\n\trespond 403\n}\n"), Sites: []proxy.File{plain}}
 	testkit.Lines(t, "problems", look(t, caddy(t), set).Problems, nil)
 }
 
@@ -377,10 +380,12 @@ func TestWithoutASiteOverHTTPSOnlyHTTPIsAsked(t *testing.T) {
 func TestTheStandInAgreesWithCaddy(t *testing.T) {
 	sets := map[string]proxy.Set{
 		"the files of these tests":  {Caddyfile: []byte(caddyfile), Sites: []proxy.File{web, api, plain, local}},
-		"no refusing block":         {Caddyfile: []byte("import sites/*.caddy\n"), Sites: []proxy.File{api}},
-		"nothing but the answer":    {Caddyfile: []byte("import sites/*.caddy\nhttp://, https:// {\n\trespond 403\n}\n"), Sites: []proxy.File{api, plain}},
-		"a line of the owner's own": {Caddyfile: []byte("import sites/*.caddy\nhttp://, https:// {\n\tlog\n\tlog_append refused yes\n\trespond 403\n}\n"), Sites: []proxy.File{api, plain}},
-		"two owners":                {Caddyfile: []byte(caddyfile), Sites: []proxy.File{web, app("shop", "web.example.com {\n\trespond 204\n}\n")}},
+		"incomplete internal guard": {Caddyfile: []byte(strings.Replace(caddyfile, "path /internal /internal/*", "path /internal/*", 1)), Sites: []proxy.File{web}},
+		"encode before guard":       {Caddyfile: []byte(strings.Replace(caddyfile, "\torder abort first\n", "", 1)), Sites: []proxy.File{web}},
+		"no refusing block":         {Caddyfile: []byte(proxytest.InternalSnippet + "import sites/*.caddy\n"), Sites: []proxy.File{api}},
+		"nothing but the answer":    {Caddyfile: []byte(proxytest.InternalSnippet + "import sites/*.caddy\nhttp://, https:// {\n\trespond 403\n}\n"), Sites: []proxy.File{api, plain}},
+		"a line of the owner's own": {Caddyfile: []byte(proxytest.InternalSnippet + "import sites/*.caddy\nhttp://, https:// {\n\tlog\n\tlog_append refused yes\n\trespond 403\n}\n"), Sites: []proxy.File{api, plain}},
+		"two owners":                {Caddyfile: []byte(caddyfile), Sites: []proxy.File{web, app("shop", "web.example.com {\n\timport hive_internal\n\trespond 204\n}\n")}},
 		"a private hostname":        {Caddyfile: []byte(privateCaddyfile), Sites: []proxy.File{notes}, Private: []string{"home.example.com"}},
 		"one without the snippet":   {Caddyfile: []byte(privateCaddyfile), Sites: []proxy.File{open}, Private: []string{"home.example.com"}},
 		"the fixture of the repo":   fixture(t, "../../testdata/basic"),

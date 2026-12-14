@@ -112,15 +112,29 @@ func diagnoseRoutes(t *testing.T, m *machine) {
 ip addr add 100.64.0.2/32 dev tailscale0 && ip -6 addr add fd7a:115c:a1e0::2/128 dev tailscale0 nodad
 echo 'private = home.example.com' >>/etc/hive/hive.conf`)
 	m.edit(t, "Caddyfile", func(s string) string {
-		s = strings.Replace(s, "\tacme_ca", "\torder abort first\n\tacme_ca", 1)
 		return strings.Replace(s, "import sites/*.caddy", privateBlocks+"import sites/*.caddy", 1)
 	})
 	m.edit(t, "zones/alpha/web/proxy.caddy", func(s string) string {
-		return strings.Replace(s, "import site", "import site\n\tredir /login /hostname 302", 1)
+		return strings.Replace(s, "import site", "import site\n\tredir /login /hostname 302\n\trewrite /internal* /hostname", 1)
 	})
 	m.edit(t, site, func(s string) string { return s + privateSite })
 	m.sendConfig(t)
 	m.applyOK(t)
+	// All three paths would reach /hostname. Only the peer address changes,
+	// and a forwarded header claiming loopback must not grant access.
+	for _, path := range []string{"/internal", "/internal/example", "/internalized"} {
+		for _, peer := range []string{"127.0.0.1", "100.64.0.2", m.address} {
+			got, code := m.sh("curl -s -m 5 --http1.1 -o /dev/null -w '%{http_code}' --interface " + peer +
+				" -H 'X-Forwarded-For: 127.0.0.1' --resolve web.hive.test:443:127.0.0.1 https://web.hive.test" + path)
+			if peer == m.address && path != "/internalized" {
+				if got != "000" || code != 52 {
+					t.Errorf("%s from %s: expected a closed connection, got %q (curl %d)", path, peer, got, code)
+				}
+			} else if got != "200" || code != 0 {
+				t.Errorf("%s from %s: expected HTTP 200, got %q (curl %d)", path, peer, got, code)
+			}
+		}
+	}
 	started := m.started(t, "alpha", "web")
 	diagnoseJSON(t, m, "web", 0, `"health": "healthy"`)
 	diagnoseJSON(t, m, "web --path /cgi-bin/report", 1, `"status": 500`, `"health": "healthy"`, "hive logs --app web")

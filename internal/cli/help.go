@@ -302,8 +302,9 @@ use hive release update --app APP. See hive help updates.
 
 The image must run as UID 1000 with a read-only root. HTTP checks need
 wget and default to /internal/health. --port is inside the container.
-Only --host publishes a loopback port and adds a route. For a private
-site use --private and check the requirements in hive help routes.
+Only --host publishes a loopback port and adds a route. Public sites
+use import hive_internal for /internal and /internal/*. Use --private
+for a tailnet-only site. See hive help routes for both Caddyfile snippets.
 For a worker, choose a --health-command that exits 0 only while it can
 do its job. A file or directory on a volume can survive a failed start.
 

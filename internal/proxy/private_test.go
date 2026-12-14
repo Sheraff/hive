@@ -43,7 +43,7 @@ var (
 // Every site under the private suffix begins by ending the connections that
 // did not arrive on a Tailscale address, wherever its block is written, and
 // the Caddyfile has the site of the wildcard name. Without a suffix in the
-// settings, the same files have no private hostname and no such rule.
+// settings, the same files count as public and need the internal path rule.
 func TestPrivateHostnames(t *testing.T) {
 	const advice = "\nThe block of a private site has the line \"import private\". The Caddyfile holds that snippet, and in its global options the line \"order abort first\", which puts the snippet's line before every other line of a site:\n" + proxy.PrivateSnippet
 	const notFirst = "the hostname %s is private (the settings have private = home.example.com), and its site does not begin by ending every connection that did not arrive on a Tailscale address of this machine: it would be served on every address."
@@ -109,7 +109,9 @@ func TestPrivateHostnames(t *testing.T) {
 			}
 			set.Private = nil
 			picture = look(t, caddy(t), set)
-			testkit.Lines(t, "problems without a suffix", picture.Problems, nil)
+			if len(picture.Problems) != 1 || !strings.Contains(picture.Problems[0], "import hive_internal") {
+				t.Errorf("without a suffix, want a missing internal path guard, got %v", picture.Problems)
+			}
 			testkit.Lines(t, "the private hostnames of the app without a suffix", picture.PrivateOf("notes"), nil)
 			if tt.public != nil {
 				testkit.Lines(t, "sites without a suffix", describe(picture.Sites), tt.public)
@@ -122,7 +124,7 @@ func TestPrivateSuffixes(t *testing.T) {
 	const home, lab = "notes.home.example.com", "notes.lab.example.net"
 	const second = "*.lab.example.net {\n\ttls internal\n\tabort\n}\n"
 	const aliases = home + ", " + lab + " {\n\timport private\n\treverse_proxy 127.0.0.1:20000\n}\n"
-	const public = "notlab.example.net {\n\trespond 200\n}\n"
+	const public = "notlab.example.net {\n\trespond 404\n}\n"
 	set := proxy.Set{
 		Caddyfile: []byte(privateCaddyfile + second),
 		Sites:     []proxy.File{app("notes", aliases+public)},

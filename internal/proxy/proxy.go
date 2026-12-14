@@ -193,6 +193,7 @@ func Look(set Set, adapt Adapter) (*Picture, error) {
 
 	whole := base
 	readable := true
+	var unguarded []string
 	// One batch starts at most four Caddy processes per Look. Wait for
 	// all of them and report results in app order, so a failed read
 	// returns the same first error and starts no further batches.
@@ -231,6 +232,7 @@ func Look(set Set, adapt Adapter) (*Picture, error) {
 			if len(sites) == 1 {
 				whole = answer.config
 			}
+			unguarded = append(unguarded, answer.config.internalProblems(base, set.Private, file.Source)...)
 			seen := map[string]bool{}
 			for _, s := range answer.config.sites(file.App, base, set.Private) {
 				p.Sites = append(p.Sites, s)
@@ -268,6 +270,14 @@ func Look(set Set, adapt Adapter) (*Picture, error) {
 	}
 	p.Problems = append(p.Problems, whole.refusesUnknown()...)
 	p.Problems = append(p.Problems, p.privateProblems(set.Private, sources)...)
+	if len(p.Problems) == 0 {
+		// Prefer a specific file in the diagnostic. Also check the
+		// final route order when Caddy combines multiple files.
+		if len(unguarded) == 0 && len(sites) > 1 {
+			unguarded = whole.internalProblems(base, set.Private, "Combined proxy sites")
+		}
+		p.Problems = unguarded
+	}
 	return p, nil
 }
 

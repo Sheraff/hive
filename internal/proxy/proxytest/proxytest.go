@@ -5,10 +5,8 @@
 // It reads Caddy's syntax, which hive itself never does (package proxy says
 // why), and only the little of it that the fixtures use: a block of global
 // options, snippets, "import", site blocks with their addresses, and inside
-// a block "tls internal", "bind", "respond" and "reverse_proxy", and the two
-// lines of the snippet for private hostnames ("@name not vars ..." and
-// "abort @name"), which it puts first in the block, as Caddy does when its
-// global options say "order abort first". The tests of package proxy
+// a block "tls internal", "bind", "respond" and "reverse_proxy", and the
+// guards for private hostnames and internal paths. The tests of package proxy
 // compare it with the real Caddy wherever Caddy is installed, on the same
 // files.
 package proxytest
@@ -24,6 +22,16 @@ import (
 	"github.com/Sheraff/hive/internal/proxy"
 )
 
+// InternalSnippet is the shared test site's guard, with a sample LAN.
+const InternalSnippet = `(hive_internal) {
+	@outside_internal {
+		path /internal /internal/*
+		not remote_ip 127.0.0.0/8 ::1/128 192.168.1.0/24 100.64.0.0/10 fd7a:115c:a1e0::/48
+	}
+	abort @outside_internal
+}
+`
+
 // block is one braced block of a Caddyfile: the words before its brace, and
 // the lines inside it.
 type block struct {
@@ -38,8 +46,8 @@ type site struct {
 	bind      string
 	internal  bool
 	handlers  []map[string]any
-	first     map[string]any // the route of "abort @name", before the handlers
-	fromBlock int            // which block it came from, to keep the order
+	first     []map[string]any // routes before the handlers
+	fromBlock int              // which block it came from, to keep the order
 }
 
 // Adapt is a proxy.Adapter.
@@ -64,6 +72,7 @@ func Adapt(set proxy.Set) ([]byte, error) {
 	}
 
 	httpPort, httpsPort := 80, 443
+	abortFirst := false
 	snippets := map[string][]string{}
 	var sites []site
 	for i, b := range blocks {
@@ -77,11 +86,18 @@ func Adapt(set proxy.Set) ([]byte, error) {
 				if len(words) == 2 && words[0] == "https_port" {
 					httpsPort, _ = strconv.Atoi(words[1])
 				}
+				if line == "order abort first" {
+					abortFirst = true
+				}
 			}
 		case strings.HasPrefix(b.head, "(") && strings.HasSuffix(b.head, ")"):
-			snippets[strings.Trim(b.head, "()")] = b.lines
+			lines, err := expand(b.lines, snippets)
+			if err != nil {
+				return nil, &proxy.Refused{Message: err.Error()}
+			}
+			snippets[strings.Trim(b.head, "()")] = lines
 		default:
-			made, err := read(b, i, snippets, httpPort, httpsPort)
+			made, err := read(b, i, snippets, httpPort, httpsPort, abortFirst)
 			if err != nil {
 				return nil, &proxy.Refused{Message: err.Error()}
 			}
@@ -130,10 +146,7 @@ func Adapt(set proxy.Set) ([]byte, error) {
 			byPort[listen] = srv
 			listens = append(listens, listen)
 		}
-		routes := []map[string]any{{"handle": s.handlers}}
-		if s.first != nil {
-			routes = []map[string]any{s.first, routes[0]}
-		}
+		routes := append(s.first, map[string]any{"handle": s.handlers})
 		route := map[string]any{
 			"handle":   []map[string]any{{"handler": "subroute", "routes": routes}},
 			"terminal": true,
@@ -228,10 +241,10 @@ func split(lines []string) ([]block, error) {
 	return blocks, nil
 }
 
-// read makes the sites of one block: one per port its addresses name.
-func read(b block, index int, snippets map[string][]string, httpPort, httpsPort int) ([]site, error) {
+// A site's snippet can itself import a previously defined snippet.
+func expand(body []string, snippets map[string][]string) ([]string, error) {
 	var lines []string
-	for _, line := range b.lines {
+	for _, line := range body {
 		words := strings.Fields(line)
 		if len(words) == 2 && words[0] == "import" {
 			body, known := snippets[words[1]]
@@ -243,20 +256,42 @@ func read(b block, index int, snippets map[string][]string, httpPort, httpsPort 
 		}
 		lines = append(lines, line)
 	}
+	return lines, nil
+}
+
+// read makes the sites of one block: one per port its addresses name.
+func read(b block, index int, snippets map[string][]string, httpPort, httpsPort int, abortFirst bool) ([]site, error) {
+	lines, err := expand(b.lines, snippets)
+	if err != nil {
+		return nil, err
+	}
 	base := site{fromBlock: index}
-	var respond, others []map[string]any
-	matchers := map[string][]string{} // "@name" -> the key and the values of its "not vars"
-	for _, line := range lines {
+	var before, respond, others []map[string]any
+	matchers := map[string]map[string]any{}
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		words := strings.Fields(line)
 		switch {
 		case len(words) >= 5 && strings.HasPrefix(words[0], "@") && words[1] == "not" && words[2] == "vars":
-			matchers[words[0]] = words[3:]
-		case len(words) == 2 && words[0] == "abort" && matchers[words[1]] != nil:
-			m := matchers[words[1]]
-			base.first = map[string]any{
-				"handle": []map[string]any{{"abort": true, "handler": "static_response"}},
-				"match":  []map[string]any{{"not": []map[string]any{{"vars": map[string]any{m[0]: m[1:]}}}}},
+			matchers[words[0]] = map[string]any{"not": []map[string]any{{"vars": map[string]any{words[3]: words[4:]}}}}
+		case len(words) == 2 && strings.HasPrefix(words[0], "@") && words[1] == "{":
+			match := map[string]any{}
+			for i++; i < len(lines) && lines[i] != "}"; i++ {
+				parts := strings.Fields(lines[i])
+				if len(parts) >= 3 && parts[0] == "not" && parts[1] == "remote_ip" {
+					match["not"] = []map[string]any{{"remote_ip": map[string]any{"ranges": parts[2:]}}}
+				} else {
+					match[parts[0]] = parts[1:]
+				}
 			}
+			matchers[words[0]] = match
+		case len(words) == 2 && words[0] == "abort" && matchers[words[1]] != nil:
+			base.first = append(base.first, map[string]any{
+				"handle": []map[string]any{{"abort": true, "handler": "static_response"}},
+				"match":  []map[string]any{matchers[words[1]]},
+			})
+		case !abortFirst && (words[0] == "encode" || words[0] == "redir" || words[0] == "handle"):
+			before = append(before, map[string]any{"handle": []map[string]any{{"handler": words[0]}}})
 		case len(words) == 2 && words[0] == "tls" && words[1] == "internal":
 			base.internal = true
 		case len(words) == 2 && words[0] == "bind":
@@ -272,6 +307,7 @@ func read(b block, index int, snippets map[string][]string, httpPort, httpsPort 
 			others = append(others, map[string]any{"handler": "reverse_proxy", "upstreams": []map[string]any{{"dial": words[1]}}})
 		}
 	}
+	base.first = append(before, base.first...)
 	base.handlers = append(others, respond...)
 
 	byPort := map[int]*site{}

@@ -605,6 +605,8 @@ func TestProxyPortHint(t *testing.T) {
 		want       bool
 	}{
 		{"ordinary", upstream, []Port{one}, true},
+		{"public guard", "    import hive_internal\n" + upstream, []Port{one}, true},
+		{"unknown snippet", "    import site\n" + upstream, []Port{one}, false},
 		{"private", "    import private\n" + upstream, []Port{one}, true},
 		{"matching", "    reverse_proxy 127.0.0.1:20401\n", []Port{one}, false},
 		{"open", upstream, []Port{open}, false},

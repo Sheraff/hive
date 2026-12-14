@@ -32,6 +32,11 @@ const PrivateSnippet = `    (private) {
 // Tailscale's ranges: every address of a tailnet is in one of the two.
 var tailnet = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")}
 
+func outsideTailnet(address string) bool {
+	a, err := netip.ParseAddr(address)
+	return err != nil || !(tailnet[0].Contains(a) || tailnet[1].Contains(a))
+}
+
 // only returns the addresses of the restriction that a site begins with:
 // the first route of its block ends every connection that did not arrive on
 // one of them. It is recognised as the snippet comes out of Caddy, and in
@@ -39,15 +44,9 @@ var tailnet = []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustP
 // condition is "not vars {http.request.local.host} <addresses>". Nil: the
 // site does not begin with it.
 func (r route) only() []string {
-	if len(r.Handle) != 1 || r.Handle[0].Handler != "subroute" || len(r.Handle[0].Routes) == 0 {
-		return nil
-	}
-	first := r.Handle[0].Routes[0]
-	if len(first.Handle) != 1 || first.Handle[0].Handler != "static_response" || !first.Handle[0].Abort || len(first.Match) != 1 || len(first.Match[0]) != 1 {
-		return nil
-	}
+	match := r.firstAbort()
 	var not []map[string]map[string][]string
-	if json.Unmarshal(first.Match[0]["not"], &not) != nil || len(not) != 1 || len(not[0]) != 1 || len(not[0]["vars"]) != 1 {
+	if len(match) != 1 || json.Unmarshal(match["not"], &not) != nil || len(not) != 1 || len(not[0]) != 1 || len(not[0]["vars"]) != 1 {
 		return nil
 	}
 	return not[0]["vars"]["{http.request.local.host}"]
@@ -80,7 +79,7 @@ func (p *Picture) privateProblems(private settings.PrivateDomains, sources map[s
 		}
 		var outside []string
 		for _, address := range s.Only {
-			if a, err := netip.ParseAddr(address); err != nil || !(tailnet[0].Contains(a) || tailnet[1].Contains(a)) {
+			if outsideTailnet(address) {
 				outside = append(outside, address)
 			}
 		}

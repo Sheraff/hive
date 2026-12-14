@@ -41,13 +41,13 @@ func onboardHTTP(t *testing.T, m *machine) {
 	// needs write access to this one zone for the new app.
 	m.must(t, "chown owner:owner "+configDir+"/zones/apps")
 	files := m.must(t, asOwner+newNotes+" --dry-run && test ! -e "+notesDir)
-	testkit.Wants(t, "the proposed files", files, "PublishPort=127.0.0.1:20402:8080", "policy = automatic", "Volume=notes-work:/cache", "Volume=notes-data:/data", "Environment=TZ=Europe/Paris", "Environment=PAGE=40", "notes.hive.test", "reverse_proxy 127.0.0.1:20402")
+	testkit.Wants(t, "the proposed files", files, "PublishPort=127.0.0.1:20402:8080", "policy = automatic", "Volume=notes-work:/cache", "Volume=notes-data:/data", "Environment=TZ=Europe/Paris", "Environment=PAGE=40", "notes.hive.test", "import hive_internal", "reverse_proxy 127.0.0.1:20402")
 	testkit.Wants(t, "guarded first deployment", m.must(t, asOwner+newNotes), "hive apply --app notes --require-new-volume notes-work --require-new-volume notes-data --dry-run")
 	// The test CA handles .test with no external DNS. Shorten the
 	// startup timeout for the deliberately broken image, keeping the
 	// generated health gate and its full five seconds after readiness.
 	m.must(t, asOwner+`set -e
-owner sed -i '1a\    import site' `+notesDir+`/proxy.caddy
+owner sed -i 's/import hive_internal/import site/' `+notesDir+`/proxy.caddy
 owner sed -i 's/^TimeoutStartSec=120$/TimeoutStartSec=20/' `+notesDir+`/notes.container
 owner hive validate`)
 	const fresh = "owner hive apply --app notes --require-new-volume notes-work --require-new-volume notes-data"

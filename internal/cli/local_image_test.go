@@ -19,7 +19,7 @@ const ownerTag = "localhost/notes:dev"
 func localFixture(t *testing.T) (Env, string, []string) {
 	t.Helper()
 	dir := testkit.Config(t, map[string]string{
-		"Caddyfile":                        "import sites/*.caddy\n",
+		"Caddyfile":                        publicCaddyfile,
 		"zones/shared/peer/peer.container": "[Container]\nImage=registry.example/team/peer:main\n",
 	})
 	env := listEnv(t, statetest.Debian())
@@ -46,7 +46,7 @@ func TestLocalHTTP(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatal(code, diag, out)
 	}
-	testkit.Wants(t, "local HTTP preview", out, "8080", "EXPOSE", "--port", "policy = manual", "UID 1000", "read-only", "PublishPort=127.0.0.1:20000:8080", "/internal/health")
+	testkit.Wants(t, "local HTTP preview", out, "8080", "EXPOSE", "--port", "policy = manual", "UID 1000", "read-only", "PublishPort=127.0.0.1:20000:8080", "/internal/health", "import hive_internal")
 	out, diag, code = runEnv(t, env, append(base, "--health", "/ready", "--json")...)
 	if code != 0 || diag != "" {
 		t.Fatal(code, diag, out)

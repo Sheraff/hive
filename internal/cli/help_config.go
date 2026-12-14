@@ -145,6 +145,40 @@ plugins and certificates separately.
   stopping a removed app. Hive installs files even when Caddy is stopped.
   It never starts or enables Caddy.
 
+Internal paths on public sites
+  Before upgrading, add order abort first to the global options in your
+  Caddyfile. Define this snippet before import sites/*.caddy. Replace LAN
+  with your trusted subnet, such as 192.168.1.0/24, or omit it.
+
+    (hive_internal) {
+        @outside_internal {
+            path /internal /internal/*
+            not remote_ip 127.0.0.0/8 ::1 LAN 100.64.0.0/10 fd7a:115c:a1e0::/48
+        }
+        abort @outside_internal
+    }
+
+  Start every public app site with import hive_internal. Include all
+  hostnames and ports, even on existing apps. If these sites already
+  import a shared snippet first, put the guard at the start of that
+  snippet once. Avoid duplicate imports. For new public sites, hive new
+  writes the import directly. Private sites keep import private alone.
+
+    notes.example.org {
+        import hive_internal
+        reverse_proxy 127.0.0.1:20000
+    }
+
+  Hive checks the first rule as Caddy interprets it. Allow only loopback,
+  Tailscale and specific LAN subnets inside RFC 1918 or fd00::/8. Avoid
+  private_ranges. Caddy checks its immediate peer. Forwarded headers have
+  no effect. An allowed proxy can pass outside traffic through. Direct app
+  ports bypass Caddy. In-container health checks still use loopback.
+
+  Run ./hive validate with the new binary before installing it. Review the
+  shared change with hive apply --all --dry-run. Once applied, test from
+  allowed and denied clients.
+
 Public certificates
   A new public name must resolve to an address used by the sites this host
   already serves. Caddy can request a certificate immediately, and repeated

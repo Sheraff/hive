@@ -492,7 +492,7 @@ func healthPortHint(content []byte, ports []Port) string {
 // Recognize just the single literal upstream emitted by hive new.
 // A site can intentionally proxy another application, so a mismatch
 // is a cue for review. Only Caddy interprets the site.
-var singleUpstream = regexp.MustCompile(`^[a-z0-9.-]+ \{\n(?:[ \t]+import private\n)?[ \t]+reverse_proxy 127\.0\.0\.1:([1-9][0-9]{0,4})\n\}\n?$`)
+var singleUpstream = regexp.MustCompile(`^[a-z0-9.-]+ \{\n(?:[ \t]+import (?:private|hive_internal)\n)?[ \t]+reverse_proxy 127\.0\.0\.1:([1-9][0-9]{0,4})\n\}\n?$`)
 
 func (a App) proxyPortHint(published map[int]string) string {
 	if len(a.Ports) != 1 || a.Ports[0].Open() {

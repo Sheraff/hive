@@ -24,13 +24,15 @@ hive check                       # Host, zone and route checks
 ```
 
 For a new host, see [first installation](docs/reference.md#first-installation).
+Before upgrading an existing host, add the [internal path guard](docs/reference.md#internal-paths-on-public-sites)
+to the shared Caddyfile and existing public app sites.
 To try Hive locally, [build it and check a sample configuration](docs/development.md#draft-a-config-offline)
 or run the [delivery example](examples/delivery/README.md) in a disposable Debian guest.
 
 ## Add an app on a configured host
 
 1. [Build on the host](#build-on-the-host) or publish an image. The [example caller](examples/delivery/image.yml) runs a startup test through the [reusable workflow](examples/delivery/README.md) before publishing. The default scaffold expects UID and GID 1000, a read-only root, `wget`, and an HTTP health endpoint at `/internal/health`. Change the path with `--health`.
-2. Choose a zone and an ingress policy. Omit `--host` for no published port. A public hostname exposes a site. For a tailnet-only site, [configure private routing](docs/reference.md#private-hostnames) and pass `--private`.
+2. Choose a zone and an ingress policy. Omit `--host` for no published port. On public sites, Caddy restricts `/internal` and `/internal/*` to the addresses you allow in `(hive_internal)`. For a tailnet-only site, [configure private routing](docs/reference.md#private-hostnames) and pass `--private`.
 3. As the configured owner, choose an existing zone and substitute your image, port and hostname.
 
 ```sh

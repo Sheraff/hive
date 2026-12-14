@@ -1,0 +1,151 @@
+{
+	"json": {
+		"admin": {
+			"disabled": true
+		},
+		"apps": {
+			"http": {
+				"servers": {
+					"srv0": {
+						"listen": [
+							":443"
+						],
+						"routes": [
+							{
+								"match": [
+									{
+										"host": [
+											"status.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												],
+												"match": [
+													{
+														"not": [
+															{
+																"remote_ip": {
+																	"ranges": [
+																		"127.0.0.0/8",
+																		"::1/128",
+																		"192.168.1.0/24",
+																		"100.64.0.0/10",
+																		"fd7a:115c:a1e0::/48"
+																	]
+																}
+															}
+														],
+														"path": [
+															"/internal",
+															"/internal/*"
+														]
+													}
+												]
+											},
+											{
+												"handle": [
+													{
+														"encodings": {
+															"gzip": {}
+														},
+														"handler": "encode",
+														"prefer": [
+															"gzip"
+														]
+													},
+													{
+														"body": "up",
+														"handler": "static_response"
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							},
+							{
+								"match": [
+									{
+										"host": [
+											"web.example.com",
+											"www.example.com"
+										]
+									}
+								],
+								"handle": [
+									{
+										"handler": "subroute",
+										"routes": [
+											{
+												"handle": [
+													{
+														"abort": true,
+														"handler": "static_response"
+													}
+												],
+												"match": [
+													{
+														"not": [
+															{
+																"remote_ip": {
+																	"ranges": [
+																		"127.0.0.0/8",
+																		"::1/128",
+																		"192.168.1.0/24",
+																		"100.64.0.0/10",
+																		"fd7a:115c:a1e0::/48"
+																	]
+																}
+															}
+														],
+														"path": [
+															"/internal",
+															"/internal/*"
+														]
+													}
+												]
+											},
+											{
+												"handle": [
+													{
+														"encodings": {
+															"gzip": {}
+														},
+														"handler": "encode",
+														"prefer": [
+															"gzip"
+														]
+													},
+													{
+														"handler": "reverse_proxy",
+														"upstreams": [
+															{
+																"dial": "127.0.0.1:20000"
+															}
+														]
+													}
+												]
+											}
+										]
+									}
+								],
+								"terminal": true
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

@@ -64,7 +64,6 @@ func privateNames(t *testing.T, m *machine) {
 ip addr add 100.64.0.2/32 dev tailscale0 && ip -6 addr add fd7a:115c:a1e0::2/128 dev tailscale0 nodad
 echo 'private = home.example.com' >>/etc/hive/hive.conf`)
 	m.edit(t, "Caddyfile", func(s string) string {
-		s = strings.Replace(s, "\tacme_ca https://127.0.0.1:1/directory\n", "\tacme_ca https://127.0.0.1:1/directory\n\torder abort first\n", 1)
 		return strings.Replace(s, "import sites/*.caddy\n", privateBlocks+"import sites/*.caddy\n", 1)
 	})
 	m.edit(t, site, func(s string) string { return s + privateSite })
