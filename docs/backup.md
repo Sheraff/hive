@@ -388,21 +388,23 @@ their units with the system; see
 
 ## Feed an external backup tool
 
-The manifest is a checklist for your own backup configuration. The tool's
-documentation owns the details, and a path in the manifest grants nothing
-by itself. A job running as root should read only paths that you have
-reviewed.
+The manifest is a checklist for your own backup configuration. Hive ships
+no root job, Restic profile or ReaR configuration: those belong to your
+backup system, and the tool's documentation owns their details. A path in
+the manifest grants nothing by itself. The owner can change the config
+that produces it, so a job running as root must never take machine paths
+from a manifest without comparing them with a list you reviewed.
 
-The owner script below prepares and verifies a full-host generation,
-checks its scope and compares the `files` sources with a list you reviewed
-earlier. It prints the generation path and nothing else.
+### Pin one generation
+
+The owner script below prepares a full-host generation, verifies it,
+checks its scope and prints its directory. It stops at the first failure.
 
 ```sh
 #!/bin/sh
 # ~/bin/hive-backup-stage, run as the owner
 set -eu
 root=$HOME/hive-exports
-reviewed=/etc/hive-backup/sources.reviewed
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -413,186 +415,132 @@ sum=$(jq -er .result.manifestSHA256 "$work/prepare.json")
 hive backup verify --input "$dir" --json > "$work/verify.json"
 test "$(jq -er .result.manifestSHA256 "$work/verify.json")" = "$sum"
 jq -e '.plan.scope == {}' "$dir/manifest.json" > /dev/null
-
-# Original sources of files data, NUL-delimited.
-jq -j '.plan.mounts[] | select(.policy == "files" and (.path // "") != "")
-  | .path | if startswith("/") and (contains("\u0000") | not)
-    then . + "\u0000" else error("unexpected path") end' \
-  "$dir/manifest.json" > "$work/sources"
-sort -zu "$work/sources" > "$work/sources.sorted"
-if ! cmp -s "$work/sources.sorted" "$reviewed"; then
-  echo "files sources changed. Review $work/sources.sorted" >&2
-  trap - EXIT
-  exit 1
-fi
 printf '%s\n' "$dir"
 ```
 
-The root job runs that script, accepts only a generation directly under
-the known output root, and gives Restic the reviewed list.
+Your backup job then follows these rules.
 
-```sh
-#!/bin/sh
-# run as root
-set -eu
-dir=$(runuser -u owner -- /home/owner/bin/hive-backup-stage)
-test "$(dirname -- "$dir")" = /home/owner/hive-exports
-case $(basename -- "$dir") in ''|*[!0-9a-fTZ-]*) exit 1 ;; esac
-restic backup --tag "gen=$(basename -- "$dir")" \
-  --files-from-raw /etc/hive-backup/sources.reviewed -- "$dir"
-```
+- Use that exact directory, never `LATEST`: a later run of any scope
+  moves it. Accept only a directory directly under the known output root.
+- Derive every list from that generation's `manifest.json`, compare it
+  with the list you reviewed, and stop on any difference.
+- Bind every capture of a run to that generation, for example with a tag
+  that holds its name and manifest digest, so a restore can refuse a
+  system capture and a data capture from different generations.
+- Stop when any step fails, and keep earlier backups. A missing row never
+  justifies deleting data.
 
-When a source changes, read the new list, copy it to the reviewed path as
-root, and run the job again. Keep generated views and `script` or
-`disposable` paths out of the list.
+### Data only
 
-### Data only or the whole system
+A data-only capture holds the pinned generation and the original `path`
+of each `files` row. Mount rows come in three kinds, so list each source
+for what it is: shared folders (`folder:` keys, kind `shared`), plain bind
+mounts (kind `bind`) and named volumes (kind `volume`), retained volumes
+included. Several mounts can share one `path`, and `sharedWith` names the
+other users. Copy each source once.
 
-The job above is a **data-only** capture: an include list of the
-`files` sources and the pinned generation. It brings back data, not a
-machine. Restore it onto a machine where Hive creates the zones and
-volumes, as described in [Restore onto a fresh machine](#restore-onto-a-fresh-machine).
+Never capture a `view`, nor a `script` or `disposable` path. A raw copy of
+a running database's files can be inconsistent, and the export already
+carries that data. Restore a data-only capture onto a fresh machine, as
+described in [Restore onto a fresh machine](#restore-onto-a-fresh-machine).
 
-A **whole-system** capture, for example Restic of `/` or ReaR, also
-brings back Podman's state in each zone: images, containers, volume
-records and the units that start the apps at boot. It needs two more
-rules.
+With Restic, give the list to `--files-from-raw`, NUL-delimited. Its
+`--exclude-file` takes patterns and expands `$` variables, so escape any
+literal path you put there, including the characters `[ ] * ? \`.
 
-- **Leave out each view, exactly.** Read the `view` of every mount row.
-  A view is an id-mapped mount on the same device as `/`, so
-  `--one-file-system` does not skip it. Without the exclusion, the
-  capture holds the original folder a second time under translated
-  owners.
-- **Keep each volume root, leave out its contents.** A `script` or
-  `disposable` named volume's `path` ends in `_data`. Podman needs that
-  folder with its owner, group and mode. Without it, every app that
-  mounts the volume fails at boot with
+### Whole system
+
+A whole-system capture, for example Restic of `/` with ReaR for the disk
+layout, also brings back Podman's state in each zone: images, containers,
+volume records and the units that start the apps at boot. Take it next to
+the data capture, from the same pinned generation, and leave out:
+
+- **Each view, by exact path.** A view is an id-mapped mount on the same
+  device as `/`, so `--one-file-system` does not skip it. Without the
+  exclusion, the capture holds the original folder a second time under
+  translated owners.
+- **What another capture holds.** Exclude each `files` source, the whole
+  export root and the backup tool's password and work files. Keep
+  `/etc/hive/secrets` in its own protected copy. A second copy of the same
+  data, or another generation, can be restored by mistake.
+- **The contents of each `script` or `disposable` named volume, never the
+  volume itself.** Podman needs the volume's `_data` folder with its
+  owner, group and mode. Without it, every app that mounts the volume
+  fails at boot with
   `reading contents of volume "notes-data": open …/_data: no such file or directory`,
-  and `hive status` only shows its exit status. Exclude the children of
-  the path, dotfiles included, never the path itself. A live database's
-  raw files never belong in the capture: the export carries that data.
+  and `hive status` only shows its exit status.
 
-The root job below derives both lists from the pinned generation. It
-accepts only paths made of plain characters, because Restic's
-`--exclude-file` takes patterns and expands `$` variables. It also keeps
-the owner, group and mode of each volume root, for a restore that must
-create the root again.
+The volume rule applies only to a row of kind `volume` whose `path` is
+the volume's real mount point: equal to
+`podman volume inspect --format '{{.Mountpoint}}' NAME`, run as the zone
+user `hive-ZONE`, and ending in `/_data`. Stop on any other row. For such
+a path, exclude `PATH/*` and never `PATH`. With Restic 0.18, `*` matches
+dotfiles and dot-folders, and the snapshot keeps `_data` with its owner,
+group and mode and no child. A `script` or `disposable` shared folder or
+bind mount is not a volume root: decide yourself how the system capture
+treats it.
 
-```sh
-#!/bin/sh
-# run as root: GENERATION-DIR, from hive-backup-stage
-set -eu
-dir=${1:?generation directory}
-test "$(dirname -- "$dir")" = /home/owner/hive-exports
-case $(basename -- "$dir") in ''|*[!0-9a-fTZ-]*) exit 1 ;; esac
-lists=/var/lib/hive-backup
-umask 077
-mkdir -p "$lists"
-plain='^/[A-Za-z0-9._@+/-]+$'
-
-# Each jq writes to a file, so set -e sees a refused path.
-jq -r --arg re "$plain" '.plan.mounts[] | .view // empty
-  | if test($re) then . else error("review view \(.)") end' \
-  "$dir/manifest.json" > "$lists/views.all"
-jq -r --arg re "$plain" '.plan.mounts[]
-  | select(.policy == "script" or .policy == "disposable") | .path // empty
-  | if test($re) then . else error("review path \(.)") end' \
-  "$dir/manifest.json" > "$lists/emptied.all"
-sort -u -o "$lists/views" "$lists/views.all"
-sort -u -o "$lists/emptied" "$lists/emptied.all"
-
-# Views whole, volume roots by their children only.
-{ cat "$lists/views"; sed 's|$|/*|' "$lists/emptied"; } \
-  > "$lists/system.exclude"
-xargs -r -d '\n' stat -c '%u:%g %a %n' < "$lists/emptied" \
-  > "$lists/volume-roots"
-
-restic backup --one-file-system --exclude-file "$lists/system.exclude" \
-  --tag "gen=$(basename -- "$dir")" /
-```
-
-A refused path stops the job before Restic runs. After the first run,
-list a volume root in the snapshot with `restic ls`: the root must be
-there with its owner and no child, dotfiles included. Check the same for any other tool: not
-every pattern syntax lets `*` match a leading dot.
+After the first run, list a volume root in the snapshot, for example with
+`restic ls`, and check that it holds no child, dotfiles included. Check
+the same for any other tool: not every pattern syntax lets `*` match a
+leading dot.
 
 ### Restore a whole-system capture
 
-Restore the system and the data captures of the same generation, and
-refuse a snapshot from another one. Then, before the restored host first
-boots:
+1. Choose one generation. Restore its system and data captures, and refuse
+   a pair whose generation or manifest digest differ. Restore the exact
+   generation directory.
+2. Before the restored host first boots, with its apps offline, run the
+   restored `hive backup verify --input GENERATION --config CONFIG` on that
+   directory and the restored config. Stop unless it reports `verified`.
+   See [Verify](#verify).
+3. Check that each `script` and `disposable` volume root came back with
+   its owner, group and mode, and empty. A missing root means the capture
+   is wrong. Fix the capture rather than the folder.
+4. Load each `script` export before its apps run. The restored units start
+   every app at the first boot, and an app on an empty volume can create a
+   new, empty store and accept writes into it. An export that is a plain
+   copy of the files the app reads, such as an SQLite online backup, can
+   go into `_data` before the first boot, from the recovery environment,
+   each file with the volume root's owner. A logical dump such as a
+   `pg_dump` needs the app's database running: keep the apps that write
+   the data disabled and idle while you import it, then start them. Hive
+   has no switch that keeps an app stopped across a boot, so use your
+   service manager for that.
+5. After the boot, check `hive status` and `hive check`, and test a
+   representative read before you open traffic. `hive apply --all` puts
+   back a missing view unit or mount point.
 
-1. Check each line of `volume-roots`: the folder must exist with that
-   numeric owner, group and mode. Create a missing one with
-   `install -d -o UID -g GID -m MODE PATH`. The IDs are the host side of
-   the zone's mapping, valid only on a host that keeps the source's
-   subordinate ID ranges, as a whole-system restore does.
-2. Run `hive backup verify --input GENERATION --config CONFIG` on the
-   restored generation directory and config. See
-   [Verify](#verify).
-3. Decide how each `script` export gets loaded. The restored units start
-   every app at the first boot, now on an empty volume, and Hive has no
-   switch that keeps an app stopped across a boot. Never let an app start
-   on empty storage before its export is loaded: some apps then create a
-   new, empty database and accept writes into it. An export that is a
-   plain copy of the files the app reads, such as an SQLite online backup,
-   can be put into `_data` from the recovery environment, with the
-   volume root's owner. An export that needs the app's own tools, such as
-   a `pg_dump`, cannot be loaded before that boot. For such data,
-   restore the machine as a fresh one instead, as described below.
+`disposable` volumes start empty, by design.
 
-`disposable` volumes start empty, by design. After the first boot,
-`hive check` shows whether every view is mounted, and `hive apply --all`
-puts back a missing view unit or mount point.
+### ReaR
 
-### Leave views out of ReaR
+These points held in a blank-disk rehearsal with ReaR 2.9 and
+`BACKUP=EXTERNAL`.
 
-ReaR's backup program excludes the same paths as above, for example
-through `BACKUP_PROG_EXCLUDE` or the exclude list of an external backup.
-ReaR also records the mount points it finds, the views included, in
-`directories_permissions_owner_group`, and during recovery creates any
-of those directories that the restored data lacks, with the recorded
-owner and mode. ReaR has no setting
-that leaves a path out of that list, and `EXCLUDE_MOUNTPOINTS` does not
-change it.
+- `BACKUP_PROG_EXCLUDE` does not apply to an external backup. The
+  exclusions above, in your backup tool, do that job, and your external
+  restore enforces the generation checks.
+- ReaR records mount points, the views included, in
+  `directories_permissions_owner_group`. Its
+  `restore/default/900_create_missing_directories.sh` creates each listed
+  directory that the restored data lacks, with the recorded owner and
+  mode. `EXCLUDE_MOUNTPOINTS` does not change that list. Without a filter,
+  a view's mount point comes back with the owner seen through the view or
+  root, hidden later under the mount. In your external restore, after the
+  data is back, drop the lines whose first field equals a view exactly.
+  Read the views from the restored pinned manifest, so they follow the
+  selected generation. ReaR splits that list on spaces, so refuse a view
+  whose path holds one.
+- ReaR recreates partitions with new PARTUUIDs. Rewrite a `PARTUUID=` in
+  the restored `/etc/fstab` to the file system's `UUID=`, for example from
+  a `POST_RECOVERY_SCRIPT`, or the first boot can stop in emergency mode.
+- The default rescue image can lack tools your restore needs, such as
+  `sha256sum`, `unshare` or an SFTP server. Add them, and make the restore
+  fail closed when one is missing. Keep the repository password off the
+  rescue image.
 
-ReaR's `PRE_RECOVERY_SCRIPT` runs a script of yours in the rescue system
-before recovery. The script below drops only the lines whose first field
-is exactly one of the views. Copy `views` from the job above into the
-rescue image as `/etc/rear/hive-views` and build the image again when the
-views change.
-
-```bash
-# /etc/rear/local.conf, excerpt, read by bash
-COPY_AS_IS+=( /etc/rear/hive-views /usr/local/sbin/hive-rear-drop-views )
-PRE_RECOVERY_SCRIPT=( /usr/local/sbin/hive-rear-drop-views )
-```
-
-```sh
-#!/bin/sh
-# /usr/local/sbin/hive-rear-drop-views
-set -eu
-list=/var/lib/rear/recovery/directories_permissions_owner_group
-views=/etc/rear/hive-views
-# An empty views file would make awk drop every line.
-if [ ! -s "$views" ] || [ ! -f "$list" ]; then
-  exit 0
-fi
-awk 'NR == FNR { view[$0] = 1; next } !($1 in view)' "$views" "$list" \
-  > "$list.new"
-mv -- "$list.new" "$list"
-```
-
-The filter is hygiene, not a requirement. An unfiltered entry leaves a
-directory with the owner seen through the view, or root. Hive mounts the
-view over it on `hive apply`, the checks pass, and the wrong owner stays
-hidden under the mount. ReaR splits that list on spaces, so a mount
-point with a space in its path is recorded wrongly. The job above refuses
-such a view.
-
-ReaR recreates partitions, so a `PARTUUID=` in the restored `/etc/fstab`
-can be stale and the first boot can stop in emergency mode. Rehearse the
-whole recovery on a blank disk before you rely on it.
+Rehearse the whole recovery on a blank disk before you rely on it.
 
 ### Restore onto a fresh machine
 
@@ -607,20 +555,6 @@ empty volume with the app's own tools before the app takes traffic. The
 a route for this, and
 [Restoring a real app](../test/recovery/README.md#restoring-a-real-app)
 lists the steps.
-
-### Keep in mind
-
-- **Views are aliases.** A view under `/var/lib/hive/folders` shows an
-  original folder a second time with translated owners. Copy the original
-  once and never restore a view.
-- **Shared data appears once.** Several mounts can share one `path`.
-  `sharedWith` names the other users.
-- **Live files can be inconsistent.** A running database's files can copy
-  into a broken state. Classify such data as `script` or stop the app
-  around the copy.
-- **Fail closed.** Stop the backup job when plan, prepare or verify exits
-  nonzero, and keep earlier backups. A missing row never justifies
-  deleting data.
 
 ## Trust and limits
 
