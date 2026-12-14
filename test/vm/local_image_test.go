@@ -18,13 +18,17 @@ import (
 func TestLocalImage(t *testing.T) {
 	chain(t, step{"existing peers", registryInstall},
 		step{"owner build, update and local recovery", ownerBuilds},
-		step{"reboot, retire to an ID, switch to a registry", retireLocal})
+		step{"reboot, retire to an ID, switch to a registry", retireLocal},
+		step{"fresh install from the OCI archive", restoreArchive})
 }
 
 const (
 	localTag   = "localhost/notes:dev"
 	ownerStore = `systemd-run --quiet --collect --wait --pipe --uid=owner --setenv=XDG_RUNTIME_DIR=/run/user/1000 -- systemd-run --user --quiet --collect --wait --pipe -- /usr/bin/podman --remote=false `
 	localNew   = "owner hive new --app notes --zone apps --local-image " + localTag + " --health /version"
+	// The OCI archive of the backed up build, kept until a fresh install
+	// proves it (restoreArchive). Only the owner can read it.
+	localArchive = "/home/owner/notes-image.tar"
 )
 
 func ownerBuild(t *testing.T, m *machine, version string) string {
@@ -140,21 +144,86 @@ func archiveLocal(t *testing.T, m *machine, running, moved string) {
 		a[0].ImageID != running || a[0].PinnedDigest != "" || strings.Contains(raw, moved) {
 		t.Fatalf("manifest for running %s, tag at %s: %+v", running, moved, a)
 	}
+	if a := man.Plan.Apps[0]; a.Image != localTag {
+		t.Fatalf("declared image %q, want %s", a.Image, localTag)
+	}
 	// The owner keeps the exact ID, not the tag, and proves the archive in
-	// a store of its own: no registry, no rebuild.
-	const archive, root = "/home/owner/notes-image.tar", "/home/owner/restore"
+	// a store of its own: no registry, no rebuild. Only an OCI archive
+	// keeps the ID through Hive's own OCI copy into a zone: a default
+	// docker-archive can reload as the same ID in the owner store and
+	// still become another image there (restoreArchive).
+	const root = "/home/owner/restore"
 	empty := ownerStore + "--root " + root + " --runroot /run/user/1000/restore --storage-driver vfs "
-	m.must(t, ownerStore+"save -q -o "+archive+" "+running)
+	m.must(t, ownerStore+"save -q --format oci-archive -o "+localArchive+" "+running)
+	m.must(t, "tar -tf "+localArchive+" | grep -Eqx '(\\./)?oci-layout'")
 	if got := m.must(t, empty+"images -q --no-trunc"); got != "" {
 		t.Fatal("restore store not empty:", got)
 	}
-	m.must(t, empty+"load -q -i "+archive)
+	m.must(t, empty+"load -q -i "+localArchive)
 	got := m.must(t, empty+"image inspect --format '{{.Id}}' "+running)
 	content := m.must(t, empty+"run --rm --pull=never --network=none "+running+" cat /www/version")
-	m.must(t, ownerStore+"unshare rm -rf "+root+" "+archive)
+	m.must(t, ownerStore+"unshare rm -rf "+root)
 	if got != running || content != "second" {
 		t.Fatalf("loaded %q with %q, want %s with second", got, content, running)
 	}
+	archived = running
+}
+
+// archived is the running ID that archiveLocal saved.
+var archived string
+
+// restoreArchive installs a fresh app in a new zone from the archive once
+// every owner copy of the build is gone. The new zone never held the
+// build, so Hive must copy it from the owner store by its exact ID.
+func restoreArchive(t *testing.T, m *machine) {
+	if !recovery.ValidImageID(archived) {
+		t.Fatal("no archived build:", archived)
+	}
+	peer, notes := m.started(t, "apps", "two"), m.started(t, "apps", "notes")
+	const (
+		zone   = "restored"
+		app    = "archived"
+		dir    = configDir + "/zones/" + zone + "/" + app
+		create = "owner hive new --app " + app + " --zone " + zone + " --local-image " + localTag + " --health /version"
+	)
+	m.must(t, "install -d -o owner -g owner "+configDir+"/zones/"+zone)
+	if _, code := m.sh(ownerStore + "image exists " + archived); code == 0 {
+		t.Fatal("the owner store still holds the archived build")
+	}
+	if _, code := m.sh(ownerStore + "image exists " + localTag); code == 0 {
+		t.Fatal("the owner store still holds " + localTag)
+	}
+	// Without the image Hive refuses. It never builds a substitute.
+	guardCmd(t, m, create, 1, "No files written")
+	m.must(t, "test ! -e "+dir)
+
+	m.must(t, ownerStore+"load -q -i "+localArchive)
+	if got := m.must(t, ownerStore+"image inspect --format '{{.Id}}' "+archived); got != archived {
+		t.Fatalf("archive loads as %q, want %s", got, archived)
+	}
+	// Saved by ID, the archive restores no name. Put back the recorded tag.
+	m.must(t, ownerStore+"tag "+archived+" "+localTag)
+	if got := m.must(t, ownerStore+"image inspect --format '{{.Id}}' "+localTag); got != archived {
+		t.Fatalf("%s names %q, want %s", localTag, got, archived)
+	}
+	guardCmd(t, m, create, 0, "8080")
+	guardCmd(t, m, "owner hive apply --all --dry-run", 0, archived)
+	guardCmd(t, m, "owner hive apply --all", 0, "checks, all hold")
+	if r := savedRelease(t, m, app); r.Current != archived || r.PinImage != archived {
+		t.Fatal(r)
+	}
+	if got := m.must(t, "in-zone "+zone+" podman container inspect --format '{{.Image}}' "+app); got != archived {
+		t.Fatalf("%s runs %q, want %s", app, got, archived)
+	}
+	m.healthy(t, zone, app)
+	if got := m.must(t, asOwner+"owner hive shell --app "+app+" -- wget -qO- http://127.0.0.1:8080/version </dev/null"); got != "second" {
+		t.Fatalf("restored app returned %q, want second", got)
+	}
+	if peer != m.started(t, "apps", "two") || notes != m.started(t, "apps", "notes") {
+		t.Fatal("the fresh install restarted an app of zone apps")
+	}
+	m.must(t, "rm "+localArchive)
+	testkit.Wants(t, "final host check", m.must(t, asOwner+"owner hive check"), "checks, all hold")
 }
 
 func retireLocal(t *testing.T, m *machine) {
