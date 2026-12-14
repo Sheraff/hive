@@ -71,13 +71,13 @@ func TestHiveConfAccepted(t *testing.T) {
 }
 
 func TestHiveConfRefused(t *testing.T) {
-	const sections = "The sections of a hive.conf are [folders], [rights] and [updates]."
+	const sections = "The sections of a hive.conf are [folders], [rights], [updates] and [backup]."
 	for _, tt := range []struct {
 		name, content string
 		want          []string
 	}{
 		{"a line before any section", "music = /home/ada/Music\n",
-			[]string{"line 1: this line is in no section. A hive.conf has its lines under [folders], [rights] or [updates]."}},
+			[]string{"line 1: this line is in no section. A hive.conf has its lines under [folders], [rights], [updates] or [backup]."}},
 		{"a section that hive does not have", "[folders]\nmusic = /srv/music\n\n[ports]\nopen = 22\n",
 			[]string{"line 4: there is no section [ports]. " + sections}},
 		{"obsolete app group", "[app]\ngroup = demo\n",
@@ -153,7 +153,7 @@ func TestAFileThatHiveDoesNotRead(t *testing.T) {
 	f := sharing()
 	f["zones/media/tunes/rights"] = file("may = update\n")
 	_, problems := Load(f)
-	want := "zones/media/tunes/rights: hive does not read this file, so nothing would be installed for it. An app's folder holds tunes.container, for a site proxy.caddy, and for what the app asks of hive (shared folders, rights) hive.conf. Move or delete it."
+	want := "zones/media/tunes/rights: hive does not read this file, so nothing would be installed for it. An app's folder holds tunes.container, for a site proxy.caddy, for what the app asks of hive (shared folders, rights, backup policy) hive.conf, and for its backup export backup.sh and verify.sh. Move or delete it."
 	if len(problems) != 1 || problems[0] != want {
 		t.Errorf("problems = %q, want %q", problems, want)
 	}

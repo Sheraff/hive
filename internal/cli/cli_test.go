@@ -210,6 +210,9 @@ func TestHelpNamesEveryVerb(t *testing.T) {
 		if sub, ok := strings.CutPrefix(verb, "release "); ok {
 			index, item = helpRelease, sub
 		}
+		if sub, ok := strings.CutPrefix(verb, "backup "); ok {
+			index, item = helpBackup, sub
+		}
 		present := strings.Contains(index, "\n  "+item+" ")
 		hidden := verb == "serve" || verb == "probe" || verb == "select-release"
 		if present == hidden {

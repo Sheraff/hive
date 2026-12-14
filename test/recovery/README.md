@@ -15,6 +15,11 @@ test/recovery/run.sh postgres            # PostgreSQL over a shared socket
 HIVE_RECOVERY_SCALE=1 test/recovery/run.sh  # also measure 6 and 24 apps
 ```
 
+The [backup and restore drill](inputs.md) (`test/recovery/inputs.sh`)
+rehearses `hive backup plan`, `prepare` and `verify`, including
+`verify --config` before Hive is installed and the manifest's image
+identity, on two disposable machines.
+
 The drills compare the first public Hive commit with the working tree,
 including local edits. They strip debug symbols from the baseline so setup
 replaces the executable even when both builds use the same source. Such a

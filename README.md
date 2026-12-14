@@ -99,6 +99,7 @@ workers, port overrides, verification and rollback.
 | How can I recover an app? | [`hive release status --app notes`](docs/recovery.md) |
 | How do I restart only this app? | `hive restart --app notes` |
 | How do I run a command inside it? | `hive shell --app notes -- id` |
+| What must a backup of this app cover? | [`hive backup plan --app notes`](docs/backup.md) |
 
 **Choose an [update policy](docs/recovery.md).** New registry tags default to
 `automatic`. The timer checks them every half hour. A deployment signal
@@ -112,6 +113,13 @@ If it fails at startup or a deployment is interrupted, review
 `hive release status --app notes` before deciding which build to start. An image rollback
 cannot undo writes. Plan [data recovery](test/recovery/README.md) separately.
 
+**Back up app data.** Give each mount of an app a [backup policy](docs/backup.md)
+in its `hive.conf`. `hive backup plan` shows what is still unclassified.
+`hive backup prepare` runs your export scripts for databases and records
+the identities a restore needs. `hive backup verify` checks the result.
+Your own backup system copies the original files, the exports, the images
+and the secrets.
+
 **Upgrading an existing host?** [Update calling scripts](docs/cli.md#upgrading-scripts)
 and [enroll each tagged app](docs/recovery.md#enable-it).
 An old `AutoUpdate=registry` declaration alone no longer enables Hive's
@@ -123,6 +131,7 @@ operations and `hive help rollout` for a deployment walkthrough.
 ## Further reading
 
 - [Operator reference](docs/reference.md) and [command output for automation](docs/automation.md)
+- [Back up app data](docs/backup.md)
 - [Build, tests and source map](docs/development.md)
 - [Inngest with Redis](examples/inngest/README.md), [dashboard monitoring](examples/dashboard/README.md), [delegated actions](examples/control/README.md) and [sign-in feasibility](examples/auth/README.md)
 - [Hive skill](skills/hive/SKILL.md) and [agent exercises](test/skill/README.md)

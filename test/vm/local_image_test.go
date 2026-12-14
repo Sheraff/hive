@@ -3,9 +3,11 @@
 package vm
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/Sheraff/hive/internal/backup"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/testkit"
 )
@@ -103,7 +105,7 @@ owner hive validate`)
 	if r := savedRelease(t, m, "notes"); r.Current != second || r.Previous != first {
 		t.Fatal(r)
 	}
-	ownerBuild(t, m, "broken")
+	archiveLocal(t, m, second, ownerBuild(t, m, "broken"))
 	guardCmd(t, m, update, 1, "Recovery required")
 	m.must(t, ownerStore+"rmi --force "+first+" "+second+" "+localTag)
 	guardCmd(t, m, "owner hive release restore --app notes", 0, "RESTORED")
@@ -113,6 +115,45 @@ owner hive validate`)
 	localVersion(t, m, "first")
 	if got := m.must(t, tags); got != before || peer != m.started(t, "apps", "two") {
 		t.Fatalf("peer or its zone tags changed: %q -> %q", before, got)
+	}
+}
+
+// archiveLocal backs up notes while the owner tag already names another
+// build. The manifest must name the running ID, never the tag's, and that
+// exact image must survive a save and a load into an empty store.
+func archiveLocal(t *testing.T, m *machine, running, moved string) {
+	t.Helper()
+	m.must(t, "setpriv --reuid owner --regid owner --init-groups mkdir -m 700 "+backups)
+	var r backup.Result
+	if err := json.Unmarshal(m.ownerJSON(t, "hive backup prepare --app notes --output "+backups+" --json", 0, "directory"), &r); err != nil {
+		t.Fatal(err)
+	}
+	if v := m.ownerJSON(t, "hive backup verify --input "+r.Directory+" --json", 0, "directory"); !strings.Contains(string(v), r.Directory) {
+		t.Fatal(string(v))
+	}
+	raw := m.must(t, "cat "+r.Directory+"/manifest.json")
+	var man backup.Manifest
+	if err := json.Unmarshal([]byte(raw), &man); err != nil {
+		t.Fatal(err)
+	}
+	if a := man.Plan.Apps; len(a) != 1 || a[0].Name != "notes" || !a[0].LocalImage || !a[0].ImageArchiveRequired ||
+		a[0].ImageID != running || a[0].PinnedDigest != "" || strings.Contains(raw, moved) {
+		t.Fatalf("manifest for running %s, tag at %s: %+v", running, moved, a)
+	}
+	// The owner keeps the exact ID, not the tag, and proves the archive in
+	// a store of its own: no registry, no rebuild.
+	const archive, root = "/home/owner/notes-image.tar", "/home/owner/restore"
+	empty := ownerStore + "--root " + root + " --runroot /run/user/1000/restore --storage-driver vfs "
+	m.must(t, ownerStore+"save -q -o "+archive+" "+running)
+	if got := m.must(t, empty+"images -q --no-trunc"); got != "" {
+		t.Fatal("restore store not empty:", got)
+	}
+	m.must(t, empty+"load -q -i "+archive)
+	got := m.must(t, empty+"image inspect --format '{{.Id}}' "+running)
+	content := m.must(t, empty+"run --rm --pull=never --network=none "+running+" cat /www/version")
+	m.must(t, ownerStore+"unshare rm -rf "+root+" "+archive)
+	if got != running || content != "second" {
+		t.Fatalf("loaded %q with %q, want %s with second", got, content, running)
 	}
 }
 

@@ -130,6 +130,8 @@ To check diagnosis and live storage together, select both scenarios. They run in
 go test -tags vm -count=1 -v -run '^(TestDiagnosis|TestLiveStorage)$' ./test/vm
 ```
 
+For backup changes, run `go test ./internal/backup ./internal/config ./internal/cli` and `bash examples/backup-inventory/test.sh` first, then `-run '^TestBackup$'` in a guest. Before a release, also run the [backup and restore drill](../test/recovery/inputs.md), `test/recovery/inputs.sh` (about 6 minutes). It prepares two generations on a disposable source guest. On a disposable replacement, before Hive is installed, it verifies them and compares each preserved config folder with `hive backup verify --input GENERATION --config DIR`, then rebuilds from one generation and the external copies its manifest names.
+
 For a quick check of broken config, missing config and rejected native preflight, use `-run '^TestDiagnosis$'`. With a cached base image this took about 24 seconds once a guest slot was available on the test host. `TestNewApp` creates a real HTTP app, exercises a zone update and verifies rollback.
 
 ## Short integration run
@@ -242,6 +244,7 @@ The first run downloads the official Debian image (checksum pinned in `test/vm/v
 | `internal/secret` | The label that says whether a stored secret is still the owner's file |
 | `internal/settings` | `/etc/hive/hive.conf`: reading it, what `hive setup` writes or refuses to change, which nameservers of a `resolv.conf` it takes, how an amount of memory is written, and the optional list of private suffixes |
 | `internal/reconcile` | Shared host model, preview, scope guards, apply and pruning operations |
+| `internal/backup` | Backup plans from config and live storage, export runs into private generations, manifests and their verification. Never restores |
 | `internal/recovery` | Automatic and manual release records, local image verification, promotion, suppression and rollback |
 | `internal/buildinfo` | Fingerprint of the executable in use, including a service still running after replacement |
 | `internal/program` | Run short-lived programs with explicit environments, output limits and deadlines |

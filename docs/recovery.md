@@ -136,6 +136,68 @@ zone, or tries to copy that ID again from the owner. It fails if the
 verified identity cannot be recovered. The timer and deployment signals
 always skip local builds.
 
+### Back up a local build
+
+A backup records the build that runs, not the owner tag. After a rebuild
+the tag can name a newer image while the zone still runs the old one. The
+manifest row then has `localImage: true`, `imageArchiveRequired: true` and
+`imageId` set to the full running ID. A `releaseDigest` of a local build
+names the zone copy. No registry can serve it, so never pull by it. As the
+owner, save that exact ID and test the archive in a fresh, private store.
+Archives go in their own folder: verify refuses extra files inside a
+generation.
+
+```sh
+#!/bin/sh
+# run as the owner
+set -eu
+images=$HOME/hive-images
+work=$(mktemp -d)
+# The test store holds files owned by subordinate IDs.
+trap 'podman unshare rm -rf "$work"' EXIT
+
+hive backup prepare --app notes --output "$HOME/hive-exports" --json \
+  > "$work/prepare.json"
+gen=$(jq -er .result.directory "$work/prepare.json")
+hive backup verify --input "$gen"
+id=$(jq -er '.plan.apps[] | select(.name == "notes") | .imageId' \
+  "$gen/manifest.json")
+if ! printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{64}'; then
+  echo "unexpected image ID: $id" >&2
+  exit 1
+fi
+
+mkdir -p -m 700 "$images"
+archive=$images/$(basename -- "$gen")-notes.tar
+if [ -e "$archive" ]; then
+  echo "$archive already exists" >&2
+  exit 1
+fi
+if ! podman image exists "$id"; then
+  echo "image $id is unavailable in the owner store" >&2
+  exit 1
+fi
+podman save -o "$archive" "$id"
+
+# Load it into a throwaway store and check the ID.
+podman --root "$work/store" --runroot "$work/run" load -q -i "$archive" \
+  > /dev/null
+loaded=$(podman --root "$work/store" --runroot "$work/run" \
+  image inspect --format '{{.Id}}' "$id")
+if [ "$loaded" != "$id" ]; then
+  echo "$archive loads as $loaded, not $id" >&2
+  exit 1
+fi
+printf '%s\n' "$archive"
+```
+
+Back up the archive together with its generation. Never save the tag or a
+rebuild instead: a rebuild rarely has the same ID. If the image is
+unavailable in the owner store, Hive's verified copy may still be in the
+zone, but Hive offers no owner export from a zone. Mark that generation
+as lacking its image, keep the next build until it is archived, and treat
+a restore of this one as a reviewed new build.
+
 ## Operate one app
 
 Use a matching client and service. The following owner commands support

@@ -109,6 +109,13 @@ def identity():
     return ids
 
 
+def settings(path="/etc/hive/hive.conf"):
+    """Active lines of the host settings, as Hive parses them. Versions may
+    rewrite the comment header, never a setting."""
+    lines = (l.strip() for l in Path(path).read_text().splitlines())
+    return [l for l in lines if l and not l.startswith("#")]
+
+
 def verify_binary(binary):
     installed = Path("/usr/local/bin/hive")
     pid = run("systemctl", "show", "hive.service", "-p", "MainPID", "--value")
@@ -180,7 +187,7 @@ db.execute("UPDATE entries SET value=?", (sys.argv[1],))
 db.commit()""", record)
     expected = record + "/" + hmac.new(key, (SHARE / "token").read_bytes(), "sha256").hexdigest()
     original = verify("previous", expected)
-    settings = Path("/etc/hive/hive.conf").read_bytes()
+    host = settings()
     # A refused attempt must leave both the old service and the workload intact.
     assert "--change" in run("./candidate", "setup", "--config", "/srv/library", deny=True)
     assert verify("previous", expected) == original
@@ -200,7 +207,7 @@ db.commit()""", record)
             for binary in ["candidate", "previous", "candidate"]:
                 run("./" + binary, "setup")
                 assert verify(binary, expected) == original
-                assert Path("/etc/hive/hive.conf").read_bytes() == settings
+                assert settings() == host
         finally:
             done.set()
         count = probe.result()

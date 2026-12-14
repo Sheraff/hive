@@ -49,6 +49,7 @@ Operate
   shell        Run a command in a container
   restart      Restart one app
   release      Update, roll back or manage automatic updates
+  backup       Plan and prepare app exports for your backup tool
 
 Administer
   version      Compare the client and running service
@@ -58,7 +59,8 @@ Administer
 Use --app APP or --zone ZONE to inspect one app or one zone. The commands
 status, list, ports and storage show the whole host if you omit both.
 
-Run hive COMMAND --help for options or hive release --help for all actions.
+Run hive COMMAND --help for options, or hive release --help and
+hive backup --help for their actions.
 Use hive help TOPIC for a guide.
 
   rollout       Preview, apply and verify a change
@@ -72,6 +74,7 @@ Use hive help TOPIC for a guide.
   quadlet       Configure startup, ports and networks
   rights        Let a receiver request an automatic update
   installation  Install the service and plan an upgrade
+  backups       Write backup policies, backup.sh and verify.sh
 
 Use --plain for fixed text without color, folding or screen redraws.
 Where offered, --json returns a document with ok and outcome. Watched

@@ -24,7 +24,8 @@ import (
 // one per line (folders.go). [rights] has one line, "may": what the app may
 // ask of hive's service, an automatic update check
 // (socket.go). The file is optional, and so is each section. A right is
-// taken away by removing its line.
+// taken away by removing its line. [backup] classifies the app's storage
+// for "hive backup" (backup.go).
 
 const (
 	hiveConfName = "hive.conf"
@@ -44,6 +45,9 @@ type hiveConf struct {
 	// May holds the actions of the line "may" under [rights]. A line has
 	// at least one, so an app without a right has none.
 	May []rights.Action
+	// Backup holds the lines under [backup], by key. It is nil without
+	// the section.
+	Backup map[string]string
 }
 
 // HiveConfPath is where the app's hive.conf is in the config folder.
@@ -82,8 +86,8 @@ func parseHiveConf(content []byte) (conf hiveConf, problems []string) {
 		if strings.HasPrefix(line, "[") {
 			name := strings.TrimSuffix(strings.TrimPrefix(line, "["), "]")
 			switch {
-			case !strings.HasSuffix(line, "]") || (name != sectionFolders && name != sectionRights && name != sectionUpdates):
-				problem(n, "there is no section %s. The sections of a %s are [%s], [%s] and [%s].", line, hiveConfName, sectionFolders, sectionRights, sectionUpdates)
+			case !strings.HasSuffix(line, "]") || (name != sectionFolders && name != sectionRights && name != sectionUpdates && name != sectionBackup):
+				problem(n, "there is no section %s. The sections of a %s are [%s], [%s], [%s] and [%s].", line, hiveConfName, sectionFolders, sectionRights, sectionUpdates, sectionBackup)
 				section = "?"
 			case seenSection[name]:
 				problem(n, "the section [%s] is there twice. Write its lines in one place.", name)
@@ -91,12 +95,15 @@ func parseHiveConf(content []byte) (conf hiveConf, problems []string) {
 			default:
 				seenSection[name] = true
 				section = name
+				if name == sectionBackup {
+					conf.Backup = map[string]string{}
+				}
 			}
 			continue
 		}
 		switch section {
 		case "":
-			problem(n, "this line is in no section. A %s has its lines under [%s], [%s] or [%s].", hiveConfName, sectionFolders, sectionRights, sectionUpdates)
+			problem(n, "this line is in no section. A %s has its lines under [%s], [%s], [%s] or [%s].", hiveConfName, sectionFolders, sectionRights, sectionUpdates, sectionBackup)
 		case sectionFolders:
 			folder, wrong := parseFolder(line, seenFolder)
 			if wrong != "" {
@@ -104,6 +111,11 @@ func parseHiveConf(content []byte) (conf hiveConf, problems []string) {
 				continue
 			}
 			conf.Folders = append(conf.Folders, folder)
+		case sectionBackup:
+			// The line is recorded in conf.Backup when it is right.
+			if wrong := parseBackupLine(line, conf.Backup); wrong != "" {
+				problem(n, "%s", wrong)
+			}
 		case sectionUpdates:
 			key, value, ok := strings.Cut(line, "=")
 			policy := recovery.Policy(strings.TrimSpace(value))

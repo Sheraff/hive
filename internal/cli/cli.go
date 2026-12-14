@@ -76,6 +76,10 @@ type Env struct {
 	// copy of them. List and validate can ask about separate sites
 	// concurrently. Status asks the service. Nil: Caddy cannot be asked.
 	Adapt proxy.Adapter
+
+	// backup replaces the backup planner, runner, identity and context
+	// in tests. Zero: the real ones.
+	backup backupFuncs
 }
 
 // service returns the way to hive's service, or nil when the service is
@@ -130,6 +134,7 @@ type options struct {
 	lines, since, interval, owner            string
 	revision, timeout, digest, releaseDigest string
 	path, expect                             string
+	output, input                            string
 	shareAt                                  string
 	// dns is what "hive setup --dns" was given: addresses separated by
 	// spaces. It may be empty on purpose; given says whether it was said.
@@ -178,6 +183,10 @@ var commands = map[string]command{
 	"release update":   {update, helpReleaseUpdate, []string{"--app", "--signal", "--all", "--zone", "--dry-run", "--config", "--offline", "--json"}},
 	"shell":            {shell, helpShell, []string{"--app"}},
 	"version":          {version, helpVersion, []string{"--service", "--json"}},
+	"backup":           {nil, helpBackup, nil},
+	"backup plan":      {backupPlan, helpBackupPlan, []string{"--app", "--zone", "--all", "--json"}},
+	"backup prepare":   {backupPrepare, helpBackupPrepare, []string{"--app", "--zone", "--all", "--output", "--json"}},
+	"backup verify":    {backupVerify, helpBackupVerify, []string{"--input", "--config", "--json"}},
 	// Hidden from the owner index. systemd starts the
 	// service (hive.service), and "hive check" runs the probe inside a
 	// zone, to see what the zone can reach.
@@ -221,6 +230,7 @@ func parse(args []string) (options, error) {
 		"--after":    &o.app.after,
 		"--revision": &o.revision, "--digest": &o.digest, "--release-digest": &o.releaseDigest, "--timeout": &o.timeout,
 		"--path": &o.path, "--expect": &o.expect, "--at": &o.shareAt,
+		"--output": &o.output, "--input": &o.input,
 		"-n": &o.lines, "--since": &o.since, "--interval": &o.interval,
 		"--owner": &o.owner, "--dns": &o.dns, "--memory": &o.memory,
 	}
@@ -361,8 +371,8 @@ func Run(args []string, env Env) int {
 	verb, rest := commandName(o.args)
 	if _, ok := commands[verb]; ok {
 		env.command = verb
-	} else if strings.HasPrefix(verb, "release ") {
-		env.command = "release"
+	} else if group, _, ok := strings.Cut(verb, " "); ok && (group == "release" || group == "backup") {
+		env.command = group
 	}
 	if verb == "release update" && o.signal {
 		env.command = "release update --signal"
@@ -376,7 +386,7 @@ func Run(args []string, env Env) int {
 		return usage(env, err.Error())
 	}
 	env.presentation(o, verb)
-	if o.help || verb == "help" || verb == "release" && len(o.given) == 0 {
+	if o.help || verb == "help" || (verb == "release" || verb == "backup") && len(o.given) == 0 {
 		page, problem := helpPage(o, verb, rest)
 		if problem != "" {
 			if o.json {
@@ -405,8 +415,8 @@ func commandName(words []string) (string, []string) {
 	if len(words) == 0 {
 		return "", nil
 	}
-	if words[0] == "release" && len(words) > 1 {
-		return "release " + words[1], words[2:]
+	if (words[0] == "release" || words[0] == "backup") && len(words) > 1 {
+		return words[0] + " " + words[1], words[2:]
 	}
 	return words[0], words[1:]
 }
@@ -424,8 +434,8 @@ func unknownCommand(verb string) string {
 	if _, exists := commands["release "+verb]; exists {
 		return fmt.Sprintf("Use hive release %s --help to see the new syntax.", verb)
 	}
-	if sub, ok := strings.CutPrefix(verb, "release "); ok {
-		return fmt.Sprintf("Unknown release action %q. See hive release --help.", sub)
+	if group, sub, ok := strings.Cut(verb, " "); ok && (group == "release" || group == "backup") {
+		return fmt.Sprintf("Unknown %s action %q. See hive %s --help.", group, sub, group)
 	}
 	return fmt.Sprintf("There is no command %q.", verb)
 }
@@ -436,7 +446,7 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		return usage(env, unknownCommand(verb))
 	}
 	if c.run == nil {
-		return usage(env, "Choose an action. See hive release --help.")
+		return usage(env, fmt.Sprintf("Choose an action. See hive %s --help.", verb))
 	}
 	if o.offline && verb == "apply" {
 		return usage(env, "Even a preview needs target state. For an isolated file check use hive validate --offline --config DIR.")
@@ -481,6 +491,10 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 			rest = []string{o.appName}
 		} else if o.app.zone == "" && !optional {
 			return usage(env, fmt.Sprintf("hive %s requires --app APP or --zone ZONE.", verb))
+		}
+	case "backup plan", "backup prepare", "backup verify":
+		if len(rest) > 0 {
+			return usage(env, fmt.Sprintf("hive %s takes no arguments. Name the target with options.", verb))
 		}
 	case "prune":
 		if len(rest) > 0 {

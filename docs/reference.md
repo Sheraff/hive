@@ -116,13 +116,16 @@ The direct dry run needs sudo because the firewall tables, the zones' homes and 
   zones/
     <zone>/                 one folder per zone; becomes the user hive-<zone>
       zone.network          optional bridge for apps of this zone
+      backup.conf           optional backup policy of retained volumes
+      backup.sh, verify.sh  optional export for the whole zone
       <app>/                one folder per app; app names are unique on the machine
         <app>.container     what Podman runs (a Quadlet file)
         proxy.caddy         optional: the app's hostname block
-        hive.conf           optional shared folders, rights and update policy
+        hive.conf           optional shared folders, rights, update and backup policy
+        backup.sh, verify.sh  optional export of the app's data
 ```
 
-**`hive.conf`** holds an app’s settings for Hive. Each section is optional and appears at most once. See [application updates and recovery](recovery.md) for the `[updates]` section.
+**`hive.conf`** holds an app’s settings for Hive. Each section is optional and appears at most once. See [application updates and recovery](recovery.md) for the `[updates]` section. See [Back up app data](backup.md) for `[backup]` and the export scripts.
 
 ```ini
 # zones/media/tunes/hive.conf
@@ -146,7 +149,7 @@ such as `localhost:5000/notes:dev` is a registry reference. See
 
 **Related services.** Each app has its own files. [The feed and indexer](../examples/catalog/README.md) use a shared zone network for connectivity and systemd for startup order.
 
-Lines that start with `#` and empty lines are skipped. Everything else that hive does not know is refused with the number of its line: another section, a section that is there twice, a line before the first section, a setting other than `may` under `[rights]`, `may` twice, `may =` with nothing after it, a word after `may =` other than `update`. hive reads no other file in an app's folder than the three above: any other is refused, as a file that would install nothing.
+Lines that start with `#` and empty lines are skipped. Everything else that hive does not know is refused with the number of its line: another section, a section that is there twice, a line before the first section, a setting other than `may` under `[rights]`, `may` twice, `may =` with nothing after it, a word after `may =` other than `update`. hive reads no other file in an app's folder than the ones above: any other is refused, as a file that would install nothing. Hive never installs `backup.sh` or `verify.sh`. Only `hive backup prepare`, run by the owner, executes them.
 
 Outside it, for root only and made by hand: `/etc/hive/secrets/<app>/<file>` and `/etc/hive/registry/<zone>.json`.
 

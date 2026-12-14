@@ -11,7 +11,21 @@ input='{"source":"podman","time":"2026-01-01T10:00:00Z","complete":true,
 "references":[{"container":"api","target":"/data","access":"rw","state":"running"}]}]},
 {"zone":"beta","volumes":[]}]}'
 manifest <<<"$input" | jq -e '(.schema == 1) and (.zone == "alpha") and (.volume == "api-data")' >/dev/null
-for change in '.complete=false' '.app="api"' '.source="declared"' '.zones[0].problem="unknown"'   '.zones=[]' '.zones += [.zones[0]]' '.zones[0].volumes += .zones[0].volumes'   '.zones[0].volumes[0].comparison="retained"' '.zones[0].volumes[0].present=false'   '.zones[0].volumes[0].claims=[]' '.zones[0].volumes[0].references[0].target="/elsewhere"'   '.zones[0].volumes[0].references[0].access="ro"' '.zones[0].volumes[0].references += [{}]'   '.zones[0].volumes[0].references[0].state="unknown"' '.,.'; do
+# hive storage --live --zone alpha --json keeps only that zone.
+jq '.zone="alpha" | .zones=[.zones[0]]' <<<"$input" | manifest >/dev/null
+for change in \
+  '.complete=false' '.app="api"' '.zone="beta"' \
+  '.zone="alpha" | .complete=false' \
+  '.zone="alpha" | .zones[0].problem="unknown"' \
+  '.zone="alpha" | .problem="gap"' '.source="declared"' \
+  '.zones[0].problem="unknown"' '.zones=[]' '.zones += [.zones[0]]' \
+  '.zones[0].volumes += .zones[0].volumes' \
+  '.zones[0].volumes[0].comparison="retained"' \
+  '.zones[0].volumes[0].present=false' '.zones[0].volumes[0].claims=[]' \
+  '.zones[0].volumes[0].references[0].target="/elsewhere"' \
+  '.zones[0].volumes[0].references[0].access="ro"' \
+  '.zones[0].volumes[0].references += [{}]' \
+  '.zones[0].volumes[0].references[0].state="unknown"' '.,.'; do
   changed=$(jq "$change" <<<"$input")
   if result=$(manifest <<<"$changed") || [[ -n $result ]]; then
     echo "Expected no manifest for $change" >&2

@@ -72,6 +72,7 @@ For several apps in the same zone, choose the view that fits the question.
 | Which releases did Hive try in this zone? | `hive history --zone shared` |
 | What release state is saved for each installed app? | `hive release status --zone shared` |
 | Is any volume left behind in this zone? | `hive storage --zone shared --live` |
+| Does every mount in this zone have a backup policy? | [`hive backup plan --zone shared`](backup.md) |
 | Do the apps pass their individual checks? | `hive diagnose --zone shared` |
 | Are all declared apps ready in the same observation? | `hive wait --zone shared --timeout 2m` |
 

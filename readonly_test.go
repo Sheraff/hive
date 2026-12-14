@@ -5,8 +5,10 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,6 +60,22 @@ import (
 // may use it is limited as os/exec was before it: the executor, and the
 // state reader (internal/state/real.go), whose every command is on the list
 // of TestTheReaderOnlyAsks.
+//
+// With backups (part 6), the owner's own "hive backup prepare" runs the
+// owner's export scripts and writes a new generation to a folder the owner
+// chose. The service never does, and never receives that folder:
+//
+//   - Only the backup command of the CLI (internal/cli/backup.go) imports
+//     package backup (TestOnlyTheOwnersCommandBacksUp). Its syscall is for
+//     SIGTERM and SIGHUP, for opening Git's files read-only, and for
+//     recognizing a full disk or quota (ENOSPC, EDQUOT).
+//   - internal/backup/runner.go writes, and only with the functions named
+//     in mayAlsoWrite: the output root, its lock, a generation and LATEST.
+//   - internal/backup/hook.go starts /bin/sh, and nothing else, with a
+//     script that it seals in memory (golang.org/x/sys/unix). Only the
+//     runner calls it: planning and verifying run nothing.
+//   - Every other file that opens a file opens it read-only, without
+//     following a link and without waiting on a pipe (readOnlyFlags).
 
 // writers are the functions of package os that change the machine.
 var writers = map[string]bool{
@@ -85,29 +103,52 @@ const (
 // mayRunInZones is the file of the service that starts programs.
 const mayRunInZones = "internal/service/real.go"
 
-// mayOpenTerminal is the one file that may call os.OpenFile, for a terminal.
+// mayOpenTerminal is the one file of the service that may call os.OpenFile
+// for writing, for a terminal.
 const mayOpenTerminal = "internal/service/pty.go"
 
 // callersTerminal is the one file that changes the terminal of whoever runs
 // "hive shell": raw mode while the shell lasts, and its size.
 const callersTerminal = "internal/client/terminal.go"
 
+// The backup files that do more than read.
+const (
+	backupPackage  = "github.com/Sheraff/hive/internal/backup"
+	backupCommand  = "internal/cli/backup.go"
+	backupRunner   = "internal/backup/runner.go"
+	backupHooks    = "internal/backup/hook.go"
+	backupManifest = "internal/backup/manifest.go"
+)
+
+// mayAlsoWrite names, outside the executor, each file that writes and the
+// functions of package os that it may call for that.
+var mayAlsoWrite = map[string][]string{
+	mayOpenTerminal: {"OpenFile"},
+	backupRunner:    {"Chmod", "CreateTemp", "Mkdir", "MkdirAll", "MkdirTemp", "OpenFile", "Remove", "RemoveAll", "Rename"},
+}
+
+// readOnlyFlags are the flags of every other OpenFile, of package os or of
+// an os.Root: read only, no link followed, no wait on a pipe.
+var readOnlyFlags = map[string]bool{"O_RDONLY": true, "O_NOFOLLOW": true, "O_NONBLOCK": true}
+
 // allowed lists, for each import that most of the program may not have, the
 // files and folders that may.
 var allowed = map[string][]string{
-	"os/exec": {runnerFile, mayRunInZones},
+	"os/exec": {runnerFile, mayRunInZones, backupHooks},
 	runner:    {mayRun},
 	"syscall": {
 		mayRun, mayRunInZones,
 		"internal/service/listen.go", "internal/service/run.go",
 		"internal/client/shell.go",
 		"internal/probe/probe.go",
+		backupCommand, backupRunner, backupHooks, backupManifest,
 	},
-	"golang.org/x/sys/unix": {mayOpenTerminal},
+	"golang.org/x/sys/unix": {mayOpenTerminal, backupHooks},
 	"golang.org/x/term":     {callersTerminal},
 	"net":                   {"internal/service/", "internal/client/", "internal/probe/"},
 	"crypto/tls":            {"internal/probe/"},
 	"net/http":              {"internal/service/", "internal/client/"},
+	backupPackage:           {"internal/backup/", backupCommand},
 }
 
 func may(path string, list []string) bool {
@@ -146,23 +187,179 @@ func TestOnlyTheExecutorWrites(t *testing.T) {
 				t.Errorf("%s imports %s: only %s may", path, name, strings.Join(list, ", "))
 			}
 		}
+		used := map[string]bool{}
 		ast.Inspect(file, func(n ast.Node) bool {
+			// OpenFile, of os or of an os.Root, only reads unless the file
+			// is one that writes.
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "OpenFile" && len(call.Args) == 3 {
+					if !slices.Contains(mayAlsoWrite[path], "OpenFile") && !readOnly(call.Args[1]) {
+						t.Errorf("%s opens a file with flags other than %v", path, slices.Sorted(maps.Keys(readOnlyFlags)))
+					}
+				}
+				return true
+			}
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
 			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" && writers[sel.Sel.Name] {
-				if path == mayOpenTerminal && sel.Sel.Name == "OpenFile" {
+				if slices.Contains(mayAlsoWrite[path], sel.Sel.Name) {
+					used[sel.Sel.Name] = true
 					return true
+				}
+				if sel.Sel.Name == "OpenFile" {
+					return true // checked above
 				}
 				t.Errorf("%s calls os.%s: only %s may write", path, sel.Sel.Name, mayWrite)
 			}
 			return true
 		})
+		for _, name := range mayAlsoWrite[path] {
+			if !used[name] {
+				t.Errorf("%s no longer calls os.%s: take it off mayAlsoWrite", path, name)
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// readOnly says whether flags are exactly readOnlyFlags, joined with |.
+func readOnly(flags ast.Expr) bool {
+	seen := map[string]bool{}
+	var walk func(ast.Expr) bool
+	walk = func(e ast.Expr) bool {
+		switch e := e.(type) {
+		case *ast.BinaryExpr:
+			return e.Op == token.OR && walk(e.X) && walk(e.Y)
+		case *ast.SelectorExpr:
+			pkg, ok := e.X.(*ast.Ident)
+			if !ok || pkg.Name != "os" && pkg.Name != "syscall" && pkg.Name != "unix" || !readOnlyFlags[e.Sel.Name] {
+				return false
+			}
+			seen[e.Sel.Name] = true
+			return true
+		}
+		return false
+	}
+	return walk(flags) && len(seen) == len(readOnlyFlags)
+}
+
+// backupCommandSyscalls are the names of package syscall that the backup
+// command may use: signals, flags to open Git's files read-only, and the
+// two errors that say an output's file system is full or over quota.
+var backupCommandSyscalls = map[string]bool{
+	"SIGTERM": true, "SIGHUP": true,
+	"O_NOFOLLOW": true, "O_NONBLOCK": true,
+	"ENOSPC": true, "EDQUOT": true,
+}
+
+// backupSyscalls lists the names of package syscall that a file uses and
+// the backup command may not.
+func backupSyscalls(file *ast.File) []string {
+	var bad []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "syscall" && !backupCommandSyscalls[sel.Sel.Name] {
+				bad = append(bad, sel.Sel.Name)
+			}
+		}
+		return true
+	})
+	return bad
+}
+
+// The check of the backup command's system calls accepts the two errors
+// of a full disk, wrapped or not, and still refuses every other name of
+// package syscall: other errors, flags and calls.
+func TestTheBackupCommandsSyscallsStayFew(t *testing.T) {
+	const src = `package cli
+import ("errors"; "fmt"; "syscall")
+func full(err error) bool {
+	err = fmt.Errorf("writing: %w", err)
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+func other() {
+	_ = syscall.EIO
+	_ = syscall.EACCES
+	_ = syscall.EROFS
+	_ = syscall.O_RDWR
+	_ = syscall.SIGKILL
+	_ = syscall.Kill(1, syscall.SIGTERM)
+	_, _ = syscall.Open("x", syscall.O_NOFOLLOW, 0)
+}
+`
+	file, err := parser.ParseFile(token.NewFileSet(), "probe.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := backupSyscalls(file)
+	want := []string{"EIO", "EACCES", "EROFS", "O_RDWR", "SIGKILL", "Kill", "Open"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("refused %v, want %v", got, want)
+	}
+}
+
+// Package backup runs the owner's scripts and writes where the owner says.
+// Only the owner's command may use it, and within it only the runner may
+// start a hook: making a plan and verifying a generation run nothing. The
+// hook is /bin/sh and nothing else. The command's own system calls are
+// for signals and for opening Git's files read-only. Files of the backup
+// package other than the runner never change a file through an os.Root
+// or an open file either.
+func TestOnlyTheOwnersCommandBacksUp(t *testing.T) {
+	files, err := filepath.Glob("internal/backup/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, backupCommand)
+	starts := 0
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path == backupCommand {
+			for _, name := range backupSyscalls(file) {
+				t.Errorf("%s uses syscall.%s: it may use only %v", path, name, slices.Sorted(maps.Keys(backupCommandSyscalls)))
+			}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				fn, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok {
+					if id, ok := n.Fun.(*ast.Ident); ok && id.Name == "runHook" && path != backupRunner {
+						t.Errorf("%s runs a hook: only %s may", path, backupRunner)
+					}
+					return true
+				}
+				pkg, _ := fn.X.(*ast.Ident)
+				switch {
+				case pkg != nil && pkg.Name == "exec" && strings.HasPrefix(fn.Sel.Name, "Command"):
+					args := n.Args
+					if fn.Sel.Name == "CommandContext" && len(args) > 0 {
+						args = args[1:]
+					}
+					if lit, ok := args[0].(*ast.BasicLit); !ok || lit.Value != `"/bin/sh"` {
+						t.Errorf("%s starts something other than /bin/sh", path)
+					}
+					starts++
+				case path != backupRunner && (pkg == nil || pkg.Name != "os") && writers[fn.Sel.Name] && fn.Sel.Name != "OpenFile":
+					t.Errorf("%s calls %s through a file or an os.Root: only %s may write", path, fn.Sel.Name, backupRunner)
+				}
+			}
+			return true
+		})
+	}
+	if starts != 1 {
+		t.Errorf("%s should start /bin/sh in exactly one place; found %d", backupHooks, starts)
 	}
 }
 

@@ -10,6 +10,7 @@ These are declarations and expected locations. Hive reads config and local
 accounts. It does not open the data, inspect a running container or test
 permissions. A missing row cannot prove that data is unused. Check older
 config, current mounts and backups before removing an app or pruning a zone.
+To classify each mount for backups, see [Back up app data](backup.md).
 Pruning a zone deletes its home, including retained volumes.
 
 ## Give a new app persistent data

@@ -54,7 +54,7 @@ func TestDeclaredUpdateScope(t *testing.T) {
 }
 
 func TestGuides(t *testing.T) {
-	for topic, want := range map[string]string{"routes": "import private", "quadlet": "zone.network", "zones": "MemoryMax", "updates": "hive release retry", "files": "Volume=", "folders": "--writable", "rights": "may = update", "rollout": "hive apply", "releases": "hive release restore", "checks": "hive check", "installation": "hive setup"} {
+	for topic, want := range map[string]string{"routes": "import private", "quadlet": "zone.network", "zones": "MemoryMax", "updates": "hive release retry", "files": "Volume=", "folders": "--writable", "rights": "may = update", "rollout": "hive apply", "releases": "hive release restore", "checks": "hive check", "installation": "hive setup", "backups": "HIVE_BACKUP_DIR"} {
 		out, err, status := runEnv(t, Env{}, "help", topic)
 		if status != 0 || err != "" || !strings.Contains(out, want) || !strings.Contains(helpMain, topic) {
 			t.Errorf("%s: %d %s, expected %q", topic, status, err, want)
