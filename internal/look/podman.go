@@ -26,6 +26,9 @@ type Container struct {
 	Labels    map[string]string `json:"-"`
 	// Networks are the named networks Podman actually reports for the container.
 	Networks []string `json:"networks,omitempty"`
+	// Decode published ports only for an app advertising metrics. A bad
+	// mapping must not make the entire zone's status unreadable.
+	published json.RawMessage
 }
 
 // ParseContainers reads the output of "podman ps --all --format json".
@@ -44,6 +47,7 @@ func ParseContainers(text string) ([]Container, error) {
 		ImageID   string
 		Labels    map[string]string
 		Networks  []string
+		Ports     json.RawMessage
 	}
 	if err := json.Unmarshal([]byte(text), &raw); err != nil {
 		return nil, fmt.Errorf("Podman's list of containers cannot be read: %w", err)
@@ -54,7 +58,8 @@ func ParseContainers(text string) ([]Container, error) {
 			continue
 		}
 		c := Container{Name: r.Names[0], ID: r.Id, State: r.State, Status: r.Status,
-			StartedAt: r.StartedAt, ExitCode: r.ExitCode, Image: r.Image, ImageID: r.ImageID, Labels: r.Labels, Networks: r.Networks}
+			StartedAt: r.StartedAt, ExitCode: r.ExitCode, Image: r.Image, ImageID: r.ImageID, Labels: r.Labels, Networks: r.Networks,
+			published: r.Ports}
 		// The health is only in the sentence: "Up 4 hours (healthy)".
 		if open := strings.LastIndex(r.Status, "("); open >= 0 && strings.HasSuffix(r.Status, ")") {
 			switch word := r.Status[open+1 : len(r.Status)-1]; word {

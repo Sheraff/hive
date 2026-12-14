@@ -113,6 +113,9 @@ type App struct {
 	// Version is the image's own version (the label
 	// org.opencontainers.image.version), when it has one.
 	Version string `json:"version,omitempty"`
+	// Metrics lists endpoints advertised by the running container.
+	// Hive does not probe them.
+	Metrics *Metrics `json:"metrics,omitempty"`
 	// Ports are declared in the config, not observed live.
 	Ports []config.Port `json:"ports"`
 	// Network and NetworkAliases are the declarations in the app's file.
@@ -246,6 +249,7 @@ func buildApp(now time.Time, z ZoneOf, of AppOf, a ZoneAnswers) App {
 			app.Health = c.Health
 			app.Image, app.ImageID = c.Image, c.ImageID
 			app.Version = c.Labels["org.opencontainers.image.version"]
+			app.Metrics = c.metrics(z.UID)
 		}
 	}
 	app.State, app.Notes = Verdict(now, of.Start, unit, app.Container)

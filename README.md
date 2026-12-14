@@ -87,6 +87,7 @@ workers, port overrides, verification and rollback.
 | What did I declare? | `hive list`, `hive ports --zone shared` |
 | How do two services work together? | [Deploy a feed and an indexer](examples/catalog/README.md) |
 | What is running? | `hive status`, `hive status --app notes --watch` |
+| Which apps advertise Prometheus metrics? | [`hive status --json`](docs/automation.md#find-prometheus-metrics) |
 | Why did it fail? | `hive diagnose --app notes`, `hive logs --app notes -n 50` |
 | Is the expected build running? | [`hive wait --app notes --revision "$APP_SHA"`](docs/automation.md#confirm-a-release) |
 | What did the last updates do? | `hive history --app notes` |

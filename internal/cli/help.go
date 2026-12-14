@@ -91,6 +91,9 @@ Show live state, restarts and container health. A successful query can
 still show a failed or missing app. Ports, hostnames and expected networks
 come from your configuration. If they don't fit, use hive list --app APP.
 
+With --json, Hive resolves the dev.sheraff.hive.prometheus label against
+live loopback ports. Look for zones[].apps[].metrics.prometheus.
+
   --app APP           Include mounts, limits, health output and unit messages
   --zone ZONE         Show the live table for one zone
   --watch, -w         Refresh every 2 seconds until Ctrl-C

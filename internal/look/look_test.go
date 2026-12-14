@@ -68,7 +68,11 @@ func TestParseContainers(t *testing.T) {
 		t.Fatalf("got %d containers", len(containers))
 	}
 	web := containers[0]
+	if host, ok := publishedPort(web.published, 8080, 2000); !ok || host != 20000 {
+		t.Errorf("web port 8080: got host port %d, want 20000", host)
+	}
 	web.Labels = nil
+	web.published = nil
 	want := Container{Name: "web", Networks: []string{}, ID: "21fa5eaaff968b4d2b020106ec70f4a48f2ed822a266691d76bc7fb205d33c43", State: "running", Health: "healthy",
 		Status: "Up About a minute (healthy)", StartedAt: 1796862877, Image: "quay.io/prometheus/busybox:latest",
 		ImageID: "ce5c482be367dacc6ddcc7eacc7b09a2aeb5f1aaf8517f3032667446e096d97b"}

@@ -34,7 +34,7 @@ or omit both for the whole host. A zone name can equal an app name.
 | `hive apply --all --dry-run` | Comparison with this host | `preflight`, `changes[]`, `refusals[]`, `notes[]` |
 | `hive release update --app notes --dry-run` | Owner update scope and, for [local builds](recovery.md#local-builds), the owner tag | `only: true`, `target`, one entry in `zones[].apps[]`, `localImageId` when inspected |
 | `hive release update --zone shared --dry-run` | Declared update scope | `scope`, `target`, `zones[].apps[].autoUpdate` |
-| `hive status` | Installed Quadlets and runtime observations alongside declarations | `configError`, `zones[].apps[].quadlet`, `state`, `health`, `release` |
+| `hive status` | Installed Quadlets and runtime observations alongside declarations | `configError`, `zones[].apps[].quadlet`, `state`, `health`, `release`, [`metrics.prometheus`](#find-prometheus-metrics) |
 | `hive release status --app APP` | Saved release and update decisions | `state`, `currentDigest`, `previousDigest`, `held`, `rejected[]`, `pending` |
 | `hive release status --zone ZONE` | Saved records for installed apps | `zone`, `apps[].state`, `apps[].ok`, `apps[].pending` |
 | `hive history --app APP` or `--zone ZONE` | Recorded deployments | `app` or `zone`, `entries[].outcome`, `entries[].attemptedDigest`, `entries[].verifiedDigest` |
@@ -206,6 +206,54 @@ service versions, the declaration and any config errors.
 Choose a path where an anonymous GET is safe. `--path` sends one request as the caller, outside Hive's privileged service. It requires a concrete hostname declared for this app. Select `--host` when several are available. Hive verifies TLS for that name on local port 443, using loopback for public names or a local Tailscale address on `tailscale0` for private names (IPv4 preferred). No DNS lookup, environment proxy, credentials, response body inspection or redirect following. Use a simple absolute path with no query, fragment, escapes or dot segments.
 
 An exact HTTP 200 is required by default. A route can return 500 even when the container probe passes and `hive check` confirms TLS. Use `--expect` for a different expected code from 200 to 499. Missing `route.status` means no HTTP status was obtained. Config errors, pending file changes and older services that cannot check proxy files prevent the request. This snapshot cannot prove that Caddy reloaded, the intended backend handled a response, the body is correct or clients can reach the site externally.
+
+## Find Prometheus metrics
+
+An app can advertise a Prometheus endpoint with a Hive label in the
+final stage of its Dockerfile.
+
+```dockerfile
+LABEL dev.sheraff.hive.prometheus=":3000/internal/metrics"
+```
+
+To add or override the label for an existing image, use the app's Quadlet.
+
+```ini
+[Container]
+Label=dev.sheraff.hive.prometheus=:9090/metrics
+```
+
+Use `Label=dev.sheraff.hive.prometheus=off` to suppress the image's label.
+
+The value `:CONTAINER_PORT/path` can be up to 256 bytes. Write the port in
+decimal from 1 to 65535 without leading zeros. Use ASCII letters, digits,
+`.`, `_`, `~` and `-` in path segments, separated by single slashes.
+Hive accepts `/` and a trailing slash. It rejects `.` and `..` segments,
+schemes, queries, fragments and escapes.
+
+Hive reads the effective label and port bindings from the same running
+container. The container port needs exactly one TCP mapping to
+`127.0.0.1` in [the zone's port block](reference.md#three-rules-of-the-config).
+With `PublishPort=127.0.0.1:20100:3000` the Dockerfile example yields
+`http://127.0.0.1:20100/internal/metrics`. An unapplied edit can change the
+declared `ports` field while this URL still reflects the live binding.
+
+```sh
+hive status --json | jq -r '.zones[]?.apps[]? | select(.name == "notes") | .metrics.prometheus // empty'
+```
+
+The field appears in every `hive status --json` scope and with `--watch`.
+Hive omits the entire `metrics` object for an absent, invalid or disabled
+label, a stopped container or an unsuitable binding. This leaves health,
+exit status, terminal tables and `hive list` unchanged.
+
+Hive neither opens ports nor probes the endpoint. The scraper runs on the
+Hive host. Choose which apps to scrape explicitly, use a fresh status
+sample and disable redirects.
+
+On public sites Hive's [Caddy guard](reference.md#internal-paths-on-public-sites)
+covers `/internal/*`. A label adds no access controls. Check the proxy rules
+before serving `/metrics` on a public site's port.
 
 ## Restrict a change to an app
 
