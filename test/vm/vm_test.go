@@ -615,6 +615,30 @@ func (m *machine) containers(t *testing.T, zone string) string {
 	return m.must(t, `in-zone `+zone+` podman ps --all --sort names --format '{{.Names}} {{.Status}}'`)
 }
 
+// settled waits for normal boot or a backup restart. It observes the
+// precise container set and the user units without starting anything.
+func (m *machine) settled(t *testing.T, what string, within time.Duration, zone string, names ...string) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		lines := strings.Split(m.containers(t, zone), "\n")
+		ok := len(lines) == len(names)
+		for i := 0; ok && i < len(names); i++ {
+			ok = strings.HasPrefix(lines[i], names[i]+" Up ") && strings.HasSuffix(lines[i], "(healthy)")
+		}
+		for _, name := range names {
+			ok = ok && m.must(t, "in-zone "+zone+" systemctl --user is-active "+name+".service || true") == "active"
+		}
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: zone %s is not back after %s:\n%s\n%s", what, zone, within, strings.Join(lines, "\n"), m.zonesNow())
+		}
+		time.Sleep(time.Second)
+	}
+}
+
 // healthy checks that a zone runs exactly these containers, all healthy.
 func (m *machine) healthy(t *testing.T, zone string, names ...string) {
 	t.Helper()

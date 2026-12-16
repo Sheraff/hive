@@ -26,6 +26,9 @@ or omit both for the whole host. A zone name can equal an app name.
 | `hive list` | Declarations, including Caddy and account checks | `source: declared`, `hostnamesComplete`, `portsProvisional`, `zones[].apps[]`, `notes` |
 | `hive storage` | [Declared storage](storage.md), filtered after checking other apps | `mounts[].path`, `target`, `access`, `viewAccess`, `alsoUsedBy[]`, `removal`, `notes[]` |
 | `hive storage --live` | [Podman volumes and host views](storage.md#check-mounted-shared-views) | `complete`, `zones[].problem`, `zones[].volumes[].comparison`, `claims[]`, `references[]`, `viewSource`, `viewProblem`, `views[]` |
+| `hive backup plan --all` | [Storage coverage and planned interruptions](backup.md#plan) | `stores[]`, `mounts[].store`, `stops[].apps`, `problems[]`, `configSHA256` |
+| `hive backup verify --input GEN --config DIR` | [Offline check of the selected generation](backup.md#verify) | `viaLatest`, `result.generation`, `result.manifestSHA256`, `configCheck.match` |
+| `hive backup restore --input GEN --receipt FILE --dry-run` | [Recovery inputs and the empty destination](backup.md#restore) | `outcome: checked`, `dryRun: true`, `stores[]`, `result.phase`, `result.apps[]` |
 | `hive new --app APP --zone ZONE … [--dry-run]` | Draft one app | `outcome`, `config`, `zone`, `files[].path`, preview-only `files[].content`, `privateGuard`, `hostPort`, `portsProvisional`, `createsNetwork`, `volumes[].name`, `volumes[].target`, `notes[]` |
 | `hive share --app APP SOURCE --at /NAME [--writable] [--dry-run]` | Draft an owner folder mount | `outcome`, `config`, `app`, `zone`, `zoneApps[]`, `access` (`ro` or `rw`), `edits[]`, `notes[]` |
 | `hive ports` | Config and local account assignments | `zones[].first`, `last`, `next` (null if full), `used[]` |
@@ -34,7 +37,7 @@ or omit both for the whole host. A zone name can equal an app name.
 | `hive apply --all --dry-run` | Comparison with this host | `preflight`, `changes[]`, `refusals[]`, `notes[]` |
 | `hive release update --app notes --dry-run` | Owner update scope and, for [local builds](recovery.md#local-builds), the owner tag | `only: true`, `target`, one entry in `zones[].apps[]`, `localImageId` when inspected |
 | `hive release update --zone shared --dry-run` | Declared update scope | `scope`, `target`, `zones[].apps[].autoUpdate` |
-| `hive status` | Installed Quadlets and runtime observations alongside declarations | `configError`, `zones[].apps[].quadlet`, `state`, `health`, `release`, [`metrics.prometheus`](#find-prometheus-metrics) |
+| `hive status` | Installed Quadlets and runtime observations alongside declarations | `configError`, optional [`recoveryPhase`](backup.md#restore), `zones[].apps[].quadlet`, `state`, `health`, `release`, [`metrics.prometheus`](#find-prometheus-metrics) |
 | `hive release status --app APP` | Saved release and update decisions | `state`, `currentDigest`, `previousDigest`, `held`, `rejected[]`, `pending` |
 | `hive release status --zone ZONE` | Saved records for installed apps | `zone`, `apps[].state`, `apps[].ok`, `apps[].pending` |
 | `hive history --app APP` or `--zone ZONE` | Recorded deployments | `app` or `zone`, `entries[].outcome`, `entries[].attemptedDigest`, `entries[].verifiedDigest` |
@@ -317,6 +320,9 @@ Use the installed client and service together. The following commands **make cha
 
 | Command | How to interpret a completed response |
 |---|---|
+| `hive backup prepare --all --allow-stop --output DIR --json` | Allows the planned stops. On `prepared`, pin `handoff.directory` and `handoff.manifestSHA256` and compare `handoff.external` with the paths you reviewed. See the [backup job example](../examples/backup-inventory/README.md). |
+| `hive backup restore --input GEN --receipt FILE --json` | `restored` with `result.phase: ready` means the import finished and the apps remain held. If interrupted, inspect `hive status --json` and follow the [phase instructions](backup.md#restore). |
+| `hive recovery release --json` | `released` means Hive confirmed the recorded images and app health. On a failure some apps may already be running. Keep the host isolated until you check the data. |
 | `hive apply --all --json` | `ok` covers the entire request. `outcome` reports `refused`, `failed`, `partial`, `applied` or `unchanged`. With `partial` some changes succeeded. With `code: verification_failed` the host matches the files but final checks failed or were unavailable. Inspect `planned`, `made`, `failed`, `unattempted`, optional `remaining` and `checks`. For attempted changes that failed, inspect `failures[]` for `kind`, `scope` and optional `zone` and `app`. A failed group of Caddy changes uses `proxy-batch` and an app that failed to start with a zone manager uses `zone-not-up`. Native errors remain on stderr. A successful reconciliation can still fail its final checks. |
 | `hive restart --app notes --json` | `app`, `zone`, `ok` and `outcome`. Observations include `state` and, if present, `health`. A running app can still have `starting` health. Recheck after interruption. |
 | `hive release update --app notes --json` | Owner release result. Only `updated` and `up_to_date` succeed. Check `rejected`, `failed`, `refused` or `unknown` before proceeding. |

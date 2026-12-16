@@ -1,10 +1,8 @@
 package backup
 
 import (
-	"bytes"
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -34,8 +32,6 @@ type builder struct {
 	scope    Scope
 	problems []problem
 	mounts   []Mount
-	// coordinated zones have zones/<zone>/backup.sh.
-	coordinated map[string]bool
 }
 
 // Build classifies the storage of the whole host from local facts only and
@@ -43,42 +39,52 @@ type builder struct {
 // already compared (Compare and CompareViews), and status complete. Build
 // reads no data and runs nothing.
 func Build(cfg *config.Config, declared look.Storage, live look.LiveStorage, status look.Status, scope Scope) Plan {
-	p := Plan{Scope: scope, Apps: []App{}, Mounts: []Mount{}, Jobs: []Job{}, Problems: []string{}}
+	p := Plan{Scope: scope, Apps: []App{}, Mounts: []Mount{}, Stores: []Store{}, Stops: []Stop{}, Problems: []string{}}
 	if cfg == nil {
 		p.Problems = append(p.Problems, "No valid configuration. Fix the problems that hive validate reports, then plan again.")
 		return p
 	}
-	b := &builder{cfg: cfg, scope: scope, coordinated: map[string]bool{}}
+	b := &builder{cfg: cfg, scope: scope}
 	p.ConfigSHA256 = cfg.BackupDigest()
 	b.checkScope()
-	b.collectMounts(declared)
+	b.collectMounts(declared, false)
 	b.checkPolicies()
 	b.checkVolumes(live)
 	b.checkViews(live)
 	b.checkNesting()
-	jobs := b.jobs()
-	apps := b.apps(status, jobs)
+	apps := b.apps(status)
+	stores := b.stores()
 
 	for _, a := range apps {
 		if b.selected(a.Zone, a.Name) {
 			p.Apps = append(p.Apps, a)
 		}
 	}
+	linked := map[string]bool{}
 	for _, m := range b.mounts {
 		if m.App != "" && b.selected(m.Zone, m.App) || m.App == "" && b.scope.App == "" && b.selected(m.Zone, "") {
 			p.Mounts = append(p.Mounts, m)
+			if m.Store != "" {
+				linked[m.Store] = true
+			}
 		}
 	}
-	for _, j := range jobs {
-		if j.App != "" && b.selected(j.Zone, j.App) || j.App == "" && b.scope.App == "" && b.selected(j.Zone, "") {
-			p.Jobs = append(p.Jobs, j)
-		}
+	for _, id := range slices.Sorted(maps.Keys(linked)) {
+		p.Stores = append(p.Stores, stores[id])
 	}
+	var late []string
+	p.Stops, late = b.stops(p.Mounts, apps)
 	seen := map[string]bool{}
 	for _, pr := range b.problems {
 		if b.relevant(pr) && !seen[pr.text] {
 			seen[pr.text] = true
 			p.Problems = append(p.Problems, pr.text)
+		}
+	}
+	for _, text := range late {
+		if !seen[text] {
+			seen[text] = true
+			p.Problems = append(p.Problems, text)
 		}
 	}
 	return p
@@ -137,9 +143,6 @@ func appNames(z *config.Zone) []string {
 }
 
 func (b *builder) checkScope() {
-	for _, z := range b.cfg.Zones {
-		b.coordinated[z.Name] = z.Hooks.Prepare != nil
-	}
 	s := b.scope
 	switch {
 	case s.App != "" && s.Zone != "":
@@ -149,9 +152,6 @@ func (b *builder) checkScope() {
 	case s.App != "":
 		for _, z := range b.cfg.Zones {
 			if slices.ContainsFunc(z.Apps, func(a config.App) bool { return a.Name == s.App }) {
-				if b.coordinated[z.Name] {
-					b.appProblem(z.Name, s.App, "zone %s exports all its apps together with zones/%s/backup.sh. Use --zone %s.", z.Name, z.Name, z.Name)
-				}
 				return
 			}
 		}
@@ -161,9 +161,9 @@ func (b *builder) checkScope() {
 
 // collectMounts pairs each declared inventory row with its config line, in
 // the order of InspectStorage: Volume= then Mount= lines, then unused
-// shared folders.
-func (b *builder) collectMounts(declared look.Storage) {
-	if declared.Offline || declared.App != "" || declared.Zone != "" {
+// shared folders. Only ConfigStores accepts an offline inventory.
+func (b *builder) collectMounts(declared look.Storage, offline bool) {
+	if declared.Offline && !offline || declared.App != "" || declared.Zone != "" {
 		b.hostProblem("The declared storage inventory is filtered or offline. Plan from the installed configuration of the whole host.")
 		return
 	}
@@ -193,7 +193,7 @@ func (b *builder) collectMounts(declared look.Storage) {
 			}
 			for i, f := range unused {
 				row := r[len(a.Volumes)+i]
-				b.mounts = append(b.mounts, Mount{Zone: z.Name, App: a.Name, Kind: look.VolumeShared, Key: "folder:" + f.Name,
+				b.mounts = append(b.mounts, Mount{Zone: z.Name, App: a.Name, Kind: look.VolumeShared, Key: config.BackupFolderPrefix + f.Name,
 					Name: f.Name, Path: row.Path, View: row.View, Access: "unused"})
 			}
 		}
@@ -208,21 +208,18 @@ func (b *builder) addMount(a *config.App, v config.Volume, row look.StorageMount
 	m.Access, m.Chown = access(v.Options, row.Kind)
 	switch row.Kind {
 	case config.VolumeNamed:
-		m.Key = row.Name
+		// Podman resolves the name in the zone's namespace at copy time.
+		// Its private storage path is neither an input nor a destination.
+		m.Key, m.Path = row.Name, ""
 	case config.VolumeBind:
 		if path.Clean(row.Path) == config.SocketDir {
 			m.Policy, m.Access = PolicyRuntime, "ro"
-		} else if rest, ok := strings.CutPrefix(path.Clean(row.Path), plan.HomesDir+"/"); ok && strings.Contains(rest+"/", "/.local/share/containers/") {
-			// Podman's own storage of a zone: a volume, or image layers.
-			b.appProblem(a.Zone, a.Name, "the bind mount %s at %s reaches into Podman's storage of a zone, which Hive cannot classify. Mount the named volume itself (Volume=NAME:%s) instead.",
-				row.Path, row.Target, row.Target)
-			m.Key = "bind:" + row.Target
 		} else {
-			m.Key = "bind:" + row.Target
+			m.Key = config.BackupBindPrefix + row.Target
 		}
 	case look.VolumeShared:
 		m.Name = path.Base(row.View)
-		m.Key = "folder:" + m.Name
+		m.Key = config.BackupFolderPrefix + m.Name
 	default:
 		what := map[string]string{
 			config.VolumeAnonymous: "an anonymous volume at " + row.Target,
@@ -271,8 +268,17 @@ func access(options, kind string) (string, bool) {
 
 func hiveConf(zone, app string) string { return "zones/" + zone + "/" + app + "/hive.conf" }
 
-func validPolicy(p string) bool {
-	return p == PolicyFiles || p == PolicyScript || p == PolicyDisposable
+// allowed reports whether a store of kind may have policy: Hive copies
+// named volumes and shared folders cold, but never a plain bind mount; a
+// retained volume (no app) is kept cold or left out, since no app runs.
+func allowed(m Mount, policy string) bool {
+	switch {
+	case policy == PolicyDisposable || policy == PolicyCold && m.Kind != config.VolumeBind:
+		return true
+	case policy == PolicyFiles:
+		return m.App != "" || m.Kind != config.VolumeNamed
+	}
+	return false
 }
 
 // identity groups mounts of the same data: a named volume per zone, a host
@@ -304,11 +310,17 @@ func (b *builder) checkPolicies() {
 		a := b.app(m.Zone, m.App)
 		policy, ok := a.Backup[m.Key]
 		switch {
+		case !ok && m.Kind == config.VolumeNamed:
+			// An ordinary named volume: copied while its zone is stopped.
+			m.Policy = PolicyCold
+		case !ok && m.Kind == look.VolumeShared:
+			b.appProblem(m.Zone, m.App, "no backup policy for %s. Add one line under [backup] in %s: %q to copy it while the zone is stopped, %q when the external backup captures %s at its place (never for a live database), or %q to leave it out.",
+				describe(*m), hiveConf(m.Zone, m.App), m.Key+" = cold", m.Key+" = files", m.Path, m.Key+" = disposable")
 		case !ok:
-			b.appProblem(m.Zone, m.App, "no backup policy for %s. Add one line under [backup] in %s: %q when backup.sh exports it (the safe choice for a live database), %q when the external backup can copy %s as files, or %q to leave it out.",
-				describe(*m), hiveConf(m.Zone, m.App), m.Key+" = script", m.Key+" = files", m.Path, m.Key+" = disposable")
-		case !validPolicy(policy):
-			b.appProblem(m.Zone, m.App, "[backup] %s = %q is not a policy. Use files, script or disposable.", m.Key, policy)
+			b.appProblem(m.Zone, m.App, "no backup policy for %s. Add one line under [backup] in %s: %q when the external backup captures %s at its place (never for a live database), or %q to leave it out. Hive copies a named volume itself: mount one (Volume=NAME:%s) for data it should stop and copy.",
+				describe(*m), hiveConf(m.Zone, m.App), m.Key+" = files", m.Path, m.Key+" = disposable", m.Target)
+		case !allowed(*m, policy):
+			b.appProblem(m.Zone, m.App, "[backup] %s = %q is not allowed for %s. Use files or disposable for a bind mount; cold, files or disposable otherwise.", m.Key, policy, describe(*m))
 		default:
 			m.Policy = policy
 		}
@@ -320,7 +332,7 @@ func (b *builder) checkPolicies() {
 					continue
 				}
 				hint := "Remove it, or name a mount of the app: a named volume, folder:NAME or bind:/container/target."
-				if k == "bind:"+config.SocketDir {
+				if k == config.BackupBindPrefix+config.SocketDir {
 					hint = "The Hive socket holds nothing to back up. Remove the line."
 				}
 				b.appProblem(z.Name, a.Name, "[backup] %s in %s matches no mount. %s", k, hiveConf(z.Name, a.Name), hint)
@@ -328,7 +340,8 @@ func (b *builder) checkPolicies() {
 		}
 	}
 
-	// Shared data needs one policy, and one export.
+	// Shared data needs one policy. A cold store is copied while its zone
+	// is stopped, one zone at a time, so its users share one zone.
 	groups := map[string][]int{}
 	for i, m := range b.mounts {
 		if id := identity(m); id != "" {
@@ -364,30 +377,36 @@ func (b *builder) checkPolicies() {
 		for _, u := range users {
 			apps = append(apps, u[strings.Index(u, "/")+1:])
 		}
-		zone := zones[0]
 		switch {
 		case len(policies) > 1:
-			b.sharedProblem(zones, apps, "%s is shared by %s with different policies (%s). Give it the same policy in each app's [backup].",
+			b.sharedProblem(zones, apps, "%s is shared by %s with different policies (%s). Give it the same policy in each app's [backup]; a named volume without a line is cold.",
 				id, strings.Join(users, ", "), strings.Join(policies, ", "))
-		case len(policies) == 1 && policies[0] == PolicyScript && len(zones) > 1:
-			b.sharedProblem(zones, apps, "%s is shared across zones by %s and would be exported more than once. Use files for it.",
+		case len(policies) == 1 && policies[0] == PolicyCold && len(zones) > 1:
+			b.sharedProblem(zones, apps, "%s is shared across zones by %s, but a cold copy stops one zone at a time. Use files for it, or keep its users in one zone.",
 				id, strings.Join(users, ", "))
-		case len(policies) == 1 && policies[0] == PolicyScript && !b.coordinated[zone]:
-			b.sharedProblem(zones, apps, "%s is shared by %s and would be exported once per app. Export it once with zones/%s/backup.sh instead of per-app scripts.",
-				id, strings.Join(users, ", "), zone)
 		}
 	}
 }
 
 // checkNesting refuses a source inside another one of a different policy:
-// the external backup would copy data meant to be exported or left out, or
-// an exclusion would drop data meant to be copied. Nested sources of one
-// policy are compatible, and so are unrelated ones.
+// the external backup would copy data meant to be copied cold or left out,
+// or an exclusion would drop data meant to be copied. It refuses nested
+// cold sources too: each is copied and restored whole. Nested sources of
+// files or disposable are compatible, and so are unrelated ones.
 func (b *builder) checkNesting() {
-	for i, outer := range b.mounts {
+	for i, first := range b.mounts {
+		if first.Kind == config.VolumeBind || first.Kind == look.VolumeShared {
+			// Never rely on a particular Podman storage layout to decide
+			// which parts of a zone home can be copied independently.
+			p := path.Clean(first.Path)
+			if p == "/" || p == plan.HomesDir || strings.HasPrefix(p, plan.HomesDir+"/") || strings.HasPrefix(plan.HomesDir, p+"/") {
+				b.appProblem(first.Zone, first.App, "%s reaches into Podman's storage of a zone. Use a named volume or a folder outside the zone homes.", describe(first))
+			}
+		}
 		for _, inner := range b.mounts[i+1:] {
+			outer := first
 			if outer.Policy == "" || inner.Policy == "" || outer.Policy == PolicyRuntime || inner.Policy == PolicyRuntime ||
-				outer.Path == "" || inner.Path == "" || outer.Policy == inner.Policy {
+				outer.Path == "" || inner.Path == "" || outer.Policy == inner.Policy && outer.Policy != PolicyCold {
 				continue
 			}
 			o, n := path.Clean(outer.Path), path.Clean(inner.Path)
@@ -404,8 +423,12 @@ func (b *builder) checkNesting() {
 					apps = append(apps, m.App)
 				}
 			}
-			b.sharedProblem(slices.Compact(zones), apps, "%s (%s, %s) lies inside %s (%s, %s). Give both the same policy, or mount sources that do not overlap.",
-				n, owner(inner), inner.Policy, o, owner(outer), outer.Policy)
+			advice := "Give both the same policy, or mount sources that do not overlap."
+			if inner.Policy == outer.Policy {
+				advice = "A cold source is copied and restored whole: mount sources that do not overlap."
+			}
+			b.sharedProblem(slices.Compact(zones), apps, "%s (%s, %s) lies inside %s (%s, %s). %s",
+				n, owner(inner), inner.Policy, o, owner(outer), outer.Policy, advice)
 		}
 	}
 }
@@ -574,19 +597,16 @@ func (b *builder) chownComparison(zone string, v look.LiveVolume) string {
 
 func (b *builder) retained(z *config.Zone, v look.LiveVolume, users []string) {
 	file := "zones/" + z.Name + "/backup.conf"
-	m := Mount{Zone: z.Name, Kind: config.VolumeNamed, Key: v.Name, Name: v.Name, Path: volumePath(z.Name, v.Name, b.mounts), Access: "none", Live: v.Comparison}
+	m := Mount{Zone: z.Name, Kind: config.VolumeNamed, Key: v.Name, Name: v.Name, Access: "none", Live: v.Comparison}
 	policy, ok := z.Retained[v.Name]
 	switch {
 	case !ok:
-		b.zoneProblem(z.Name, users, "Zone %s keeps volume %s that no app declares. Declare it in the app that owns it, or classify it under [retained] in %s: %q when its files can be copied as they are (no running database uses it), or %q to leave it out.",
-			z.Name, v.Name, file, v.Name+" = files", v.Name+" = disposable")
-	case policy != PolicyFiles && policy != PolicyDisposable:
-		b.zoneProblem(z.Name, users, "[retained] %s = %q in %s is not allowed. Use files or disposable.", v.Name, policy, file)
+		b.zoneProblem(z.Name, users, "Zone %s keeps volume %s that no app declares. Declare it in the app that owns it, or acknowledge it under [retained] in %s: %q to keep its data, or %q to leave it out.",
+			z.Name, v.Name, file, v.Name+" = cold", v.Name+" = disposable")
+	case !allowed(m, policy):
+		b.zoneProblem(z.Name, users, "[retained] %s = %q in %s is not allowed. Use cold or disposable.", v.Name, policy, file)
 	default:
 		m.Policy = policy
-		if policy == PolicyFiles && m.Path == "" {
-			b.zoneProblem(z.Name, users, "Hive cannot tell where volume %s/%s keeps its files: the declared volumes of zone %s are not in its home. Review hive storage --live.", z.Name, v.Name, z.Name)
-		}
 	}
 	if len(v.References) > 0 {
 		var containers []string
@@ -597,20 +617,6 @@ func (b *builder) retained(z *config.Zone, v look.LiveVolume, users []string) {
 			z.Name, v.Name, strings.Join(slices.Compact(containers), ", "), z.Name)
 	}
 	b.mounts = append(b.mounts, m)
-}
-
-// volumePath is where a retained volume lives, by the convention that
-// places every declared volume (plan.Zone.VolumePath in the zone's home).
-// It is empty when a declared volume of the zone disagrees, so that a
-// files policy never points the external backup at a guessed path.
-func volumePath(zone, name string, mounts []Mount) string {
-	z := plan.Zone{Name: zone, Home: plan.Dir{Path: plan.HomesDir + "/" + zone}}
-	for _, m := range mounts {
-		if m.Zone == zone && m.Kind == config.VolumeNamed && m.App != "" && m.Path != z.VolumePath(m.Name) {
-			return ""
-		}
-	}
-	return z.VolumePath(name)
 }
 
 // checkViews reads the views from the configuration, not from the
@@ -677,87 +683,9 @@ func (b *builder) checkViews(live look.LiveStorage) {
 	}
 }
 
-func digest(data []byte) string {
-	if data == nil {
-		return ""
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
-}
-
-// emptyHooks names the scripts that exist but hold nothing to run.
-func emptyHooks(h config.BackupHooks) []string {
-	var names []string
-	if h.Prepare != nil && len(bytes.TrimSpace(h.Prepare)) == 0 {
-		names = append(names, "backup.sh")
-	}
-	if h.Verify != nil && len(bytes.TrimSpace(h.Verify)) == 0 {
-		names = append(names, "verify.sh")
-	}
-	return names
-}
-
-func (b *builder) jobs() []Job {
-	var jobs []Job
-	for _, z := range b.cfg.Zones {
-		all := appNames(&z)
-		zoneFile := "zones/" + z.Name + "/"
-		if z.Hooks.Verify != nil && z.Hooks.Prepare == nil {
-			b.zoneProblem(z.Name, all, "%sverify.sh has no %sbackup.sh to verify. Add backup.sh or remove verify.sh.", zoneFile, zoneFile)
-		}
-		for _, name := range emptyHooks(z.Hooks) {
-			b.zoneProblem(z.Name, all, "%s%s is empty. Write it, or remove the file.", zoneFile, name)
-		}
-		zoneJob := Job{Zone: z.Name, Apps: []string{}, Keys: []string{}, Prepare: z.Hooks.Prepare, Verify: z.Hooks.Verify,
-			PrepareSHA256: digest(z.Hooks.Prepare), VerifySHA256: digest(z.Hooks.Verify)}
-		for _, a := range z.Apps {
-			appFile := zoneFile + a.Name + "/"
-			var keys []string
-			for _, m := range b.mounts {
-				if m.Zone == z.Name && m.App == a.Name && m.Policy == PolicyScript && !slices.Contains(keys, a.Name+":"+m.Key) {
-					keys = append(keys, a.Name+":"+m.Key)
-				}
-			}
-			h := a.Hooks
-			for _, name := range emptyHooks(h) {
-				b.appProblem(z.Name, a.Name, "%s%s is empty. Write it, or remove the file.", appFile, name)
-			}
-			if h.Verify != nil && h.Prepare == nil {
-				b.appProblem(z.Name, a.Name, "%sverify.sh has no %sbackup.sh to verify. Add backup.sh or remove verify.sh.", appFile, appFile)
-			}
-			switch {
-			case b.coordinated[z.Name]:
-				if h.Prepare != nil || h.Verify != nil {
-					b.zoneProblem(z.Name, all, "Both %sbackup.sh and scripts in %s exist. Keep one: the zone script exports every app of the zone once.", zoneFile, appFile)
-				}
-				if len(keys) > 0 {
-					zoneJob.Apps = append(zoneJob.Apps, a.Name)
-					zoneJob.Keys = append(zoneJob.Keys, keys...)
-				}
-			case len(keys) > 0 && h.Prepare == nil:
-				b.appProblem(z.Name, a.Name, "%s use script but %sbackup.sh does not exist. Add an export script, or change the policy.", strings.Join(keys, ", "), appFile)
-			case len(keys) == 0 && h.Prepare != nil:
-				b.appProblem(z.Name, a.Name, "%sbackup.sh exists but no [backup] entry uses script. Remove the script, or set script on the data it exports.", appFile)
-			case len(keys) > 0:
-				jobs = append(jobs, Job{Zone: z.Name, App: a.Name, Apps: []string{a.Name}, Keys: keys, Prepare: h.Prepare, Verify: h.Verify,
-					PrepareSHA256: digest(h.Prepare), VerifySHA256: digest(h.Verify)})
-			}
-		}
-		if b.coordinated[z.Name] {
-			if len(zoneJob.Apps) == 0 {
-				b.zoneProblem(z.Name, all, "%sbackup.sh exists but no app of zone %s has script data. Remove the script, or set script on the data it exports.", zoneFile, z.Name)
-			} else {
-				jobs = append(jobs, zoneJob)
-			}
-		}
-	}
-	slices.SortStableFunc(jobs, func(x, y Job) int { return cmp.Or(cmp.Compare(x.Zone, y.Zone), cmp.Compare(x.App, y.App)) })
-	return jobs
-}
-
 // apps records identities and refuses stale, missing or changing
 // deployments.
-func (b *builder) apps(status look.Status, jobs []Job) []App {
+func (b *builder) apps(status look.Status) []App {
 	if status.App != "" || status.Zone != "" {
 		b.hostProblem("The status is filtered. Plan from the status of the whole host.")
 	}
@@ -795,31 +723,40 @@ func (b *builder) apps(status look.Status, jobs []Job) []App {
 				}
 			}
 		}
+		bound := map[string]string{}
 		for _, a := range z.Apps {
 			r := App{Zone: z.Name, Name: a.Name, Image: a.Image, Network: a.Network, Secrets: slices.Clone(a.Secrets),
-				PinnedDigest: pinnedDigest(a), ImageArchiveRequired: true}
+				PinnedDigest: pinnedDigest(a)}
 			if len(a.Folders) > 0 {
 				r.User = fmt.Sprintf("%d:%d", a.As.UID, a.As.GID)
 			} else if user, group, ok := a.ContainerUser(); ok {
 				r.User, r.Group = user, group
-			}
-			scripted := false
-			for _, j := range jobs {
-				if j.Zone == z.Name && slices.Contains(j.Apps, a.Name) {
-					scripted = true
-					r.Job = "app"
-					if j.App == "" {
-						r.Job = "zone"
-					}
-				}
 			}
 			if sz != nil {
 				r.ZoneUser, r.ZoneUID = sz.User, sz.UID
 				if i := slices.IndexFunc(sz.Apps, func(s look.App) bool { return s.Name == a.Name }); i < 0 {
 					b.appProblem(z.Name, a.Name, "absent from the status. Check hive status --app %s.", a.Name)
 				} else if sz.State == look.ZoneRunning {
-					b.status(&r, sz.Apps[i], scripted)
-					r.ImageArchiveRequired = !fetchable(a, r, sz.Apps[i].Release)
+					b.status(&r, sz.Apps[i])
+				}
+			}
+			if !a.Policy.Valid() {
+				if _, err := config.OfflineImage(a.Container); err != nil {
+					b.appProblem(z.Name, a.Name, "%s.", err)
+				} else if r.ImageID != "" {
+					names, err := ImageNames(a.Image, r.RunningImage, r.ImageID)
+					if err != nil {
+						b.appProblem(z.Name, a.Name, "%s.", err)
+					}
+					for _, name := range append(names.Tags, names.Digest) {
+						if name == "" {
+							continue
+						}
+						if prev := bound[name]; prev != "" && prev != r.ImageID {
+							b.appProblem(z.Name, a.Name, "%s would name two different images after a restore.", name)
+						}
+						bound[name] = r.ImageID
+					}
 				}
 			}
 			out = append(out, r)
@@ -828,13 +765,19 @@ func (b *builder) apps(status look.Status, jobs []Job) []App {
 	return out
 }
 
-func (b *builder) status(r *App, s look.App, scripted bool) {
+func (b *builder) status(r *App, s look.App) {
 	r.State, r.RunningImage, r.ImageID, r.Version = s.State, s.Image, s.ImageID, s.Version
+	if recovery.ValidImageID(r.Image) {
+		// Podman may report any of the tags of an image started by ID.
+		// These aliases can change when a peer starts from that same ID.
+		r.RunningImage = s.ImageID
+	}
 	if c := s.Container; c != nil {
 		r.ContainerID, r.StartedAt = c.ID, c.StartedAt
 	}
 	if rel := s.Release; rel != nil {
 		r.ReleaseDigest, r.LocalImage = rel.VerifiedDigest, rel.Local
+		r.PreviousImageID = rel.PreviousImageID
 		if rel.Pending || rel.InProgress || rel.RecoveryRequired || rel.Problem != "" {
 			b.appProblem(r.Zone, r.Name, "%s Back up after the release settles. Check hive release status --app %s.", rel.Description(), r.Name)
 		}
@@ -846,27 +789,20 @@ func (b *builder) status(r *App, s look.App, scripted bool) {
 		b.appProblem(r.Zone, r.Name, "has no container. Start it with hive apply --app %s, then plan again.", r.Name)
 	case r.ImageID == "":
 		b.appProblem(r.Zone, r.Name, "the image of its container is unknown, so a restore could not use the same one. Check hive status --app %s, then plan again.", r.Name)
-	case scripted && !s.Up():
-		b.appProblem(r.Zone, r.Name, "is %s, but its export needs it running. Check hive status --app %s.", s.State, r.Name)
+	case (s.State == look.Stopped || s.State == look.Failed) && !CleanStop(s) && slices.ContainsFunc(b.mounts, func(m Mount) bool {
+		return m.Zone == r.Zone && m.App == r.Name && m.Policy == PolicyCold
+	}):
+		b.appProblem(r.Zone, r.Name, "a cold copy needs a clean stop. Check hive status --app %s and bring it back up before backing up.", r.Name)
 	}
 }
 
-// pinRef is an immutable registry reference: a registry host (with a
-// dot or a port), a repository, an optional tag and a sha256 digest.
-// Podman runs registry/repo:tag@sha256:... as registry/repo@sha256:..., so
-// only the repository and digest identify the image. A short name, a
-// localhost build, a bad tag or digest, or an image ID is not one.
-var pinRef = regexp.MustCompile(`^([a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?)((?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)+)(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@(sha256:[0-9a-f]{64})$`)
-
-// immutable splits ref into its registry repository and digest, dropping
-// only a valid tag. ok is false unless ref is a fully qualified reference
-// to a registry other than localhost's local store.
-func immutable(ref string) (repo, digest string, ok bool) {
-	m := pinRef.FindStringSubmatch(ref)
-	if len(ref) > 512 || m == nil || !strings.ContainsAny(m[1], ".:") {
-		return "", "", false
-	}
-	return m[1] + m[2], m[3], true
+// CleanStop is the shutdown evidence required of a cold writer, whether
+// it was already down or was stopped as part of this capture. Systemd
+// can report a failed unit as stopped after a manual SIGTERM.
+func CleanStop(a look.App) bool {
+	u, c := a.Systemd, a.Container
+	return a.State == look.Stopped && u.Active == "inactive" && u.Result == "success" && u.ExitStatus == 0 &&
+		(c == nil || (c.State == "exited" || c.State == "stopped") && c.ExitCode == 0)
 }
 
 // pinnedDigest is the digest of the app's declared registry pin, or "".
@@ -875,25 +811,347 @@ func pinnedDigest(a config.App) string {
 	if a.Policy.Valid() {
 		return ""
 	}
-	_, d, _ := immutable(a.Image)
-	return d
+	r, ok := qualified(a.Image)
+	if !ok || strings.HasPrefix(r.name, "localhost/") {
+		return ""
+	}
+	return r.digest
 }
 
-// fetchable reports whether the running image is proven to be an
-// immutable registry reference. A managed release must be settled, from a
-// registry source, with a valid verified digest: its running boot tag says
-// nothing on its own. A pin must run from the declared repository and
-// digest, with or without its tag. An image ID is never a registry digest.
-func fetchable(a config.App, r App, rel *look.Release) bool {
-	if r.ImageID == "" || r.ContainerID == "" {
+// storeKey is the store ID that a mount would give its data alone, with
+// the kind and name it is made of; all "" for a mount that holds no store.
+func storeKey(m Mount) (id, kind, name string) {
+	switch {
+	case m.Policy == PolicyRuntime:
+		return "", "", ""
+	case m.Kind == config.VolumeNamed && m.Name != "":
+		kind, name = StoreVolume, m.Name
+	case m.Kind == look.VolumeShared && m.Name != "" && m.App != "":
+		kind, name = StoreShared, m.Name
+	case m.Kind == config.VolumeBind && m.App != "" && strings.HasPrefix(m.Target, "/") && len(m.Target) > 1:
+		kind, name = StoreBind, m.App+"/"+m.Target[1:]
+	default:
+		return "", "", ""
+	}
+	return m.Zone + "/" + kind + "/" + name, kind, name
+}
+
+// stores gives every classified mount its store and returns the stores of
+// the whole host by ID. Mounts of one data share a store, named by the
+// smallest of their keys. Data whose users disagree on its policy has no
+// store: that is a problem already.
+func (b *builder) stores() map[string]Store {
+	groups := map[string][]int{}
+	for i, m := range b.mounts {
+		if id, _, _ := storeKey(m); id != "" && m.Policy != "" && identity(m) != "" {
+			groups[identity(m)] = append(groups[identity(m)], i)
+		}
+	}
+	out := map[string]Store{}
+	sources := map[string]string{}
+	for _, data := range slices.Sorted(maps.Keys(groups)) {
+		members := groups[data]
+		best, policy := members[0], b.mounts[members[0]].Policy
+		id, kind, name := storeKey(b.mounts[best])
+		agree := true
+		for _, i := range members {
+			agree = agree && b.mounts[i].Policy == policy
+			if other, k, n := storeKey(b.mounts[i]); other < id {
+				best, id, kind, name = i, other, k, n
+			}
+		}
+		if !agree {
+			continue
+		}
+		m := b.mounts[best]
+		if other, taken := sources[id]; taken {
+			var zones, apps []string
+			for _, i := range members {
+				zones, apps = append(zones, b.mounts[i].Zone), append(apps, b.mounts[i].App)
+			}
+			b.sharedProblem(slices.Compact(slices.Sorted(slices.Values(zones))), apps,
+				"The store %s would name both %s and %s. Give the shared folders of one zone different names for different folders.", id, other, data)
+			continue
+		}
+		sources[id] = data
+		st := Store{ID: id, Zone: m.Zone, Kind: kind, Name: name, Policy: policy}
+		if kind != StoreVolume {
+			st.Path = path.Clean(m.Path)
+			st.External = policy == PolicyFiles
+		}
+		out[id] = st
+		for _, i := range members {
+			b.mounts[i].Store = id
+		}
+	}
+	return out
+}
+
+// active reports whether the app runs, and so is stopped by a cold copy
+// and started again after it. A stopped or failed app stays as it is.
+func active(a App) bool { return a.State == look.Running }
+
+// stops lists the zones that a capture of mounts stops: each zone where an
+// app mounts a cold store, with every active app of the zone. apps are the
+// apps of the whole host, since a scoped plan stops apps out of its scope
+// too: that is refused. The problems returned concern the selection only.
+func (b *builder) stops(mounts []Mount, apps []App) ([]Stop, []string) {
+	cold := map[string]bool{}
+	for _, m := range mounts {
+		if m.App != "" && m.Policy == PolicyCold {
+			cold[m.Zone] = true
+		}
+	}
+	out, problems := []Stop{}, []string{}
+	for _, zone := range slices.Sorted(maps.Keys(cold)) {
+		names, unsettled := []string{}, []string{}
+		for _, a := range apps {
+			switch {
+			case a.Zone != zone:
+			case active(a):
+				names = append(names, a.Name)
+			case a.State != "" && a.State != look.Stopped && a.State != look.Failed && a.State != look.Missing:
+				unsettled = append(unsettled, a.Name+" is "+a.State)
+			}
+		}
+		slices.Sort(names)
+		if len(unsettled) > 0 {
+			problems = append(problems, fmt.Sprintf("A cold copy stops zone %s, but %s. Back up once it settles. Check hive status --zone %s.",
+				zone, strings.Join(unsettled, ", "), zone))
+		}
+		if len(names) == 0 {
+			continue
+		}
+		if b.scope.App != "" && !slices.Equal(names, []string{b.scope.App}) {
+			problems = append(problems, fmt.Sprintf("%s/%s: a cold copy of its data stops every active app of zone %s (%s). Use --zone %s to back them up together.",
+				zone, b.scope.App, zone, strings.Join(names, ", "), zone))
+		}
+		out = append(out, Stop{Zone: zone, Apps: names})
+	}
+	return out, problems
+}
+
+// ConfigStores lists the stores of the whole host from a valid
+// configuration and its unfiltered declared inventory (offline or not)
+// alone: for a restore on a machine whose live state is gone. For a
+// configuration whose full-host plan has no problems, it gives exactly
+// that plan's stores. It reads nothing on the machine and refuses whatever
+// such a plan would refuse from the configuration alone.
+func ConfigStores(cfg *config.Config, declared look.Storage) ([]Store, error) {
+	if cfg == nil {
+		return nil, errors.New("no valid configuration")
+	}
+	b := &builder{cfg: cfg}
+	b.collectMounts(declared, true)
+	b.checkPolicies()
+	for _, z := range cfg.Zones {
+		for _, name := range slices.Sorted(maps.Keys(z.Retained)) {
+			file := "zones/" + z.Name + "/backup.conf"
+			if slices.ContainsFunc(b.mounts, func(m Mount) bool { return m.Zone == z.Name && m.Kind == config.VolumeNamed && m.Name == name }) {
+				b.zoneProblem(z.Name, nil, "[retained] %s in %s names a volume that an app declares. Move its policy to that app's [backup] and remove the line.", name, file)
+				continue
+			}
+			m := Mount{Zone: z.Name, Kind: config.VolumeNamed, Key: name, Name: name, Access: "none"}
+			if policy := z.Retained[name]; allowed(m, policy) {
+				m.Policy = policy
+			} else {
+				b.zoneProblem(z.Name, nil, "[retained] %s = %q in %s is not allowed. Use cold or disposable.", name, policy, file)
+			}
+			b.mounts = append(b.mounts, m)
+		}
+	}
+	b.checkNesting()
+	stores := b.stores()
+	var texts []string
+	for _, pr := range b.problems {
+		if !slices.Contains(texts, pr.text) {
+			texts = append(texts, pr.text)
+		}
+	}
+	if len(texts) > 0 {
+		return nil, errors.New(strings.Join(texts, "\n"))
+	}
+	out := []Store{}
+	for _, id := range slices.Sorted(maps.Keys(stores)) {
+		out = append(out, stores[id])
+	}
+	return out, nil
+}
+
+// ValidateStores checks, from the plan alone, that its stores and stops
+// are exactly what its mounts, apps and scope call for: every classified
+// mount links one well-formed store of its policy and data, each store is
+// listed once and used, and the zones with cold data stop exactly their
+// active apps. It is for a plan without problems, such as a manifest's,
+// and needs no configuration or machine.
+func ValidateStores(p Plan) error {
+	s := p.Scope
+	if s.App != "" && s.Zone != "" {
+		return errors.New("the scope names both an app and a zone")
+	}
+	inScope := func(zone, app string) bool {
+		switch {
+		case s.App != "":
+			return app == s.App
+		case s.Zone != "":
+			return zone == s.Zone
+		}
+		return true
+	}
+	apps := map[string]bool{}
+	for _, a := range p.Apps {
+		key := a.Zone + "/" + a.Name
+		switch {
+		case a.Zone == "" || a.Name == "":
+			return fmt.Errorf("app %q has no zone or name", key)
+		case apps[key]:
+			return fmt.Errorf("app %s is listed twice", key)
+		case !inScope(a.Zone, a.Name):
+			return fmt.Errorf("app %s is out of the plan's scope", key)
+		}
+		apps[key] = true
+	}
+
+	stores := map[string]Store{}
+	data := map[string]string{} // the data of each store
+	for i, st := range p.Stores {
+		switch {
+		case i > 0 && p.Stores[i-1].ID >= st.ID:
+			return fmt.Errorf("stores are not sorted by ID, or %s is listed twice", st.ID)
+		case st.Kind != StoreVolume && st.Kind != StoreShared && st.Kind != StoreBind:
+			return fmt.Errorf("store %s has the unknown kind %q", st.ID, st.Kind)
+		case !validStoreName(st.Kind, st.Zone, st.Name) || st.ID != st.Zone+"/"+st.Kind+"/"+st.Name:
+			return fmt.Errorf("store %q is not named ZONE/%s/NAME from its fields", st.ID, st.Kind)
+		case st.Policy != PolicyCold && st.Policy != PolicyFiles && st.Policy != PolicyDisposable:
+			return fmt.Errorf("store %s has the policy %q", st.ID, st.Policy)
+		case st.Kind == StoreBind && st.Policy == PolicyCold:
+			return fmt.Errorf("store %s is a cold bind mount", st.ID)
+		case st.Kind == StoreVolume && st.Path != "":
+			return fmt.Errorf("store %s is a named volume with a host path", st.ID)
+		case st.Kind != StoreVolume && !cleanPath(st.Path):
+			return fmt.Errorf("store %s has no clean host path", st.ID)
+		case st.External != (st.Kind != StoreVolume && st.Policy == PolicyFiles):
+			return fmt.Errorf("store %s is external=%v, but only a host path with policy files is", st.ID, st.External)
+		}
+		d := "volume " + st.Zone + "/" + st.Name
+		if st.Kind != StoreVolume {
+			d = "path " + st.Path
+		}
+		for id, other := range data {
+			if other == d {
+				return fmt.Errorf("stores %s and %s hold the same %s", id, st.ID, d)
+			}
+		}
+		stores[st.ID], data[st.ID] = st, d
+	}
+
+	used := map[string][]Mount{}
+	cold := map[string]bool{}
+	for _, m := range p.Mounts {
+		what := m.Zone + "/" + m.App + " " + cmp.Or(m.Key, m.Target, m.Name)
+		switch {
+		case m.App == "" && (s.App != "" || !inScope(m.Zone, "")) || m.App != "" && !inScope(m.Zone, m.App):
+			return fmt.Errorf("mount %s is out of the plan's scope", what)
+		case m.App != "" && !apps[m.Zone+"/"+m.App]:
+			return fmt.Errorf("mount %s belongs to no app of the plan", what)
+		case m.Kind == config.VolumeNamed && m.Path != "":
+			return fmt.Errorf("volume mount %s has a host path", what)
+		case m.Policy == PolicyRuntime:
+			if m.Kind != config.VolumeBind || path.Clean(m.Path) != config.SocketDir || m.Store != "" {
+				return fmt.Errorf("mount %s is runtime but not the Hive socket alone", what)
+			}
+			continue
+		case m.Policy != PolicyCold && m.Policy != PolicyFiles && m.Policy != PolicyDisposable:
+			return fmt.Errorf("mount %s has the policy %q", what, m.Policy)
+		case !allowed(m, m.Policy):
+			return fmt.Errorf("mount %s may not have the policy %s", what, m.Policy)
+		}
+		id, _, _ := storeKey(m)
+		st, ok := stores[m.Store]
+		switch {
+		case id == "" || identity(m) == "":
+			return fmt.Errorf("mount %s holds no store Hive can name", what)
+		case !ok:
+			return fmt.Errorf("mount %s uses the store %q, which the plan does not list", what, m.Store)
+		case st.Policy != m.Policy:
+			return fmt.Errorf("mount %s is %s but its store %s is %s", what, m.Policy, st.ID, st.Policy)
+		case identity(m) != data[st.ID]:
+			return fmt.Errorf("mount %s does not hold the data of its store %s", what, st.ID)
+		case st.ID > id:
+			return fmt.Errorf("mount %s would name its store %s, not %s", what, id, st.ID)
+		}
+		if m.App != "" && m.Policy == PolicyCold {
+			cold[m.Zone] = true
+		}
+		used[st.ID] = append(used[st.ID], m)
+	}
+	for _, st := range p.Stores {
+		users := used[st.ID]
+		if len(users) == 0 {
+			return fmt.Errorf("no mount uses the store %s", st.ID)
+		}
+		// The smallest key of its users names a store, unless a user out
+		// of the plan's selection may hold it.
+		named, outside := false, false
+		for _, m := range users {
+			id, _, _ := storeKey(m)
+			named = named || id == st.ID
+			for _, u := range m.SharedWith {
+				outside = outside || !apps[u]
+			}
+		}
+		if !named && !outside {
+			return fmt.Errorf("no mount of the plan is named %s", st.ID)
+		}
+	}
+
+	want := []Stop{}
+	for _, zone := range slices.Sorted(maps.Keys(cold)) {
+		names := []string{}
+		for _, a := range p.Apps {
+			if a.Zone == zone && active(a) {
+				names = append(names, a.Name)
+			}
+		}
+		if len(names) > 0 {
+			slices.Sort(names)
+			want = append(want, Stop{Zone: zone, Apps: names})
+		}
+	}
+	if !slices.EqualFunc(want, p.Stops, func(x, y Stop) bool { return x.Zone == y.Zone && slices.Equal(x.Apps, y.Apps) }) {
+		return fmt.Errorf("the plan stops %s, but its cold data needs %s", stopsText(p.Stops), stopsText(want))
+	}
+	return nil
+}
+
+func stopsText(stops []Stop) string {
+	if len(stops) == 0 {
+		return "nothing"
+	}
+	var parts []string
+	for _, st := range stops {
+		parts = append(parts, st.Zone+" ("+strings.Join(st.Apps, ", ")+")")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// storeName is a zone, app, volume or folder name in a store ID.
+var storeName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}$`)
+
+// validStoreName checks the parts of a store ID: a zone, and a volume or
+// folder name, or APP/TARGET for a bind mount.
+func validStoreName(kind, zone, name string) bool {
+	plain := storeName
+	if !plain.MatchString(zone) || name == "" {
 		return false
 	}
-	unsettled := rel != nil && (rel.Local || rel.Pending || rel.InProgress || rel.RecoveryRequired || rel.Problem != "")
-	if a.Policy.Valid() {
-		return rel != nil && !unsettled && recovery.ValidSource(a.Image) && !recovery.ValidLocalSource(a.Image) &&
-			recovery.ValidDigest(rel.VerifiedDigest) && r.ReleaseDigest == rel.VerifiedDigest
+	if kind != StoreBind {
+		return plain.MatchString(name)
 	}
-	repo, d, ok := immutable(a.Image)
-	runRepo, runDigest, running := immutable(r.RunningImage)
-	return ok && running && r.PinnedDigest == d && runRepo == repo && runDigest == d && !unsettled
+	app, target, ok := strings.Cut(name, "/")
+	return ok && plain.MatchString(app) && cleanPath("/"+target)
+}
+
+func cleanPath(p string) bool {
+	return strings.HasPrefix(p, "/") && p != "/" && path.Clean(p) == p && !strings.ContainsAny(p, "\x00\n")
 }

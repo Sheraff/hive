@@ -103,10 +103,12 @@ func ParseSamples(text string) map[string]Sample {
 // Release is reported separately from the live container. Recovery
 // required means a pending decision no longer has a running operation.
 type Release struct {
-	Local            bool            `json:"local,omitempty"` // The source is an owner build and can never be automatic.
+	Pinned           bool            `json:"pinned,omitempty"` // The release record still backs an installed immutable pin.
+	Local            bool            `json:"local,omitempty"`  // The source is an owner build and can never be automatic.
 	Policy           recovery.Policy `json:"policy,omitempty"`
 	VerifiedDigest   string          `json:"verifiedDigest,omitempty"`
 	PreviousDigest   string          `json:"previousDigest,omitempty"`
+	PreviousImageID  string          `json:"previousImageId,omitempty"`
 	Rejected         []string        `json:"rejected,omitempty"`
 	Held             bool            `json:"held"`
 	Pending          bool            `json:"pending"`
@@ -124,7 +126,7 @@ func (r Release) Summary(app string) string {
 // effect there, unlike a pause on a registry image.
 func (r Release) needsAttention() bool {
 	return r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired ||
-		len(r.Rejected) > 0 || !r.Policy.Valid() || r.Held && !r.Local
+		len(r.Rejected) > 0 || !r.Pinned && (!r.Policy.Valid() || r.Held && !r.Local)
 }
 
 // Description reports saved release state without suggesting a command.
@@ -140,6 +142,9 @@ func (r Release) Description() string {
 	}
 	if r.Pending {
 		return "Deployment pending."
+	}
+	if r.Pinned {
+		return "Image pinned. The saved release is still available."
 	}
 	words := "Automatic updates enabled"
 	switch {

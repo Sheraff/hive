@@ -426,7 +426,7 @@ const setupWait = 10 * time.Second
 // setup sets hive up on the machine: "sudo hive setup".
 func setup(env Env, o options, rest []string) int {
 	if len(rest) > 0 {
-		return usage(env, "hive setup takes no argument: hive setup [--owner <user>] [--config <folder>] [--dns \"<addresses>\"] [--memory <amount>] [--change]")
+		return usage(env, "hive setup takes no argument: hive setup [--owner <user>] [--config <folder>] [--dns \"<addresses>\"] [--memory <amount>] [--change] [--recovery]")
 	}
 	if !env.Root {
 		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, "hive setup installs hive on this machine and needs root."), "Run it with sudo:", look.Command(env.Stderr, "sudo hive setup ..."))
@@ -534,7 +534,7 @@ func setup(env Env, o options, rest []string) int {
 	if interactive {
 		look.Section(t, "Installation", "")
 	}
-	err := env.Install(execute.Setup{Settings: wanted, SettingsPath: env.SettingsPath}, func(line string) {
+	err := env.Install(execute.Setup{Settings: wanted, SettingsPath: env.SettingsPath, Recovery: o.recovery}, func(line string) {
 		fmt.Fprintln(env.Stdout, line)
 	})
 	if err != nil {
@@ -558,6 +558,12 @@ func setup(env Env, o options, rest []string) int {
 		} else {
 			fmt.Fprintf(env.Stdout, "%s %s can run hive without sudo, for example: %s\n", look.Good(env.Stdout, "hive's service answers."), wanted.Owner, look.Command(env.Stdout, "hive status"))
 		}
+	}
+	if o.recovery {
+		// The hold, not this advice, keeps the apps stopped.
+		fmt.Fprintln(env.Stdout, look.Prose(env.Stdout, "Recovery is held: no app starts, and Hive refuses changes, until hive recovery release. Keep the machine isolated.", 0))
+		printSuggestions(env.Stdout, append(next, suggestion{"As the owner, check the pinned generation and its receipt. Nothing is changed.", "hive backup restore --input GENERATION --receipt FILE --dry-run"}))
+		return exitDone
 	}
 	if len(next) > 0 {
 		printSuggestions(t, append(next, suggestion{"Review every proposed host and firewall change.", "hive apply --all --dry-run"}))

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,12 +18,15 @@ func TestBackupPolicyAccepted(t *testing.T) {
 		{"no section, no policy", "[folders]\nmusic = /srv/music\n", nil},
 		{"an empty section", "[backup]\n", map[string]string{}},
 		{"every kind of key and class", `[backup]
-# The database is exported by backup.sh.
-db-data = script
+# The database is copied while the zone is stopped.
+db-data = cold
 web_data.1 = files
 folder:music = files
+folder:vault = cold
 bind:/var/cache/app = disposable
-`, map[string]string{"db-data": "script", "web_data.1": "files", "folder:music": "files", "bind:/var/cache/app": "disposable"}},
+bind:/srv/media = files
+`, map[string]string{"db-data": "cold", "web_data.1": "files", "folder:music": "files", "folder:vault": "cold",
+			"bind:/var/cache/app": "disposable", "bind:/srv/media": "files"}},
 		{"spaces and line ends of another system", "  [backup]  \r\n  data=files  \r\n", map[string]string{"data": "files"}},
 		// Under [backup] a hidden folder in the container is only a path.
 		{"a bind under a hidden folder", "[backup]\nbind:/root/.cache = disposable\n", map[string]string{"bind:/root/.cache": "disposable"}},
@@ -42,12 +44,14 @@ func TestBackupPolicyRefused(t *testing.T) {
 		name, content string
 		want          []string
 	}{
-		{"no class", "[backup]\ndata\n", []string{`line 2: write a backup policy as "name = files"`}},
+		{"no class", "[backup]\ndata\n", []string{`line 2: write a backup policy as "name = files", "folder:name = cold"`}},
 		{"an empty class", "[backup]\ndata =\n", []string{`line 2: write a backup policy as`}},
 		{"an empty key", "[backup]\n= files\n", []string{`line 2: write a backup policy as`}},
 		{"an unknown class", "[backup]\ndata = restic\n", []string{`line 2: "restic" is no backup policy.`}},
 		{"a class with a capital", "[backup]\ndata = Files\n", []string{`line 2: "Files" is no backup policy.`}},
-		{"two classes", "[backup]\ndata = files script\n", []string{`line 2: "files script" is no backup policy.`}},
+		{"two classes", "[backup]\ndata = files cold\n", []string{`line 2: "files cold" is no backup policy.`}},
+		{"the former script class", "[backup]\ndata = script\n", []string{`line 2: "script": Hive runs no backup scripts.`}},
+		{"a cold bind", "[backup]\nbind:/srv/data = cold\n", []string{"line 2: bind:/srv/data = cold: Hive does not copy a bind mount itself."}},
 		{"a path to a hook", "[backup]\ndata = /home/ada/dump.sh\n", []string{`line 2: "/home/ada/dump.sh" is no backup policy.`}},
 		{"a command", "[backup]\ndata = script pg_dump\n", []string{`line 2: "script pg_dump" is no backup policy.`}},
 		{"a key twice", "[backup]\ndata = files\ndata = disposable\n", []string{"line 3: data is there twice."}},
@@ -87,8 +91,8 @@ func TestBackupPolicyRefused(t *testing.T) {
 }
 
 func TestBackupConf(t *testing.T) {
-	retained, problems := parseBackupConf([]byte("# Old data, kept on purpose.\n[retained]\nold-data = files\ncache.v1 = disposable\n"))
-	if len(problems) > 0 || !reflect.DeepEqual(retained, map[string]string{"old-data": "files", "cache.v1": "disposable"}) {
+	retained, problems := parseBackupConf([]byte("# Old data, kept on purpose.\n[retained]\nold-data = cold\ncache.v1 = disposable\n"))
+	if len(problems) > 0 || !reflect.DeepEqual(retained, map[string]string{"old-data": "cold", "cache.v1": "disposable"}) {
 		t.Errorf("got %v with %q", retained, problems)
 	}
 	if retained, problems := parseBackupConf([]byte("# nothing yet\n")); retained != nil || len(problems) > 0 {
@@ -105,14 +109,15 @@ func TestBackupConf(t *testing.T) {
 		{"a line before the section", "old = files\n", []string{"line 1: this line is in no section. A backup.conf has its lines under [retained]."}},
 		{"another section", "[backup]\nold = files\n", []string{"line 1: there is no section [backup]. The one section of a backup.conf is [retained]."}},
 		{"a section of zone.conf", "[firewall]\n", []string{"line 1: there is no section [firewall]."}},
-		{"the section twice", "[retained]\na = files\n[retained]\nb = files\n", []string{"line 3: the section [retained] is there twice."}},
-		{"script is for apps", "[retained]\nold = script\n", []string{`line 2: "script": a retained volume is files`}},
+		{"the section twice", "[retained]\na = cold\n[retained]\nb = cold\n", []string{"line 3: the section [retained] is there twice."}},
+		{"no script", "[retained]\nold = script\n", []string{`line 2: "script": a retained volume is cold`}},
+		{"no files: no app runs", "[retained]\nold = files\n", []string{`line 2: "files": a retained volume is cold`}},
 		{"an unknown class", "[retained]\nold = keep\n", []string{`line 2: "keep": a retained volume`}},
-		{"no class", "[retained]\nold\n", []string{`line 2: write a retained volume as "name = files"`}},
+		{"no class", "[retained]\nold\n", []string{`line 2: write a retained volume as "name = cold"`}},
 		{"a folder", "[retained]\nfolder:music = files\n", []string{`line 2: "folder:music" cannot be a named volume's name.`}},
 		{"a bind", "[retained]\nbind:/data = files\n", []string{`line 2: "bind:/data" cannot be a named volume's name.`}},
 		{"a path", "[retained]\n/srv/old = files\n", []string{`line 2: "/srv/old" cannot be`}},
-		{"a volume twice", "[retained]\nold = files\nold = disposable\n", []string{"line 3: old is there twice."}},
+		{"a volume twice", "[retained]\nold = cold\nold = disposable\n", []string{"line 3: old is there twice."}},
 	} {
 		_, problems := parseBackupConf([]byte(tt.content))
 		if len(problems) != len(tt.want) {
@@ -134,58 +139,46 @@ func TestLoadWithoutBackup(t *testing.T) {
 		t.Fatal(problems)
 	}
 	z := cfg.Zones[0]
-	if z.Retained != nil || z.Hooks.Prepare != nil || z.Hooks.Verify != nil {
+	if z.Retained != nil {
 		t.Errorf("zone: %+v", z)
 	}
 	for _, a := range z.Apps {
-		if a.Backup != nil || a.Hooks.Prepare != nil || a.Hooks.Verify != nil {
-			t.Errorf("%s: backup %v, hooks %+v", a.Name, a.Backup, a.Hooks)
+		if a.Backup != nil {
+			t.Errorf("%s: backup %v", a.Name, a.Backup)
 		}
 	}
 }
 
 func TestLoadBackup(t *testing.T) {
 	f := valid()
-	f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nclock-data = script\nbind:/cache = disposable\n")
-	f["zones/shared/demo-clock/backup.sh"] = file("pg_dump > \"$HIVE_BACKUP_DIR/db.sql\"\n")
-	f["zones/shared/demo-clock/verify.sh"] = file("")
-	f["zones/shared/backup.conf"] = file("[retained]\nold-data = files\n")
-	f["zones/shared/backup.sh"] = file("#!/bin/sh\nexit 0\n")
+	f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nclock-data = cold\nbind:/cache = disposable\n")
+	f["zones/shared/backup.conf"] = file("[retained]\nold-data = cold\n")
 	cfg, problems := Load(f)
 	if len(problems) > 0 {
 		t.Fatal(problems)
 	}
 	z := cfg.Zones[0]
-	if !reflect.DeepEqual(z.Retained, map[string]string{"old-data": "files"}) {
+	if !reflect.DeepEqual(z.Retained, map[string]string{"old-data": "cold"}) {
 		t.Errorf("retained = %v", z.Retained)
 	}
-	if string(z.Hooks.Prepare) != "#!/bin/sh\nexit 0\n" || z.Hooks.Verify != nil {
-		t.Errorf("zone hooks = %+v", z.Hooks)
-	}
 	c, g := z.Apps[0], z.Apps[1]
-	if !reflect.DeepEqual(c.Backup, map[string]string{"clock-data": "script", "bind:/cache": "disposable"}) {
+	if !reflect.DeepEqual(c.Backup, map[string]string{"clock-data": "cold", "bind:/cache": "disposable"}) {
 		t.Errorf("backup = %v", c.Backup)
 	}
-	// An empty verify.sh is there: whether it does anything is for the plan.
-	if string(c.Hooks.Prepare) != "pg_dump > \"$HIVE_BACKUP_DIR/db.sql\"\n" || c.Hooks.Verify == nil || len(c.Hooks.Verify) != 0 {
-		t.Errorf("demo-clock hooks = %+v", c.Hooks)
+	if g.Backup != nil {
+		t.Errorf("demo-graph: %v", g.Backup)
 	}
-	if g.Backup != nil || g.Hooks.Prepare != nil {
-		t.Errorf("demo-graph: %v %+v", g.Backup, g.Hooks)
-	}
-	if c.BackupScriptPath() != "zones/shared/demo-clock/backup.sh" || z.VerifyScriptPath() != "zones/shared/verify.sh" || z.BackupConfPath() != "zones/shared/backup.conf" {
-		t.Error("paths", c.BackupScriptPath(), z.VerifyScriptPath(), z.BackupConfPath())
+	if z.BackupConfPath() != "zones/shared/backup.conf" {
+		t.Error("path", z.BackupConfPath())
 	}
 }
 
-// Coverage is the plan's question: a policy that names no mount of the app,
-// a script without a policy and a verify.sh alone leave the app deployable.
+// Coverage is the plan's question: a policy that names no mount of the app
+// leaves it deployable.
 func TestLoadLeavesCoverageToThePlan(t *testing.T) {
 	f := valid()
-	f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nno-such-volume = files\nfolder:undeclared = files\nbind:/nowhere = script\n")
-	f["zones/shared/demo-graph/verify.sh"] = file("true\n")
-	f["zones/shared/verify.sh"] = file("true\n")
-	f["zones/shared/backup.conf"] = file("[retained]\nclock-data = files\n")
+	f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nno-such-volume = files\nfolder:undeclared = cold\nbind:/nowhere = disposable\n")
+	f["zones/shared/backup.conf"] = file("[retained]\nclock-data = cold\n")
 	if _, problems := Load(f); len(problems) > 0 {
 		t.Error(problems)
 	}
@@ -193,6 +186,7 @@ func TestLoadLeavesCoverageToThePlan(t *testing.T) {
 
 func TestLoadBackupRefused(t *testing.T) {
 	big := strings.Repeat("#", maxBackupFile+1)
+	scripts := "Hive runs no backup scripts"
 	for _, tt := range []struct {
 		name   string
 		change func(fstest.MapFS)
@@ -200,26 +194,30 @@ func TestLoadBackupRefused(t *testing.T) {
 	}{
 		{"a bad [backup] line", func(f fstest.MapFS) { f["zones/shared/demo-clock/hive.conf"] = file("[backup]\ndata = keep\n") },
 			`zones/shared/demo-clock/hive.conf, line 2: "keep" is no backup policy.`},
+		{"a script policy", func(f fstest.MapFS) { f["zones/shared/demo-clock/hive.conf"] = file("[backup]\ndata = script\n") },
+			`zones/shared/demo-clock/hive.conf, line 2: "script": Hive runs no backup scripts.`},
 		{"a bad backup.conf", func(f fstest.MapFS) { f["zones/shared/backup.conf"] = file("[retained]\ndata = script\n") },
 			`zones/shared/backup.conf, line 2: "script": a retained volume`},
-		{"a backup.sh folder in an app", func(f fstest.MapFS) {
-			f["zones/shared/demo-clock/backup.sh/x"] = file("")
-		}, "zones/shared/demo-clock/backup.sh: this must be a plain file, not a folder or a link."},
+		// The former hooks are refused, never read or run.
+		{"an app backup.sh", func(f fstest.MapFS) { f["zones/shared/demo-clock/backup.sh"] = file("pg_dump\n") },
+			"zones/shared/demo-clock/backup.sh: " + scripts},
+		{"an app verify.sh", func(f fstest.MapFS) { f["zones/shared/demo-clock/verify.sh"] = file("") },
+			"zones/shared/demo-clock/verify.sh: " + scripts},
+		{"a zone backup.sh", func(f fstest.MapFS) { f["zones/shared/backup.sh"] = file("#!/bin/sh\nexit 0\n") },
+			"zones/shared/backup.sh: " + scripts},
+		{"a zone verify.sh", func(f fstest.MapFS) { f["zones/shared/verify.sh"] = file("true\n") },
+			"zones/shared/verify.sh: " + scripts},
+		{"a backup.sh folder in an app", func(f fstest.MapFS) { f["zones/shared/demo-clock/backup.sh/x"] = file("") },
+			"zones/shared/demo-clock/backup.sh: " + scripts},
 		{"a verify.sh folder in a zone", func(f fstest.MapFS) { f["zones/shared/verify.sh/x"] = file("") },
-			"zones/shared/verify.sh: this must be a plain file"},
+			"zones/shared/verify.sh: " + scripts},
 		{"a backup.conf folder", func(f fstest.MapFS) { f["zones/shared/backup.conf/x"] = file("") },
 			"zones/shared/backup.conf: this must be a plain file"},
-		{"a world-writable app script", func(f fstest.MapFS) {
-			f["zones/shared/demo-clock/backup.sh"] = &fstest.MapFile{Data: []byte("true\n"), Mode: 0o777}
-		}, "zones/shared/demo-clock/backup.sh: every user of the machine may write to this file. Run chmod o-w on it."},
 		{"a world-writable zone backup.conf", func(f fstest.MapFS) {
 			f["zones/shared/backup.conf"] = &fstest.MapFile{Data: []byte("[retained]\n"), Mode: 0o666}
 		}, "zones/shared/backup.conf: every user of the machine may write"},
-		{"a script too large", func(f fstest.MapFS) { f["zones/shared/backup.sh"] = file(big) },
-			"zones/shared/backup.sh: this file is larger than 1048576 bytes."},
 		{"a backup.conf too large", func(f fstest.MapFS) { f["zones/shared/backup.conf"] = file(big) },
 			"zones/shared/backup.conf: this file is larger than"},
-		// Only the two fixed names are hooks: anything else is refused as before.
 		{"another script in an app", func(f fstest.MapFS) { f["zones/shared/demo-clock/restore.sh"] = file("true\n") },
 			"zones/shared/demo-clock/restore.sh: hive does not read this file"},
 		{"another script in a zone", func(f fstest.MapFS) { f["zones/shared/dump.sh"] = file("true\n") },
@@ -240,14 +238,14 @@ func TestLoadBackupRefused(t *testing.T) {
 // refused, as the other files of the config folder are not.
 func TestLoadBackupGroupWritable(t *testing.T) {
 	f := valid()
-	f["zones/shared/backup.sh"] = &fstest.MapFile{Data: []byte("true\n"), Mode: 0o775}
+	f["zones/shared/backup.conf"] = &fstest.MapFile{Data: []byte("[retained]\n"), Mode: 0o664}
 	if _, problems := Load(f); len(problems) > 0 {
 		t.Error(problems)
 	}
 }
 
-// On a real folder: hooks that are links are refused, and Load reads hooks
-// without running them.
+// On a real folder: a backup.conf that is a link is refused, and a leftover
+// script is refused without being run.
 func TestLoadBackupOnDisk(t *testing.T) {
 	write := func(t *testing.T, path, content string, mode os.FileMode) {
 		t.Helper()
@@ -262,7 +260,7 @@ func TestLoadBackupOnDisk(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir+"/Caddyfile", caddyfile, 0o644)
 		write(t, dir+"/zones/shared/demo-clock/demo-clock.container", clock, 0o644)
-		write(t, dir+"/elsewhere/script", "true\n", 0o755)
+		write(t, dir+"/elsewhere/conf", "[retained]\n", 0o644)
 		return dir
 	}
 
@@ -271,51 +269,35 @@ func TestLoadBackupOnDisk(t *testing.T) {
 		ran := filepath.Join(t.TempDir(), "ran")
 		hook := "#!/bin/sh\ntouch '" + ran + "'\n"
 		write(t, dir+"/zones/shared/backup.sh", hook, 0o755)
-		write(t, dir+"/zones/shared/verify.sh", hook, 0o755)
-		write(t, dir+"/zones/shared/demo-clock/backup.sh", hook, 0o755)
 		write(t, dir+"/zones/shared/demo-clock/verify.sh", hook, 0o755)
 		cfg, problems := Load(os.DirFS(dir))
-		if len(problems) > 0 {
-			t.Fatal(problems)
-		}
-		if string(cfg.Zones[0].Apps[0].Hooks.Verify) != hook || string(cfg.Zones[0].Hooks.Prepare) != hook {
-			t.Errorf("hooks: %+v %+v", cfg.Zones[0].Hooks, cfg.Zones[0].Apps[0].Hooks)
+		if cfg != nil || len(problems) != 2 {
+			t.Fatalf("got %q", problems)
 		}
 		if _, err := os.Stat(ran); !os.IsNotExist(err) {
 			t.Errorf("a hook was run: %v", err)
 		}
 	})
 
-	for _, link := range []string{"zones/shared/backup.sh", "zones/shared/verify.sh", "zones/shared/backup.conf", "zones/shared/demo-clock/backup.sh", "zones/shared/demo-clock/verify.sh"} {
-		t.Run("a link at "+link, func(t *testing.T) {
-			dir := base(t)
-			if err := os.Symlink(filepath.Join(dir, "elsewhere/script"), filepath.Join(dir, link)); err != nil {
-				t.Fatal(err)
-			}
-			want := link + ": this must be a plain file, not a folder or a link."
-			if _, problems := Load(os.DirFS(dir)); len(problems) != 1 || problems[0] != want {
-				t.Errorf("got %q, want %q", problems, want)
-			}
-		})
-	}
-}
-
-func TestBackupHooksNotInJSON(t *testing.T) {
-	data, err := json.Marshal(BackupHooks{Prepare: []byte("secret-ish"), Verify: []byte("x")})
-	if err != nil || string(data) != "{}" {
-		t.Errorf("got %s, %v", data, err)
-	}
+	t.Run("a link at backup.conf", func(t *testing.T) {
+		dir := base(t)
+		link := "zones/shared/backup.conf"
+		if err := os.Symlink(filepath.Join(dir, "elsewhere/conf"), filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+		want := link + ": this must be a plain file, not a folder or a link."
+		if _, problems := Load(os.DirFS(dir)); len(problems) != 1 || problems[0] != want {
+			t.Errorf("got %q, want %q", problems, want)
+		}
+	})
 }
 
 func TestBackupDigest(t *testing.T) {
 	full := func() fstest.MapFS {
 		f := valid()
-		f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nclock-data = script\n")
-		f["zones/shared/demo-clock/backup.sh"] = file("dump\n")
-		f["zones/shared/demo-clock/verify.sh"] = file("check\n")
-		f["zones/shared/backup.conf"] = file("[retained]\nold = files\n")
-		f["zones/shared/backup.sh"] = file("zone dump\n")
-		f["zones/shared/verify.sh"] = file("zone check\n")
+		f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nclock-data = cold\n")
+		f["zones/shared/demo-graph/hive.conf"] = file("# graph\n")
+		f["zones/shared/backup.conf"] = file("[retained]\nold = cold\n")
 		return f
 	}
 	digest := func(t *testing.T, f fstest.MapFS) string {
@@ -349,30 +331,17 @@ func TestBackupDigest(t *testing.T) {
 		}},
 		{"an empty proxy.caddy added", func(f fstest.MapFS) { f["zones/shared/demo-graph/proxy.caddy"] = file("") }},
 		{"hive.conf", func(f fstest.MapFS) { f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nclock-data = files\n") }},
-		{"an empty hive.conf added", func(f fstest.MapFS) { f["zones/shared/demo-graph/hive.conf"] = file("") }},
-		{"app backup.sh", func(f fstest.MapFS) { f["zones/shared/demo-clock/backup.sh"] = file("dump \n") }},
-		{"app verify.sh", func(f fstest.MapFS) { f["zones/shared/demo-clock/verify.sh"] = file("check \n") }},
-		{"app verify.sh removed", func(f fstest.MapFS) { delete(f, "zones/shared/demo-clock/verify.sh") }},
-		{"app verify.sh emptied", func(f fstest.MapFS) { f["zones/shared/demo-clock/verify.sh"] = file("") }},
-		{"zone backup.sh", func(f fstest.MapFS) { f["zones/shared/backup.sh"] = file("zone dump \n") }},
-		{"zone verify.sh", func(f fstest.MapFS) { f["zones/shared/verify.sh"] = file("zone check \n") }},
+		{"a hive.conf emptied", func(f fstest.MapFS) { f["zones/shared/demo-graph/hive.conf"] = file("") }},
+		{"a hive.conf removed", func(f fstest.MapFS) { delete(f, "zones/shared/demo-graph/hive.conf") }},
 		{"backup.conf", func(f fstest.MapFS) { f["zones/shared/backup.conf"] = file("[retained]\nold = disposable\n") }},
 		{"zone.network", func(f fstest.MapFS) {
 			f["zones/shared/zone.network"] = file("[Network]\n")
 			f["zones/shared/demo-graph/demo-graph.container"] = file(graph + "ContainerName=demo-graph\nNetwork=zone.network\n")
 		}},
 		// The same bytes under other names are another config.
-		{"scripts swapped", func(f fstest.MapFS) {
-			f["zones/shared/demo-clock/backup.sh"] = file("check\n")
-			f["zones/shared/demo-clock/verify.sh"] = file("dump\n")
-		}},
-		{"app and zone scripts swapped", func(f fstest.MapFS) {
-			f["zones/shared/demo-clock/backup.sh"] = file("zone dump\n")
-			f["zones/shared/backup.sh"] = file("dump\n")
-		}},
 		{"bytes moved across a file boundary", func(f fstest.MapFS) {
-			f["zones/shared/demo-clock/backup.sh"] = file("dump\nzone dump\n")
-			delete(f, "zones/shared/backup.sh")
+			f["zones/shared/demo-clock/hive.conf"] = file("[backup]\nclock-data = cold\n# graph\n")
+			delete(f, "zones/shared/demo-graph/hive.conf")
 		}},
 		{"a zone renamed", func(f fstest.MapFS) {
 			for path, data := range f {

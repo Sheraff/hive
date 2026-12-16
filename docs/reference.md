@@ -93,6 +93,8 @@ and verify the installed policies with `hive status --json` after applying.
 
 `hive setup` installs the program as `/usr/local/bin/hive`, writes `/etc/hive/hive.conf` (`config = ...`, `owner = ...`, `dns = ...`, `memory = ...`, see "The settings file"), and installs `hive.socket` (enabled), `hive.service`, and `hive-update.timer` (enabled) with the `hive-update.service` that it starts, in `/etc/systemd/system`. It touches no zone, no app and no firewall. Run with answers that differ from what the machine has, it refuses unless `--change` is given.
 
+Use `hive setup --recovery` on a fresh machine to [restore a backup](backup.md#restore). It requires empty zone storage, no installed zone Quadlets and no shared-folder views. The OS may have restored the zone accounts. Hive checks that they match the configured zones before importing data. Apps stay stopped until `hive recovery release`.
+
 Before setup, use an explicit config folder. You can run `new`, `share`,
 `validate`, `ports`, `list`, `storage` and `release update --all --dry-run` locally.
 A comparison with the host needs root. To work away from the target,
@@ -117,15 +119,13 @@ The direct dry run needs sudo because the firewall tables, the zones' homes and 
     <zone>/                 one folder per zone; becomes the user hive-<zone>
       zone.network          optional bridge for apps of this zone
       backup.conf           optional backup policy of retained volumes
-      backup.sh, verify.sh  optional export for the whole zone
       <app>/                one folder per app; app names are unique on the machine
         <app>.container     what Podman runs (a Quadlet file)
         proxy.caddy         optional: the app's hostname block
         hive.conf           optional shared folders, rights, update and backup policy
-        backup.sh, verify.sh  optional export of the app's data
 ```
 
-**`hive.conf`** holds an app’s settings for Hive. Each section is optional and appears at most once. See [application updates and recovery](recovery.md) for the `[updates]` section. See [Back up app data](backup.md) for `[backup]` and the export scripts.
+**`hive.conf`** holds an app’s settings for Hive. Each section is optional and appears at most once. See [application updates and recovery](recovery.md) for the `[updates]` section. See [Back up and restore app data](backup.md#policies) for `[backup]`.
 
 ```ini
 # zones/media/tunes/hive.conf
@@ -149,7 +149,7 @@ such as `localhost:5000/notes:dev` is a registry reference. See
 
 **Related services.** Each app has its own files. [The feed and indexer](../examples/catalog/README.md) use a shared zone network for connectivity and systemd for startup order.
 
-Lines that start with `#` and empty lines are skipped. Everything else that hive does not know is refused with the number of its line: another section, a section that is there twice, a line before the first section, a setting other than `may` under `[rights]`, `may` twice, `may =` with nothing after it, a word after `may =` other than `update`. hive reads no other file in an app's folder than the ones above: any other is refused, as a file that would install nothing. Hive never installs `backup.sh` or `verify.sh`. Only `hive backup prepare`, run by the owner, executes them.
+Lines that start with `#` and empty lines are skipped. Everything else that hive does not know is refused with the number of its line: another section, a section that is there twice, a line before the first section, a setting other than `may` under `[rights]`, `may` twice, `may =` with nothing after it, a word after `may =` other than `update`. hive reads no other file in an app's folder than the ones above: any other is refused, as a file that would install nothing. A `backup.sh` or `verify.sh` is refused too: Hive runs no backup scripts.
 
 Outside it, for root only and made by hand: `/etc/hive/secrets/<app>/<file>` and `/etc/hive/registry/<zone>.json`.
 
@@ -190,7 +190,7 @@ An empty `dns =` means no exception. The line itself must be there: a settings f
 
 `hive.socket` is a systemd socket unit: systemd makes `/run/hive/hive.sock` at boot and keeps it, and starts `hive.service` (`hive serve`, as root) when the first command connects. The service then stays. Restarting or upgrading it does not touch the socket or its folder.
 
-**Who may ask.** The socket is open to every user (mode 0666), and the service decides by the user ID that the kernel gives for the other end of each connection (`SO_PEERCRED`). It reads that ID once, when the connection is accepted. Root and the owner named in `/etc/hive/hive.conf` may ask everything. Every other user is refused with a sentence. A zone is refused too, for everything but what the config gives it (see "A right on hive, for an app"): a caller whose ID is a zone's user or in a zone's block of sub-IDs is named as that zone, in the refusal and in the service's journal. Zones do not see the socket at all, apart from a zone that is given it: their view of `/run` is empty. The rule is one small function, `rights.May`, and the table of what each zone may ask, which `hive apply --all` installs.
+**Who may ask.** The socket is open to every user (mode 0666), and the service decides by the user ID that the kernel gives for the other end of each connection (`SO_PEERCRED`). It reads that ID once, when the connection is accepted. Root and the owner named in `/etc/hive/hive.conf` may ask everything, except backup, restore and recovery release, which are the owner's alone. Every other user is refused with a sentence. A zone is refused too, for everything but what the config gives it (see "A right on hive, for an app"): a caller whose ID is a zone's user or in a zone's block of sub-IDs is named as that zone, in the refusal and in the service's journal. Zones do not see the socket at all, apart from a zone that is given it: their view of `/run` is empty. The rule is one small function, `rights.May`, and the table of what each zone may ask, which `hive apply --all` installs.
 
 Hive authorizes each request using the socket peer and the requested action.
 The service caches the list of users from `getent passwd` for five seconds.
@@ -225,6 +225,9 @@ immediately. A manual account change can take up to five seconds to appear.
 | `POST /v2/apply?intent=` | `hive apply TARGET` | apply event stream, accepts `no-dns-check=1` |
 | `GET /v1/prune` | `hive prune`, the question | the zones whose folder is gone |
 | `POST /v1/prune?zone=[&zone=...]` | `hive prune --zone ZONE` with a separate flag per zone | a stream of events |
+| `POST /v2/backup/capture` | `hive backup prepare` | owner only: `101`, then archives by store or image ID, never a path |
+| `POST /v2/backup/restore` | `hive backup restore` | owner only: `101`, then the same frames toward the service |
+| `POST /v2/recovery/release` | `hive recovery release` | owner only: ends a [recovery hold](backup.md#restore) |
 
 Both apply routes require an explicit `intent` and accept `json=1`.
 Only `new-volume` may repeat. Choose one `TARGET` for both requests.

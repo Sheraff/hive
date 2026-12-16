@@ -10,6 +10,7 @@
 Description=hive, a look for newer images in every zone
 Wants=hive.socket
 After=hive.socket
+ConditionPathExists=!/var/lib/hive/restore.json
 
 [Service]
 Type=oneshot

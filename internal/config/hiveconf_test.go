@@ -153,7 +153,7 @@ func TestAFileThatHiveDoesNotRead(t *testing.T) {
 	f := sharing()
 	f["zones/media/tunes/rights"] = file("may = update\n")
 	_, problems := Load(f)
-	want := "zones/media/tunes/rights: hive does not read this file, so nothing would be installed for it. An app's folder holds tunes.container, for a site proxy.caddy, for what the app asks of hive (shared folders, rights, backup policy) hive.conf, and for its backup export backup.sh and verify.sh. Move or delete it."
+	want := "zones/media/tunes/rights: hive does not read this file, so nothing would be installed for it. An app's folder holds tunes.container, for a site proxy.caddy, and for what the app asks of hive (shared folders, rights, backup policy) hive.conf. Move or delete it."
 	if len(problems) != 1 || problems[0] != want {
 		t.Errorf("problems = %q, want %q", problems, want)
 	}

@@ -58,6 +58,8 @@ func cutService(t *testing.T, m *machine) {
 		t.Fatalf("%v %s", err, out)
 	}
 	m.must(t, `set -e
+# Zone probes also execute this build, even with a private build umask.
+chmod 0755 /usr/local/bin/interrupted
 mkdir -p /etc/systemd/system/hive.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/interrupted serve\n' >/etc/systemd/system/hive.service.d/vm.conf
 systemctl daemon-reload

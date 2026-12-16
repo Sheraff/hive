@@ -24,6 +24,9 @@
 //	POST /v2/apply   ?intent= &scope= &new-volume= &json=1 &no-dns-check=1   apply
 //	GET  /v1/prune                                the zones whose folder is gone, as JSON
 //	POST /v1/prune    ?zone=...                   a stream
+//	POST /v2/backup/capture                      101, then a backup session (owner alone, backup.go)
+//	POST /v2/backup/restore                      101, then a backup session (owner alone)
+//	POST /v2/recovery/release                    backup.RecoveryResult (owner alone)
 //
 // "arg" is one word of the command of a shell, and "zone" one zone to
 // delete; each is there as often as it takes. "config" is another config

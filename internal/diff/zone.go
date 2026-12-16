@@ -43,7 +43,13 @@ func (c *comparer) zone(z *plan.Zone) {
 	// app that uses it.
 	mounted := c.folders(z)
 	var stale []plan.Secret
-	if outdated && c.systemUnit(z.Manager).Active {
+	if c.held {
+		// The zone without its apps: no Quadlet file, no start.
+		c.manager(z, outdated)
+		c.login(z)
+		_, stale = c.zoneSecrets(z)
+		c.heldApps(z)
+	} else if outdated && c.systemUnit(z.Manager).Active {
 		c.login(z)
 		_, stale = c.zoneSecrets(z)
 		c.containerFiles(z)

@@ -425,6 +425,13 @@ func (c Controller) trial(r *Record, next Image, action string) (string, error) 
 			return "", err
 		}
 		start = "start"
+	} else if action == "install" {
+		// Join a start already queued by a peer's Requires=. Restarting
+		// can also restart that peer and consume its one-use permission
+		// twice. An active unit still needs to adopt the managed image.
+		if _, err := c.Run("systemctl", "--user", "is-active", "--quiet", c.App+".service"); err != nil {
+			start = "start"
+		}
 	}
 	confirmedFailure, err := c.start(pending, next, start)
 	outcome := Promoted

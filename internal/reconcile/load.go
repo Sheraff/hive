@@ -50,6 +50,9 @@ type Request struct {
 	NewVolumes                        []string
 	DryRun, NoDNSCheck, JSON, Refresh bool
 	changes                           bool
+	// Recovery checks the exact configuration Apply will use, even if
+	// the owner edits a file after the release preflight.
+	RecoveryConfigSHA256 string
 }
 
 // SettingsFile is the settings file as a command found it. A command reads it once

@@ -7,8 +7,8 @@
 //
 // Who a caller is, is read once per connection: the user ID that the kernel
 // gives for the other end. What that caller may ask is decided for every
-// request (package rights), from its first line, which is all of a request:
-// root and the owner everything, a zone what the installed table gives it,
+// request (package rights). Capture and restore are reserved for the
+// owner. A zone may ask only what the installed table gives it,
 // which is read again each time. What a caller asked for is
 // stopped when its connection closes: the context of every request ends
 // then, and whatever was started in a zone is stopped with it.
@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sheraff/hive/internal/buildinfo"
@@ -68,6 +69,7 @@ type Server struct {
 	State       state.Reader
 	Machine     Machine
 	Changer     execute.Machine
+	Hold        execute.RecoveryHold
 	Releases    recovery.Store
 	LocalImages func(context.Context, *plan.Zone) recovery.LocalStore
 	// PeerUID gives the user ID at the other end of a connection.
@@ -85,6 +87,8 @@ type Server struct {
 	gate gate
 	// base ends when the service stops.
 	base context.Context
+	// One worker retries an interrupted backup's pending restart.
+	restartPending atomic.Bool
 	// updates makes the updates of one zone run one at a time.
 	updates updates
 	// callers counts the connections of each caller, and known keeps the
@@ -121,11 +125,16 @@ func peerOf(r *http.Request) *peer {
 func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 	s.base = ctx
 	var requests sync.WaitGroup
+	var captures atomic.Int32
 	handler := s.Handler()
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
 			defer requests.Done()
+			if r.URL.Path == wire.BackupCapture {
+				captures.Add(1)
+				defer captures.Add(-1)
+			}
 			handler.ServeHTTP(w, r)
 		}),
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -159,12 +168,23 @@ func (s *Server) Serve(ctx context.Context, l net.Listener) error {
 		s.Log.Print("an update of a zone is going: hive's service stops when it has ended")
 	}
 	s.updates.wait()
+	grace := 20 * time.Second
+	if captures.Load() > 0 {
+		// Copying stops with the connection. The request keeps running
+		// while systemd brings the interrupted apps back, even if this
+		// service is itself being replaced. Stay inside TimeoutStopSec.
+		s.Log.Print("waiting for an interrupted backup to bring its apps back")
+		grace = 20 * time.Minute
+	}
 	finished := make(chan struct{})
 	go func() { requests.Wait(); close(finished) }()
 	select {
 	case <-finished:
-	case <-time.After(20 * time.Second):
-		s.Log.Print("some requests did not end within 20 seconds of the stop")
+	case <-time.After(grace):
+		if captures.Load() > 0 {
+			return errors.New("an interrupted backup did not finish its restart before shutdown")
+		}
+		s.Log.Printf("some requests did not end within %s of the stop", grace)
 	}
 	return nil
 }
@@ -278,6 +298,14 @@ func (s *Server) Handler() http.Handler {
 				fail(w, http.StatusBadRequest, "Unsupported query parameter: group.")
 				return
 			}
+			// A new mutation is denied even when the owner has reconnected
+			// or systemd restarted us during an import. Read-only inspection
+			// and recovery itself stay available.
+			if method == http.MethodPost && path != wire.PreviewApply &&
+				path != wire.BackupRestore && path != wire.RecoveryRelease && s.Hold.Active() {
+				fail(w, http.StatusConflict, "Recovery is held. Use hive backup restore and hive recovery release.")
+				return
+			}
 			handle(w, r)
 		})
 	}
@@ -313,6 +341,9 @@ func (s *Server) Handler() http.Handler {
 	route("POST", wire.Apply, rights.Apply, s.apply)
 	route("GET", wire.Prune, rights.Prune, s.gone)
 	route("POST", wire.Prune, rights.Prune, s.prune)
+	route("POST", wire.BackupCapture, rights.Backup, s.backupCapture)
+	route("POST", wire.BackupRestore, rights.Backup, s.backupRestore)
+	route("POST", wire.RecoveryRelease, rights.Backup, s.recoveryRelease)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A body that is announced is read by nobody, and its connection

@@ -278,9 +278,9 @@ func describeRelease(r recovery.Result, a look.App) *look.Release {
 		return &look.Release{Problem: "Cannot read the managed release record."}
 	}
 	info := &look.Release{
-		Local: recovery.ValidLocalSource(r.Source), Policy: r.Policy, Held: r.Held,
+		Local: recovery.ValidLocalSource(r.Source), Policy: r.Policy, Held: r.Held, Pinned: r.Pinned,
 		Pending: r.Pending != "", InProgress: r.InProgress,
-		VerifiedDigest: r.CurrentDigest, PreviousDigest: r.PreviousDigest,
+		VerifiedDigest: r.CurrentDigest, PreviousDigest: r.PreviousDigest, PreviousImageID: r.Previous,
 	}
 	for _, img := range r.Rejected {
 		info.Rejected = append(info.Rejected, img.Digest)
@@ -296,7 +296,7 @@ func describeRelease(r recovery.Result, a look.App) *look.Release {
 		info.Problem = "Recovery required. The interrupted deployment may have changed data."
 	case a.Container != nil && a.Container.State == "running" && a.ImageID != r.Current:
 		info.Problem = "The observed image differs from the verified release. Recheck after any rollout."
-	case a.Container != nil && a.Container.State == "running" && !managedContainer(*a.Container, r.Key.Tag("boot")):
+	case !r.Pinned && a.Container != nil && a.Container.State == "running" && !managedContainer(*a.Container, r.Key.Tag("boot")):
 		info.Problem = fmt.Sprintf("The running container still uses a different image reference or update policy. After any rollout, review hive apply --app %s --refresh --dry-run.", a.Name)
 	}
 	return info

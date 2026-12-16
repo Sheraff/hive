@@ -1,22 +1,23 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Sheraff/hive/internal/recovery"
 )
 
 // prepared returns a fresh generation, writable so tests can damage it.
-func prepared(t *testing.T) (root, gen string) {
+func prepared(t *testing.T) (*fixture, Result) {
 	t.Helper()
-	root = privateDir(t)
-	r, err := Prepare(context.Background(), testPlan(
-		job("shared", "notes", "mkdir sub; echo one > sub/a; echo two > b", ""),
-		job("media", "", "echo three > c", ""),
-	), root, ok)
+	f := newFixture(t)
+	r, err := prepare(t, f, privateDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,168 +27,151 @@ func prepared(t *testing.T) (root, gen string) {
 		}
 		return os.Chmod(p, 0o600)
 	})
-	return root, r.Directory
+	return f, r
 }
 
-// editManifest changes the manifest and, unless raw, writes its matching
-// checksum, so that the checks behind the checksum are reached.
-func editManifest(t *testing.T, gen string, raw bool, edit func(m map[string]any)) {
+func readGen(t *testing.T, gen string) Manifest {
 	t.Helper()
-	name := filepath.Join(gen, ManifestName)
-	data, _ := os.ReadFile(name)
-	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil {
+	var m Manifest
+	data, err := os.ReadFile(filepath.Join(gen, ManifestName))
+	if err == nil {
+		err = decodeStrict(data, &m)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	edit(m)
-	data, _ = json.Marshal(m)
-	if err := os.WriteFile(name, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !raw {
-		reseal(t, gen)
-	}
+	return m
 }
 
-func reseal(t *testing.T, gen string) {
+// writeManifest writes data as the manifest with its matching checksum,
+// so that the checks behind the checksum are reached.
+func writeManifest(t *testing.T, gen string, data []byte) {
 	t.Helper()
-	data, _ := os.ReadFile(filepath.Join(gen, ManifestName))
-	if err := os.WriteFile(filepath.Join(gen, ChecksumName), checksumLine(digest(data)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(gen, ManifestName), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gen, ChecksumName), checksumLine(sumOf(data)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func files(m map[string]any) []any { return m["files"].([]any) }
+func editManifest(t *testing.T, gen string, edit func(m *Manifest)) {
+	t.Helper()
+	m := readGen(t, gen)
+	edit(&m)
+	data, err := canonical(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, gen, data)
+}
 
-func TestVerifyRefuses(t *testing.T) {
+func artifactFile(r Result, id string) string {
+	for _, a := range r.Artifacts {
+		if a.ID == id {
+			return filepath.Join(r.Directory, a.Path)
+		}
+	}
+	panic(id)
+}
+
+func TestVerifyRefusesDamage(t *testing.T) {
 	cases := map[string]struct {
-		damage func(t *testing.T, root, gen string)
-		input  func(root, gen string) string
+		damage func(t *testing.T, f *fixture, r Result)
 		want   string
 	}{
-		"changed byte": {damage: func(t *testing.T, _, gen string) {
-			os.WriteFile(filepath.Join(gen, "data/media/c"), []byte("thref\n"), 0o600)
-		}, want: "damaged"},
-		"truncated": {damage: func(t *testing.T, _, gen string) {
-			os.WriteFile(filepath.Join(gen, "data/media/c"), []byte("t"), 0o600)
-		}, want: "bytes instead of"},
-		"missing file": {damage: func(t *testing.T, _, gen string) {
-			os.Remove(filepath.Join(gen, "data/shared/notes/b"))
-		}, want: "missing"},
-		"extra file": {damage: func(t *testing.T, _, gen string) {
-			os.WriteFile(filepath.Join(gen, "data/media/extra"), []byte("x"), 0o600)
-		}, want: "not in the manifest"},
-		"extra folder": {damage: func(t *testing.T, _, gen string) {
-			os.Mkdir(filepath.Join(gen, "data/media/extra"), 0o700)
-		}, want: "folders differ"},
-		"extra at top": {damage: func(t *testing.T, _, gen string) {
-			os.WriteFile(filepath.Join(gen, "run.sh"), []byte("x"), 0o600)
-		}, want: "not part of a generation"},
-		"symlink": {damage: func(t *testing.T, _, gen string) {
-			os.Remove(filepath.Join(gen, "data/media/c"))
-			os.Symlink("/etc/passwd", filepath.Join(gen, "data/media/c"))
-		}, want: "symbolic link"},
-		"hard link": {damage: func(t *testing.T, _, gen string) {
-			os.Link(filepath.Join(gen, "data/media/c"), filepath.Join(t.TempDir(), "c"))
-		}, want: "hard links"},
-		"manifest link": {damage: func(t *testing.T, _, gen string) {
-			os.Rename(filepath.Join(gen, ManifestName), filepath.Join(gen, "data", "m"))
-			os.Symlink("data/m", filepath.Join(gen, ManifestName))
-		}, want: "symbolic link"},
-		"unknown field": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["restore"] = "rm -rf /" })
-		}, want: "unknown field"},
-		"schema": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["schema"] = 2 })
-		}, want: "schema 2"},
-		"trailing data": {damage: func(t *testing.T, _, gen string) {
-			f, _ := os.OpenFile(filepath.Join(gen, ManifestName), os.O_APPEND|os.O_WRONLY, 0)
-			f.WriteString("{}")
-			f.Close()
-			reseal(t, gen)
-		}, want: "after its end"},
-		"not json": {damage: func(t *testing.T, _, gen string) {
-			os.WriteFile(filepath.Join(gen, ManifestName), []byte("schema: 1\n"), 0o600)
-			reseal(t, gen)
-		}, want: "not valid"},
-		"manifest edited, checksum not": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, true, func(m map[string]any) { m["created"] = "2001-01-01T00:00:00Z" })
-		}, want: "its checksum differs from manifest.sha256"},
-		"manifest byte flipped": {damage: func(t *testing.T, _, gen string) {
-			name := filepath.Join(gen, ManifestName)
+		"flipped byte": {func(t *testing.T, _ *fixture, r Result) {
+			name := artifactFile(r, "tunes/volume/pg")
 			data, _ := os.ReadFile(name)
 			data[len(data)/2] ^= 1
 			os.WriteFile(name, data, 0o600)
-		}, want: "damaged"},
-		"checksum missing": {damage: func(t *testing.T, _, gen string) {
-			os.Remove(filepath.Join(gen, ChecksumName))
-		}, want: "cannot read the manifest checksum"},
-		"checksum of other file": {damage: func(t *testing.T, _, gen string) {
-			line, _ := os.ReadFile(filepath.Join(gen, ChecksumName))
-			os.WriteFile(filepath.Join(gen, ChecksumName), []byte(strings.Replace(string(line), ManifestName, "other.json", 1)), 0o600)
-		}, want: "is not one line"},
-		"checksum two lines": {damage: func(t *testing.T, _, gen string) {
-			f, _ := os.OpenFile(filepath.Join(gen, ChecksumName), os.O_APPEND|os.O_WRONLY, 0)
-			f.WriteString(strings.Repeat("0", 64) + "  data/media/c\n")
-			f.Close()
-		}, want: "is not one line"},
-		"checksum upper case": {damage: func(t *testing.T, _, gen string) {
-			line, _ := os.ReadFile(filepath.Join(gen, ChecksumName))
-			os.WriteFile(filepath.Join(gen, ChecksumName), []byte(strings.ToUpper(string(line[:64]))+string(line[64:])), 0o600)
-		}, want: "is not one line"},
-		"checksum link": {damage: func(t *testing.T, _, gen string) {
-			name := filepath.Join(gen, ChecksumName)
-			os.Rename(name, filepath.Join(gen, "data", "s"))
-			os.Symlink("data/s", name)
-		}, want: "symbolic link"},
-		"script data without job": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) {
-				m["plan"].(map[string]any)["mounts"] = []any{map[string]any{"zone": "shared", "app": "notes", "kind": "volume", "key": "db", "access": "rw", "policy": "script"}}
+		}, "tunes/volume/pg is damaged"},
+		"truncated image": {func(t *testing.T, _ *fixture, r Result) {
+			os.Truncate(artifactFile(r, ImageKey(imgB)), 3)
+		}, ImageKey(imgB) + " is damaged"},
+		"missing artifact": {func(t *testing.T, _ *fixture, r Result) {
+			os.Remove(artifactFile(r, "notes/shared/vault"))
+		}, "is missing"},
+		"extra artifact": {func(t *testing.T, _ *fixture, r Result) {
+			os.WriteFile(filepath.Join(r.Directory, artifactPath("tunes/volume/sock")), []byte("x"), 0o600)
+		}, "not one of its artifacts"},
+		"extra top file": {func(t *testing.T, _ *fixture, r Result) {
+			os.WriteFile(filepath.Join(r.Directory, "README"), nil, 0o600)
+		}, "not part of a generation"},
+		"artifact is a link": {func(t *testing.T, _ *fixture, r Result) {
+			name := artifactFile(r, "tunes/volume/pg")
+			data, _ := os.ReadFile(name)
+			elsewhere := filepath.Join(t.TempDir(), "pg.tar")
+			os.WriteFile(elsewhere, data, 0o600)
+			os.Remove(name)
+			os.Symlink(elsewhere, name)
+		}, "not one of its artifacts"},
+		"artifact is hard linked": {func(t *testing.T, _ *fixture, r Result) {
+			os.Link(artifactFile(r, "tunes/volume/pg"), filepath.Join(r.Directory, "..", "pg-link"))
+		}, "hard links"},
+		"checksum differs": {func(t *testing.T, _ *fixture, r Result) {
+			os.WriteFile(filepath.Join(r.Directory, ChecksumName), checksumLine(strings.Repeat("0", 64)), 0o600)
+		}, "checksum differs"},
+		"indented manifest": {func(t *testing.T, _ *fixture, r Result) {
+			m := readGen(t, r.Directory)
+			data, _ := json.MarshalIndent(m, "", "\t")
+			writeManifest(t, r.Directory, append(data, '\n'))
+		}, "canonical"},
+		"duplicate key": {func(t *testing.T, _ *fixture, r Result) {
+			data, _ := os.ReadFile(filepath.Join(r.Directory, ManifestName))
+			data = bytes.Replace(data, []byte(`{"schema":2,`), []byte(`{"schema":2,"schema":2,`), 1)
+			writeManifest(t, r.Directory, data)
+		}, "canonical"},
+		"unknown field": {func(t *testing.T, _ *fixture, r Result) {
+			data, _ := os.ReadFile(filepath.Join(r.Directory, ManifestName))
+			data = bytes.Replace(data, []byte(`{"schema":2,`), []byte(`{"schema":2,"scripts":[],`), 1)
+			writeManifest(t, r.Directory, data)
+		}, "not valid"},
+		"schema 1": {func(t *testing.T, _ *fixture, r Result) {
+			writeManifest(t, r.Directory, []byte(`{"schema":1,"created":"2026-01-01T00:00:00Z","exports":[]}`+"\n"))
+		}, "only schema 2"},
+		"renamed generation": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.Generation = "20260101T000000Z-00000000" })
+		}, "keeps its name"},
+		"tree summary differs": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) {
+				for i := range m.Artifacts {
+					if m.Artifacts[i].Tree != nil {
+						m.Artifacts[i].Tree.UID++
+					}
+				}
 			})
-		}, want: "no export job covers"},
-		"export dropped": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["exports"] = m["exports"].([]any)[:1] })
-		}, want: "not its plan's jobs"},
-		"traversal": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) {
-				files(m)[0].(map[string]any)["path"] = "data/media/../../../../etc/passwd"
+		}, "differ from the manifest's summary"},
+		"other path": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.Artifacts[0].Path = "data/../manifest.json" })
+		}, "not at its path"},
+		"dropped artifact": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.Artifacts = m.Artifacts[1:] })
+		}, "no artifact for " + ImageKey(imgA)},
+		"dropped release": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.Releases = nil })
+		}, "has no release record"},
+		"dropped store": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) {
+				m.Plan.Stores = m.Plan.Stores[:4]
+				m.Plan.Mounts = m.Plan.Mounts[:3]
 			})
-		}, want: "unsafe"},
-		"absolute": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { files(m)[0].(map[string]any)["path"] = "/etc/passwd" })
-		}, want: "unsafe"},
-		"duplicate": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["files"] = append(files(m), files(m)[0]) })
-		}, want: "repeated"},
-		"wrong totals": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["exports"].([]any)[0].(map[string]any)["bytes"] = 1 })
-		}, want: "totals"},
-		"export of another job": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["exports"].([]any)[0].(map[string]any)["directory"] = "data/media" })
-		}, want: "is not job"},
-		"plan with problems": {damage: func(t *testing.T, _, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) { m["plan"].(map[string]any)["problems"] = []string{"x"} })
-		}, want: "problems"},
-		"huge manifest": {damage: func(t *testing.T, _, gen string) {
-			os.Truncate(filepath.Join(gen, ManifestName), maxManifest+1)
-		}, want: "at most"},
-		"latest escapes": {damage: func(t *testing.T, root, _ string) {
-			os.WriteFile(filepath.Join(root, LatestName), []byte("../elsewhere\n"), 0o600)
-		}, input: func(root, _ string) string { return root }, want: "does not name a generation"},
-		"latest missing": {damage: func(t *testing.T, root, gen string) {
-			os.WriteFile(filepath.Join(root, LatestName), []byte("20200101T000000Z-00000000\n"), 0o600)
-		}, input: func(root, _ string) string { return root }, want: "not a folder"},
-		"not a backup": {damage: func(*testing.T, string, string) {}, input: func(_, gen string) string { return filepath.Join(gen, "data") }, want: "neither"},
+		}, "not valid"},
+		"store made external": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.Plan.Stores[1].External = true })
+		}, "not valid"},
+		"other config": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.ConfigSHA256 = strings.Repeat("cd", 32) })
+		}, "configuration digest"},
+		"not whole seconds": {func(t *testing.T, _ *fixture, r Result) {
+			editManifest(t, r.Directory, func(m *Manifest) { m.Created = m.Created.Add(time.Millisecond) })
+		}, "creation time"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			root, gen := prepared(t)
-			c.damage(t, root, gen)
-			in := gen
-			if c.input != nil {
-				in = c.input(root, gen)
-			}
-			_, err := Verify(context.Background(), in)
+			f, r := prepared(t)
+			c.damage(t, f, r)
+			_, err := Verify(context.Background(), r.Directory)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q", err, c.want)
 			}
@@ -195,56 +179,89 @@ func TestVerifyRefuses(t *testing.T) {
 	}
 }
 
-func TestVerifyMetadataOnly(t *testing.T) {
-	for name, c := range map[string]struct {
-		damage func(t *testing.T, gen string)
-		want   string
+func TestVerifyFollowsLatestOnly(t *testing.T) {
+	_, r := prepared(t)
+	root := filepath.Dir(r.Directory)
+	got, err := Verify(context.Background(), root)
+	if err != nil || got.Directory != r.Directory {
+		t.Fatalf("%+v %v", got, err)
+	}
+	os.WriteFile(filepath.Join(root, LatestName), []byte("../elsewhere\n"), 0o600)
+	if _, err := Verify(context.Background(), root); err == nil || !strings.Contains(err.Error(), "does not name a generation") {
+		t.Fatal(err)
+	}
+	if _, err := Verify(context.Background(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "neither") {
+		t.Fatal(err)
+	}
+}
+
+func TestManifestSumIsTheFile(t *testing.T) {
+	_, r := prepared(t)
+	m := readGen(t, r.Directory)
+	sum, err := ManifestSum(m)
+	data, _ := os.ReadFile(filepath.Join(r.Directory, ManifestName))
+	if err != nil || sum != r.ManifestSHA256 || sumOf(data) != sum || data[len(data)-1] != '\n' || bytes.Count(data, []byte("\n")) != 1 {
+		t.Fatalf("%s %v", sum, err)
+	}
+	if err := ValidateManifest(m); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSavedReleaseDuringOptOut(t *testing.T) {
+	f := newFixture(t)
+	a := &f.plan.Apps[3]
+	for _, source := range []string{f.release.Source, "localhost/web:stable"} {
+		r := f.release
+		r.Source = source
+		a.LocalImage = recovery.ValidLocalSource(source)
+		if a.LocalImage {
+			r.CurrentDigest = "sha256:" + r.Current
+			r.PreviousDigest = "sha256:" + r.Previous
+		}
+		a.Image, a.ReleaseDigest = r.Pin(), r.CurrentDigest
+		if err := ValidateReleases(f.plan, []recovery.Record{r}); err != nil {
+			t.Errorf("pin %s of %s: %v", a.Image, source, err)
+		}
+		a.Image = strings.Repeat("3", 64)
+		if err := ValidateReleases(f.plan, []recovery.Record{r}); err == nil {
+			t.Errorf("accepted a different pin for %s", source)
+		}
+	}
+	a.ReleaseDigest = ""
+	if err := ValidateReleases(f.plan, nil); err == nil {
+		t.Fatal("rollback image without a release record")
+	}
+}
+
+func TestValidateReceipt(t *testing.T) {
+	_, r := prepared(t)
+	m := readGen(t, r.Directory)
+	good := Receipt{Schema: 2, Generation: m.Generation, ManifestSHA256: r.ManifestSHA256, External: []string{"tunes/shared/music", "logs/bind/site/srv/logs"}}
+	if err := ValidateReceipt(m, r.ManifestSHA256, good); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		edit func(*Receipt, *string)
+		want string
 	}{
-		"intact":         {func(*testing.T, string) {}, ""},
-		"file added":     {func(t *testing.T, gen string) { os.WriteFile(filepath.Join(gen, "data/x"), []byte("x"), 0o600) }, "not in the manifest"},
-		"folder added":   {func(t *testing.T, gen string) { os.Mkdir(filepath.Join(gen, "data/x"), 0o700) }, "folders differ"},
-		"no data folder": {func(t *testing.T, gen string) { os.Remove(filepath.Join(gen, "data")) }, "no data folder"},
-		"job added": {func(t *testing.T, gen string) {
-			editManifest(t, gen, false, func(m map[string]any) {
-				m["plan"].(map[string]any)["jobs"] = []any{map[string]any{"zone": "shared", "app": "notes", "apps": []any{"notes"}, "keys": []any{}, "prepareSHA256": strings.Repeat("0", 64)}}
-			})
-		}, "not its plan's jobs"},
-	} {
+		"schema 1":         {func(r *Receipt, _ *string) { r.Schema = 1 }, "schema 1"},
+		"other generation": {func(r *Receipt, _ *string) { r.Generation = "20260101T000000Z-00000000" }, "is for generation"},
+		"other manifest":   {func(r *Receipt, _ *string) { r.ManifestSHA256 = strings.Repeat("0", 64) }, "another manifest"},
+		"other sum":        {func(_ *Receipt, s *string) { *s = strings.Repeat("0", 64) }, "not the manifest's"},
+		"missing input":    {func(r *Receipt, _ *string) { r.External = r.External[:1] }, `"logs/bind/site/srv/logs" was restored`},
+		"extra input":      {func(r *Receipt, _ *string) { r.External = append(r.External, "tunes/volume/pg") }, "not an external input"},
+		"repeated input":   {func(r *Receipt, _ *string) { r.External = append(r.External, "tunes/shared/music") }, "twice"},
+		"none":             {func(r *Receipt, _ *string) { r.External = nil }, "does not confirm"},
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
-			root := privateDir(t)
-			r, err := Prepare(context.Background(), testPlan(), root, ok)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range []string{ManifestName, ChecksumName} {
-				os.Chmod(filepath.Join(r.Directory, name), 0o600)
-			}
-			c.damage(t, r.Directory)
-			_, err = Verify(context.Background(), r.Directory)
-			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			rec, sum := good, r.ManifestSHA256
+			rec.External = append([]string(nil), good.External...)
+			c.edit(&rec, &sum)
+			if err := ValidateReceipt(m, sum, rec); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q", err, c.want)
 			}
 		})
-	}
-}
-
-func TestVerifyCancelled(t *testing.T) {
-	_, gen := prepared(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := Verify(ctx, gen); err == nil {
-		t.Fatal("cancelled verify passed")
-	}
-}
-
-func TestValidRel(t *testing.T) {
-	for p, want := range map[string]bool{
-		"data": true, "data/z/a/f": true, "data/z/a/with space": true,
-		"": false, "/data": false, "data/../x": false, "data/./x": false, "data//x": false,
-		"data/x/": false, "other": false, "data/\nx": false, "data/\xff": false,
-	} {
-		if validRel(p) != want {
-			t.Errorf("validRel(%q) = %v", p, !want)
-		}
 	}
 }

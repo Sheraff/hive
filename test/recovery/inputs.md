@@ -1,108 +1,114 @@
-# Backup and restore drill
+# Cold backup and recovery drill
 
-[inputs.py](inputs.py) rehearses the v1 backup flow of
-[docs/backup.md](../../docs/backup.md) on disposable machines: declare
-policies and hooks, `hive backup plan`, `hive backup prepare`,
-`hive backup verify`, then rebuild a replacement from one generation's
-`manifest.json` and the external copies it names. Hive has no restore
-command, so the drill performs the restore steps itself.
+[inputs.sh](inputs.sh) rehearses [backup and recovery](../../docs/backup.md)
+on disposable machines with real third-party images. Machine A captures
+two generations under load. Two blank, offline replacements use the
+older generation. One loses its import process, the other recovers the
+data, starts the apps and takes another backup. Hive copies the stopped
+stores itself. The apps need no backup or restore scripts.
 
 ```sh
-test/recovery/inputs.sh                                  # about 6 minutes
-HIVE_RECOVERY_KEEP=/empty/dir test/recovery/inputs.sh    # also keep the store
+test/recovery/inputs.sh                                  # about 20 minutes
+HIVE_RECOVERY_KEEP=/empty/dir test/recovery/inputs.sh    # keep the expectations and SHA256SUMS
 ```
+
+Scratch files go under `${XDG_CACHE_HOME:-~/.cache}/hive-inputs.*`.
+Set `HIVE_RECOVERY_SCRATCH` to move them. A point is several hundred MB.
+`inputs.py fixture DIR` writes only the config folder, for checks outside a
+guest. Use trusted images only. See the [VM harness](../vm/vm.sh).
 
 ## Fixture
 
-One zone, `books`, with three apps that both view the original folder
-`/srv/library`:
+| Zone | App | Image | Storage |
+| --- | --- | --- | --- |
+| `alerts` | `notify` | ntfy 2.38.4, managed tag, manual updates | `notify-data:/data:U`, cold by default |
+| `books` | `books-db` | PostgreSQL 17, registry digest pin | `books-data:…:U` cold by default, `books-socket` disposable |
+| `books` | `peer` | local build on python:3.13-alpine, managed, with a previous release | `peer-data` cold by default, owner folder `vault` cold (rw), owner folder `media` files (ro) |
 
-| App | Storage | `[backup]` |
-| --- | --- | --- |
-| `ledger` | SQLite in WAL mode, open in the app | `ledger-db = script`, `folder:library = files` |
-| `books-db` | PostgreSQL 17 data, socket volume | `books-data = script`, `books-socket = disposable` |
-| `reader` | socket (ro), library | `books-socket = disposable`, `folder:library = files` |
+The units are hand-written Quadlets with no `[backup]` line for an ordinary
+volume. `peer` runs as root in its container, and its volume holds files
+of container users 0, 1000, 50000 and 65534, setgid and private folders,
+hidden and Unicode names, a symbolic link, a dangling link and a hard link.
+The owner's `vault` has the same variety under one owner. ntfy receives
+messages and attachments (256 KiB and 4 MiB uploads). PostgreSQL holds
+40,000 books with binary covers. The peer syncs a numbered journal to disk.
 
-Point **A** uses an app `backup.sh` and `verify.sh` for each data app and
-`prepare --all`. Point **B** replaces them with one zone hook and
-`prepare --zone books`. Both hooks call the image's own tools through
-`hive shell`: SQLite's backup API, and `pg_dump --format=custom`.
+## Machine A
 
-While both prepares run, one client commits SQLite rows, another commits
-PostgreSQL rows, and a third holds an open PostgreSQL transaction. Each
-writer counts up from its last committed row.
+The drill loads all images and both peer builds. It then installs an
+nftables table that blocks outbound connections except DNS to QEMU's
+resolver, including after a reboot. The plan must show the six stores
+above, with their policies, `media` as the only external input, and stops
+of both zones. `prepare`
+without `--allow-stop` and `prepare` as root are refused and stop nothing.
 
-## What the drill checks
+During capture, clients publish to ntfy and insert numbered PostgreSQL
+rows. A separate transaction stays open and the peer writes its journal.
+Each capture restarts every app in new containers. The drill verifies the
+reported `manifestSHA256` against `manifest.json`, checks each cold store
+was archived once (with `:U` roots owned by 1000 and 999), and checks for
+every running image, the peer's previous one and the `media` input.
+Between the points ntfy, PostgreSQL, the peer volume, `vault`, `media` and
+the config change. The handoff is only the older point, the newer
+manifest and config, the external capture (config folder, settings,
+`media`) and, separately, the secret.
 
-On the source machine:
+## Machines B1 and B2
 
-- Each plan has no problems. Its image fields equal the manifest's. Each
-  app declares a literal `docker.io/library/NAME:TAG@sha256:...` pin and
-  runs it as Podman does, `docker.io/library/NAME@sha256:...`. The plan
-  records that literal digest as `pinnedDigest` and
-  `imageArchiveRequired: false` for all three apps; any other value fails
-  the drill. A prepare publishes a generation under the owner's output
-  root with the plan's `configSHA256`.
-- App and zone hooks at once are a plan problem. `prepare --app` inside a
-  zone job and `prepare` as root are refused.
-- `verify` of the output root follows `LATEST` to point B.
-- The external capture is driven by each manifest: every `files` mount
-  path, the config folder and `/etc/hive/hive.conf`, with numeric owners and
-  a separate checksum list. Generated views are never under those paths.
-  The synthetic app key travels in its own archive.
+Each starts from the same clean OS with no Hive or Podman state, a
+different owner UID (UID 1000 belongs to another user) and no network.
+Every transfer is checked against `SHA256SUMS`.
 
-On the replacement, with owner UID 1001 instead of 1000:
+**B1, refusals and an interrupted import.** Before setup, `hive backup
+verify` passes the point and refuses a flipped byte, a truncated or
+missing archive, an extra file, an edited manifest and the newer manifest.
+After `setup --recovery` and the external restore, no app starts.
+Hive refuses `recovery release` and `apply`. The dry run rejects six
+incorrect receipts. Imports reject missing external data, a populated
+vault, damaged copies and the newer config. None creates data in a zone.
+The drill then kills a valid import once a zone holds data. Hive refuses
+another import, release and apply before and after reboot.
 
-- `hive backup verify` passes both generations before Hive is installed.
-  It refuses a flipped byte, an extra file, a manifest checksum edit and a
-  file swapped in from the other point.
-- Still with no settings, service, state or installed `hive`,
-  `hive backup verify --input GENERATION --config DIR --json` matches each
-  point's preserved config folder (`configCheck.match`, both digests equal
-  to the manifest's `configSHA256`). For point A, point B's config folder
-  and A's folder with the `ledger` app's `backup.sh` and `verify.sh` changed
-  are each a `mismatch` with exit code 1, naming the folder's own digest; B
-  against A's folder is one too. A missing folder is `failed` with no
-  digest, and a missing `--input` stays a usage error (exit 2). The changed
-  hooks are executable and would touch a probe file: no probe appears, no
-  folder changes, and Hive is still not installed afterwards.
-- A's config, once extracted in place, matches A before setup, after the
-  restore and after the reboot.
-- The restore follows point A's manifest. It copies the `files` path and
-  the config back, gives each listed secret name the out-of-band value or a
-  fresh bootstrap value, stages `ledger` idle without a route, then loads
-  `ledger.db` and `books.pgdump` from the manifest's files into empty
-  volumes.
-- Both databases hold point A's marker and a gapless run of the writers'
-  rows inside the window of A's prepare. The uncommitted row is absent.
-  The PostgreSQL summary and HTTPS response match A, not B or later writes.
-- A new `hive backup plan --all` has the recorded `configSHA256`, image,
-  running image, image ID, `pinnedDigest`, `imageArchiveRequired`, zone UID,
-  container user, secret names, mounts and job hashes.
-  Container IDs are new. Shared views are read-only. The dry run is clean
-  and `hive check` passes. All of this holds again after a reboot.
+**B2, recovery.** Setup refuses restored settings the owner cannot read
+before installing Hive or writing a hold. After correcting the modes,
+setup uses the restored settings without any owner or config flags.
+The import returns phase `ready` and creates exactly the
+zones' volumes, the images including the previous peer build, and the
+owner's `vault`. Apps stay held through a reboot. After
+`recovery release` starts them, the drill checks the following results.
+
+- ntfy holds every message acknowledged before the capture began and none
+  acknowledged after it ended. Edits from the newer point are absent.
+  Every attachment downloads byte for byte.
+- PostgreSQL has the point's marker and summary, a gapless row run inside
+  the capture window and no uncommitted row.
+- Owners, modes, links, hard links and file times match on the peer.
+  Its journal is gapless and ends inside the capture window.
+- `vault` and `media` match on the host and through the app's views.
+  The `media` view is read-only.
+- Current and previous image IDs, registry digests, release choices, the
+  live plan's stores and stops, and the config digest match the manifest.
+  For both local builds the record's digest must match the new store's
+  manifest for that exact ID. The dry run of
+  `apply` is clean and the machine is still offline.
+
+New writes follow, and the peer rolls back offline to its previous build.
+After a reboot all of it holds, and a new `prepare --allow-stop` produces a
+generation that verifies with the same stores and config digest. Only then
+does the drill allow outbound traffic for the Internet probes in `hive check`.
 
 ## Not covered
 
-- **Config provenance.** `--config` compares digests of the files Hive
-  reads; it does not say which commit a folder came from or that the
-  folder is authentic.
-
-- **Images.** Both images are public and declared as
-  `docker.io/library/NAME:TAG@sha256:...`. The drill saves no image
-  archive: the restored config pulls each image by its recorded digest,
-  which Podman runs as `docker.io/library/NAME@sha256:...`. It relies on
-  the registry still serving that digest, and checks that the image ID
-  matches the manifest. A tagless
-  pin, a managed release, a saved archive, a local build and a private
-  registry's login are not exercised here.
-- **`files` volumes and mixed owners.** Only a shared folder with one owner
-  is copied, and its owner is mapped by name. A named volume classed
-  `files` lives under the zone's mapped IDs and is not exercised here.
-- **Cross-store consistency.** Each export is consistent on its own. The
-  drill writes its marker with no marker writer running, but nothing fences
-  the stores to one instant.
-- **Host settings.** Only `owner` and `config` are reapplied. DNS, memory,
-  private suffixes, certificates and firewall rules are out of scope.
-- **Authentication.** Checksums detect damage only. Real archives need
-  authenticated, encrypted storage, with keys kept apart.
+- **One target.** Restores go to a fresh machine only. Hive refuses a
+  selective restore or import over live data.
+- **Pin kinds.** Managed registry tags, a digest pin and a managed local
+  build are exercised. A 64-character image-ID pin and private registry
+  logins are not.
+- **External writers.** Nothing writes `vault` or `media` during a capture.
+  Hive does not fence the owner's own edits.
+- **Host settings and secrets.** Only the owner, config folder and one
+  app secret are reapplied. DNS, certificates, routes and firewall rules
+  beyond the drill's own are out of scope.
+- **Authenticity and scale.** Checksums detect damage only. Real copies
+  need authenticated, encrypted storage. This small fixture sets no
+  downtime target.

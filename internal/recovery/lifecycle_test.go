@@ -322,6 +322,23 @@ func TestInterruptedTrialAndAutomaticFallback(t *testing.T) {
 	}
 }
 
+// A first installation of a unit that is not running starts it: a restart
+// would also restart the units that require it.
+func TestInitialStartOfAStoppedUnit(t *testing.T) {
+	for _, live := range []string{"", first} {
+		f := makeFixture(t)
+		f.live = live
+		f.act("install", Promoted)
+		verb := "restart"
+		if live == "" {
+			verb = "start"
+		}
+		if !slices.Contains(f.commands, "systemctl --user "+verb+" notes.service") || f.starts != 1 {
+			t.Fatalf("running %q: %q", live, f.commands)
+		}
+	}
+}
+
 func TestInitialStart(t *testing.T) {
 	f := makeFixture(t)
 	f.act("automatic", Failed)

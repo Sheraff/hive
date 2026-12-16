@@ -3,7 +3,10 @@
 package vm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,7 +112,7 @@ owner hive validate`)
 	if r := savedRelease(t, m, "notes"); r.Current != second || r.Previous != first {
 		t.Fatal(r)
 	}
-	archiveLocal(t, m, second, ownerBuild(t, m, "broken"))
+	archiveLocal(t, m, second, first, ownerBuild(t, m, "broken"))
 	guardCmd(t, m, update, 1, "Recovery required")
 	m.must(t, ownerStore+"rmi --force "+first+" "+second+" "+localTag)
 	guardCmd(t, m, "owner hive release restore --app notes", 0, "RESTORED")
@@ -123,14 +126,20 @@ owner hive validate`)
 }
 
 // archiveLocal backs up notes while the owner tag already names another
-// build. The manifest must name the running ID, never the tag's, and that
-// exact image must survive a save and a load into an empty store.
-func archiveLocal(t *testing.T, m *machine, running, moved string) {
+// build. The generation must hold the running ID and the previous one that
+// a rollback still promises, each archived by its ID, never the tag's.
+// Notes has no data, so nothing stops. Then the running image must survive
+// the owner's own save and a load into an empty store.
+func archiveLocal(t *testing.T, m *machine, running, previous, moved string) {
 	t.Helper()
 	m.must(t, "setpriv --reuid owner --regid owner --init-groups mkdir -m 700 "+backups)
+	peers := m.started(t, "apps", "one") + m.started(t, "apps", "two") + m.started(t, "apps", "notes")
 	var r backup.Result
 	if err := json.Unmarshal(m.ownerJSON(t, "hive backup prepare --app notes --output "+backups+" --json", 0, "directory"), &r); err != nil {
 		t.Fatal(err)
+	}
+	if now := m.started(t, "apps", "one") + m.started(t, "apps", "two") + m.started(t, "apps", "notes"); now != peers {
+		t.Fatal("a backup without cold data restarted an app")
 	}
 	if v := m.ownerJSON(t, "hive backup verify --input "+r.Directory+" --json", 0, "directory"); !strings.Contains(string(v), r.Directory) {
 		t.Fatal(string(v))
@@ -140,12 +149,33 @@ func archiveLocal(t *testing.T, m *machine, running, moved string) {
 	if err := json.Unmarshal([]byte(raw), &man); err != nil {
 		t.Fatal(err)
 	}
-	if a := man.Plan.Apps; len(a) != 1 || a[0].Name != "notes" || !a[0].LocalImage || !a[0].ImageArchiveRequired ||
-		a[0].ImageID != running || a[0].PinnedDigest != "" || strings.Contains(raw, moved) {
+	if man.Schema != 2 || len(man.Plan.Stops) != 0 || len(man.Plan.Stores) != 0 {
+		t.Fatalf("schema %d, stops %+v, stores %+v", man.Schema, man.Plan.Stops, man.Plan.Stores)
+	}
+	if a := man.Plan.Apps; len(a) != 1 || a[0].Name != "notes" || !a[0].LocalImage ||
+		a[0].ImageID != running || a[0].PreviousImageID != previous || a[0].PinnedDigest != "" || strings.Contains(raw, moved) {
 		t.Fatalf("manifest for running %s, tag at %s: %+v", running, moved, a)
 	}
 	if a := man.Plan.Apps[0]; a.Image != localTag {
 		t.Fatalf("declared image %q, want %s", a.Image, localTag)
+	}
+	if i := slices.IndexFunc(man.Releases, func(r recovery.Record) bool { return r.App == "notes" }); i < 0 ||
+		man.Releases[i].Current != running || man.Releases[i].Previous != previous {
+		t.Fatalf("release records %+v, want notes at %s after %s", man.Releases, running, previous)
+	}
+	want := []string{backup.ImageKey(running), backup.ImageKey(previous)}
+	slices.Sort(want)
+	if got := artifactIDs(man); !slices.Equal(got, want) {
+		t.Fatalf("artifacts %q, want %q", got, want)
+	}
+	for _, a := range man.Artifacts {
+		id := strings.TrimPrefix(a.ID, "image/")
+		sum := sha256.Sum256([]byte(a.ID))
+		if a.Path != "data/"+hex.EncodeToString(sum[:])+".tar" || a.Tree != nil {
+			t.Fatalf("artifact %+v", a)
+		}
+		// Its config is the image ID itself, whatever the tag names now.
+		m.must(t, "tar -tf "+r.Directory+"/"+a.Path+" | grep -q "+id+" && ! tar -tf "+r.Directory+"/"+a.Path+" | grep -q "+moved)
 	}
 	// The owner keeps the exact ID, not the tag, and proves the archive in
 	// a store of its own: no registry, no rebuild. Only an OCI archive
@@ -249,6 +279,21 @@ func retireLocal(t *testing.T, m *machine) {
 	pinned := m.must(t, `in-zone apps podman container inspect --format '{{.Image}} {{index .Config.Labels "io.hive.local-pin"}}' notes`)
 	if pinned != current.PinImage+" "+current.PinImage {
 		t.Fatal("wrong native pin or marker", pinned)
+	}
+	// Applying the pin does not retire the release. Both saved images
+	// must still be recoverable while the owner decides whether to do so.
+	var point backup.Result
+	if err := json.Unmarshal(m.ownerJSON(t, "hive backup prepare --app notes --output "+backups+" --json", 0, "directory"), &point); err != nil {
+		t.Fatal(err)
+	}
+	var manifest backup.Manifest
+	if err := json.Unmarshal([]byte(m.must(t, "cat "+point.Directory+"/manifest.json")), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Releases) != 1 || !manifest.Releases[0].Equal(current.Record) ||
+		len(manifest.Plan.Apps) != 1 || manifest.Plan.Apps[0].Image != current.PinImage ||
+		manifest.Plan.Apps[0].PreviousImageID != current.Previous {
+		t.Fatalf("the pinned app lost its saved release before retirement: %+v", manifest)
 	}
 	guardCmd(t, m, "owner hive release retire --app notes", 0, "RETIRED")
 

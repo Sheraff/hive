@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sheraff/hive/internal/testkit"
 )
@@ -89,6 +90,14 @@ func TestGuardedDowngrade(t *testing.T) {
 			t.Helper()
 			m.must(t, "set -eu; ! systemctl is-active --quiet hive-test-registry.service; ip route replace unreachable "+registryAt+"/32; ! curl -fsS --noproxy '*' --max-time 2 https://"+registryAt+"/v2/")
 		}
+		rebootOffline := func() {
+			t.Helper()
+			m.restart(t)
+			offline()
+			// A healthy HTTP response can arrive while ExecStartPost
+			// still runs. Observe both units before checking their pins.
+			m.settled(t, "offline reboot", 30*time.Second, "apps", "one", "two")
+		}
 		m.must(t, "systemctl disable --now hive-test-registry.service")
 		offline()
 		stable = m.started(t, "apps", "one")
@@ -99,8 +108,7 @@ func TestGuardedDowngrade(t *testing.T) {
 		}
 		proof("held rollback before reboot")
 		guardCmd(t, m, "owner hive apply --all --dry-run", 0, "Nothing to change.")
-		m.restart(t)
-		offline()
+		rebootOffline()
 		proof("held offline reboot on previous Hive")
 		m.must(t, "cmp /root/verified-release "+adoptionRecord)
 		install(fresh)
@@ -110,8 +118,7 @@ func TestGuardedDowngrade(t *testing.T) {
 		guardCmd(t, m, "owner hive release status --app one --json", 0, saved.Pin, `"held": true`)
 		m.must(t, "cmp /root/verified-release "+adoptionRecord)
 		proof("offline recovery with compatible binary")
-		m.restart(t)
-		offline()
+		rebootOffline()
 		m.must(t, "cmp /root/verified-release "+adoptionRecord)
 		proof("held offline reboot on compatible Hive")
 		m.drop(t, adoptionConf)
@@ -139,8 +146,7 @@ func TestGuardedDowngrade(t *testing.T) {
 		guardCmd(t, m, "owner "+previous+" list --offline --config "+configDir, 0, saved.Pin)
 		install(previous)
 		guardCmd(t, m, "owner hive apply --all --dry-run", 0, "Nothing to change.")
-		m.restart(t)
-		offline()
+		rebootOffline()
 		proof("pinned offline reboot on old Hive")
 		m.must(t, "test -f "+adoptionRecord+".retired && test ! -f "+adoptionRecord)
 		t.Log("verified pin and named-volume data survived reboot with the previous build offline")

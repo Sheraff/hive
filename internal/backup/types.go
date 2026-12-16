@@ -1,7 +1,9 @@
-// Package backup plans, prepares and verifies application exports. A plan
-// classifies every piece of storage that Hive knows about, so that an
-// external backup tool (Restic, ReaR, ...) can capture the original files
-// while Hive only runs the owner's export scripts. Nothing here restores.
+// Package backup plans, prepares and verifies application backups. A plan
+// classifies every piece of storage that Hive knows about into stores: cold
+// stores that Hive copies while their zone is stopped, named volumes that
+// Hive archives while their app runs, host paths that an external backup
+// tool (Restic, ReaR, ...) captures at their original place, and stores
+// that start empty on restore. Hive runs no owner scripts.
 package backup
 
 import (
@@ -11,17 +13,28 @@ import (
 	"github.com/Sheraff/hive/internal/config"
 )
 
-// The policy classes of a [backup] or [retained] line.
+// The policy classes of a store.
 const (
-	// PolicyFiles: the external backup system captures the original path.
+	// PolicyCold: Hive copies the store while every active app of its zone
+	// is stopped. The default for a named volume without a [backup] line;
+	// a shared folder must say it.
+	PolicyCold = config.BackupCold
+	// PolicyFiles: a named volume is archived while its app runs; a shared
+	// folder or bind mount is captured at its original host path by the
+	// external backup system. Never for a live database.
 	PolicyFiles = config.BackupFiles
-	// PolicyScript: an export (backup.sh) covers this data.
-	PolicyScript = config.BackupScript
-	// PolicyDisposable: intentionally left out of backups.
+	// PolicyDisposable: intentionally left out, recreated empty.
 	PolicyDisposable = config.BackupDisposable
 	// PolicyRuntime is derived, never written: the Hive service socket
-	// directory holds nothing to back up.
+	// directory holds nothing to back up and is no store.
 	PolicyRuntime = "runtime"
+)
+
+// The kinds of a store, as its ID spells them.
+const (
+	StoreVolume = "volume" // a named volume of a zone
+	StoreShared = "shared" // a shared folder of the machine's owner
+	StoreBind   = "bind"   // a plain bind mount of a host path
 )
 
 // Scope selects what a plan covers. Both empty means the whole host.
@@ -39,15 +52,21 @@ type Plan struct {
 	ConfigSHA256 string `json:"configSHA256"`
 	// ConfigRevision is the configuration's Git revision, when the CLI
 	// knows it. Informational: ConfigSHA256 is authoritative.
-	ConfigRevision string   `json:"configRevision,omitempty"`
-	Apps           []App    `json:"apps"`
-	Mounts         []Mount  `json:"mounts"`
-	Jobs           []Job    `json:"jobs"`
-	Problems       []string `json:"problems"`
+	ConfigRevision string  `json:"configRevision,omitempty"`
+	Apps           []App   `json:"apps"`
+	Mounts         []Mount `json:"mounts"`
+	// Stores lists each distinct data store once, sorted by ID: what a
+	// capture copies or a restore recreates. Runtime mounts have none.
+	Stores []Store `json:"stores"`
+	// Stops lists, by zone, the active apps that a capture of cold stores
+	// stops together and starts again.
+	Stops    []Stop   `json:"stops"`
+	Problems []string `json:"problems"`
 }
 
 // App records the identity a restore needs to rebuild the same app, and
-// that a recheck compares to detect a replaced container.
+// that a recheck compares to detect a replaced container. Every running
+// image is archived, whatever its source.
 type App struct {
 	Zone     string `json:"zone"`
 	Name     string `json:"name"`
@@ -64,20 +83,17 @@ type App struct {
 	// repository; for a local build (LocalImage) it is not fetchable.
 	ReleaseDigest string `json:"releaseDigest,omitempty"`
 	LocalImage    bool   `json:"localImage,omitempty"`
+	// PreviousImageID names the second image that a release promises
+	// for rollback. The owner can check the stream against the plan
+	// before the service sends back the full release records.
+	PreviousImageID string `json:"previousImageId,omitempty"`
 	// PinnedDigest is the digest of a declared registry pin
 	// (Image=registry.example/repo[:tag]@sha256:...), validated from the
 	// declaration alone. It is never an image ID.
 	PinnedDigest string `json:"pinnedDigest,omitempty"`
-	// ImageArchiveRequired is false only when the running image is proven
-	// to be an immutable registry reference: a settled managed registry
-	// release (Image's repository at ReleaseDigest), or a declared pin
-	// running from its repository at PinnedDigest (Podman drops the tag).
-	// Otherwise a restore needs a separate archive of the image ImageID
-	// names. Neither case says the registry still serves the image.
-	ImageArchiveRequired bool   `json:"imageArchiveRequired"`
-	ContainerID          string `json:"containerId,omitempty"`
-	StartedAt            int64  `json:"startedAt,omitempty"`
-	State                string `json:"state,omitempty"`
+	ContainerID  string `json:"containerId,omitempty"`
+	StartedAt    int64  `json:"startedAt,omitempty"`
+	State        string `json:"state,omitempty"`
 	// User and Group are the container's user as its .container file
 	// declares it: UID:GID for an app with shared folders, else User= and
 	// Group= as written. Empty when the file leaves it to the image, or
@@ -87,17 +103,12 @@ type App struct {
 	// Secrets are names only, never values.
 	Secrets []string `json:"secrets,omitempty"`
 	Network string   `json:"network,omitempty"`
-	// Job is "zone" for a coordinated zone export, "app" for its own
-	// export, empty when no script data belongs to the app.
-	Job string `json:"job,omitempty"`
 }
 
-// UnmarshalJSON reads an App strictly, as manifests are read, and treats
-// a missing imageArchiveRequired as true: absence never proves an image
-// can be fetched again.
+// UnmarshalJSON reads an App strictly, as manifests are read.
 func (a *App) UnmarshalJSON(data []byte) error {
 	type plain App
-	v := plain{ImageArchiveRequired: true}
+	var v plain
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&v); err != nil {
@@ -107,8 +118,9 @@ func (a *App) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// Mount is one declared mount, or a retained volume (App empty). Path is
-// the host source; View the generated Hive view, never a source of data.
+// Mount is one declared mount, or a retained volume (App empty). Path
+// identifies a host source only. Named volumes have no path. View names
+// a generated Hive view, never a source of data.
 type Mount struct {
 	Zone   string `json:"zone"`
 	App    string `json:"app,omitempty"`
@@ -123,37 +135,45 @@ type Mount struct {
 	// references.
 	Chown  bool   `json:"chown,omitempty"`
 	Policy string `json:"policy,omitempty"`
+	// Store is the ID of the store this mount uses; empty for a runtime
+	// mount, or one that could not be classified.
+	Store string `json:"store,omitempty"`
 	// Live is the observed comparison: matching, missing, retained, ...
 	Live string `json:"live,omitempty"`
 	// SharedWith lists other zone/app users of the same data.
 	SharedWith []string `json:"sharedWith,omitempty"`
 }
 
-// Job is one export script run. App empty means the coordinated zone job.
-type Job struct {
-	Zone          string   `json:"zone"`
-	App           string   `json:"app,omitempty"`
-	Apps          []string `json:"apps"`
-	Keys          []string `json:"keys"` // app:key of each script mount covered
-	Prepare       []byte   `json:"-"`
-	Verify        []byte   `json:"-"`
-	PrepareSHA256 string   `json:"prepareSHA256"`
-	VerifySHA256  string   `json:"verifySHA256,omitempty"`
+// Store is one distinct piece of data, however many mounts use it.
+//
+// ID is a stable logical key: "ZONE/volume/NAME" for a named volume,
+// "ZONE/shared/NAME" for a shared folder (its name under [folders]) and
+// "ZONE/bind/APP/TARGET" for a bind mount (TARGET without its leading
+// slash). When several apps use one host path, the smallest of their keys
+// names it. Path is set only for an original host path (shared, bind);
+// External only for a files policy there: the external backup captures
+// that path, and Hive does not copy it.
+type Store struct {
+	ID       string `json:"id"`
+	Zone     string `json:"zone"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Path     string `json:"path,omitempty"`
+	Policy   string `json:"policy"`
+	External bool   `json:"external,omitempty"`
+}
+
+// Stop is a zone whose active apps a capture stops together, by name.
+type Stop struct {
+	Zone string   `json:"zone"`
+	Apps []string `json:"apps"`
 }
 
 // SameInputs reports whether two plans were built from the same inputs:
-// config and script digests, selected containers, release identities,
-// mounts, jobs and problems. Plans hold no volatile fields.
+// config digest, selected containers, release identities, mounts, stores,
+// stops and problems. Plans hold no volatile fields.
 func (p Plan) SameInputs(other Plan) bool {
 	a, errA := json.Marshal(p)
 	b, errB := json.Marshal(other)
-	if errA != nil || errB != nil || !bytes.Equal(a, b) || len(p.Jobs) != len(other.Jobs) {
-		return false
-	}
-	for i := range p.Jobs {
-		if !bytes.Equal(p.Jobs[i].Prepare, other.Jobs[i].Prepare) || !bytes.Equal(p.Jobs[i].Verify, other.Jobs[i].Verify) {
-			return false
-		}
-	}
-	return true
+	return errA == nil && errB == nil && bytes.Equal(a, b)
 }

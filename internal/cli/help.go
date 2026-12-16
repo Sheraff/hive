@@ -49,7 +49,8 @@ Operate
   shell        Run a command in a container
   restart      Restart one app
   release      Update, roll back or manage automatic updates
-  backup       Plan and prepare app exports for your backup tool
+  backup       Plan, prepare, verify and restore app backups
+  recovery     Release a restored machine's apps
 
 Administer
   version      Compare the client and running service
@@ -59,8 +60,8 @@ Administer
 Use --app APP or --zone ZONE to inspect one app or one zone. The commands
 status, list, ports and storage show the whole host if you omit both.
 
-Run hive COMMAND --help for options, or hive release --help and
-hive backup --help for their actions.
+Run hive COMMAND --help for options, or hive release --help,
+hive backup --help and hive recovery --help for their actions.
 Use hive help TOPIC for a guide.
 
   rollout       Preview, apply and verify a change
@@ -74,7 +75,7 @@ Use hive help TOPIC for a guide.
   quadlet       Configure startup, ports and networks
   rights        Let a receiver request an automatic update
   installation  Install the service and plan an upgrade
-  backups       Write backup policies, backup.sh and verify.sh
+  backups       Choose backup policies and recover a machine
 
 Use --plain for fixed text without color, folding or screen redraws.
 Where offered, --json returns a document with ok and outcome. Watched
@@ -316,6 +317,9 @@ do its job. A file or directory on a volume can survive a failed start.
 
 Repeat --volume for each directory. The default name uses the last part
 of the path, so /data gets APP-data and /var/cache gets APP-cache.
+Each named volume is backed up cold by default: hive backup prepare stops
+the zone's apps while it copies them. No backup script or [backup] line
+is needed. See hive help backups for exceptions.
 To keep the previous default for any path, add --volume-name APP-data.
 With several mounts, put each --volume-name after the path it names.
 These forms are equivalent.
@@ -463,7 +467,7 @@ To check an app's build, see hive wait --help.
 `
 
 const helpSetup = `sudo hive setup [--owner USER] [--config DIR] [--dns "ADDRESSES"]
-                [--memory AMOUNT] [--change]
+                [--memory AMOUNT] [--change] [--recovery]
 
 Install or upgrade Hive as root using the executable you want installed.
 Setup installs the program, settings, service, socket and half-hour update
@@ -480,6 +484,11 @@ and log streams. Review app compatibility first in hive help installation.
   --change         Allow a change to existing settings
   --dns            Space-separated DNS server addresses for zones
   --memory         Limit per zone, such as 4G (the default), without swap
+  --recovery       Hold every app of a fresh machine for a restore
+
+Set up a machine to restore, before its first ordinary start. No app
+starts and Hive refuses changes until hive recovery release.
+  sudo ./hive setup --owner USER --config DIR --recovery
 
 Verify that the service runs the installed build.
   hive version --service

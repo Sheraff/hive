@@ -1,7 +1,10 @@
 # Upgrading Hive and recovering an app
 
 An upgrade replaces Hive itself. Recovering an app also needs its image,
-configuration, data and secrets. Keep those two operations separate.
+configuration, data and secrets. Keep those two operations separate. For
+data, use [`hive backup` and `hive backup restore`](../../docs/backup.md).
+The drills below rehearse a full data restore, upgrades and manual
+recovery of one app.
 
 ## Rehearse on disposable machines
 
@@ -10,17 +13,18 @@ From the repository root, with Go, a full Git clone and the
 internet access for image pulls), choose a drill and run it as a regular user.
 
 ```sh
+test/recovery/inputs.sh                  # full backup, held restore and release
 test/recovery/run.sh                     # SQLite and HTTPS
 test/recovery/run.sh postgres            # PostgreSQL over a shared socket
 HIVE_RECOVERY_SCALE=1 test/recovery/run.sh  # also measure 6 and 24 apps
 ```
 
-The [backup and restore drill](inputs.md) (`test/recovery/inputs.sh`)
-rehearses `hive backup plan`, `prepare` and `verify`, including
-`verify --config` before Hive is installed and the manifest's image
-identity, on two disposable machines.
+The [backup and restore drill](inputs.md) captures two generations on
+one guest. It interrupts an import on a fresh machine, then restores the
+older generation offline on another fresh machine. It uses the working
+tree throughout.
 
-The drills compare the first public Hive commit with the working tree,
+The upgrade drills compare the first public Hive commit with the working tree,
 including local edits. They strip debug symbols from the baseline so setup
 replaces the executable even when both builds use the same source. Such a
 run tests replacement and recovery. To check a specific upgrade or use a
@@ -193,17 +197,22 @@ checks the pinned image and named-volume data on another offline reboot.
 | Item | Recovery requirement |
 | --- | --- |
 | Host and configuration | Version the complete config folder including Quadlets and Caddy files. Preserve `/etc/hive/hive.conf` separately. Record the owner, config path, DNS, memory and optional private suffix, zone identities, ports, service versions and dependencies. |
-| Images and access | Retain pullable image digests and their corresponding source revisions. Keep or reissue the root-only `/etc/hive/registry/<zone>.json` credentials. Verify pulls before cutover. |
+| Images and access | A generation holds every running image and each previous image of a release record. Keep the corresponding source revisions. Keep or reissue the root-only `/etc/hive/registry/<zone>.json` credentials for later updates. |
 | Keys and secrets | Keep `/etc/hive/secrets/<app>/<file>` in an encrypted backup or secret manager, outside Git and logs. Preserve original data-encryption keys. A fresh login cannot decrypt old data. |
-| App state | Inventory all named volumes and bind mounts with the config and `hive status --app APP`. Record the container UID/GID, data paths, schema and recovery commands for each app. Export data through the app or its supported database tools. Avoid copying Podman's storage tree between machines. |
-| Shared folders | Back up the original directories named under `[folders]` with file metadata and permissions. Hive recreates the translated views under `/var/lib/hive/folders`. Check ownership mappings explicitly if the host IDs change. |
+| App state | `hive backup prepare --all --allow-stop` copies named volumes and cold shared folders into a generation. Copy that generation off the host. Never copy Podman's storage tree between machines. |
+| Shared folders | Your backup system captures each `files` folder or bind mount at the original path that the generation's handoff names. Hive recreates the translated views under `/var/lib/hive/folders`: never back them up. |
 | Routing and host services | Preserve DNS records, Caddy build and plugins, certificate issuance and renewal access, tailnet policy, firewall rules and non-Hive service dependencies. Keep a way to administer the replacement before changing routes. |
 
-Record the recovery point, checksums and last successful restore test with
-each backup. Use encrypted off-host storage, retention appropriate for the
+Record the generation, its manifest SHA-256 and the last successful
+restore test with each backup. Use encrypted off-host storage, retention appropriate for the
 data and a separate way to recover the backup credentials.
 
 ## Restoring a real app
+
+To rebuild a whole host from a generation, follow
+[Restore](../../docs/backup.md#restore). If you need a single app and
+have a separate export in its native format, the upgrade drills illustrate
+how to load it by hand.
 
 1. **Coordinate writes.** Pause workers and external writers where needed.
    For SQLite use an online backup or a verified, checkpointed offline snapshot.
@@ -233,5 +242,7 @@ data and a separate way to recover the backup credentials.
    replacement accepts writes, reconcile them before any switch back.
 
 Do not rehearse by overwriting a live volume, mounting a live library writable
-in a test app or running `hive prune`. A passing synthetic drill establishes a
-recovery method. Each live app still needs a restore test with its own backup.
+in a test app or running `hive prune`. During a full restore rehearsal,
+check representative data from the actual backup, such as a saved
+bookmark and its media file. A health check alone cannot show whether
+they came back together.

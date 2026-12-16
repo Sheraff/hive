@@ -7,12 +7,10 @@
 //	    <zone>/                 one folder per zone
 //	      zone.network          optional: the network that apps of this zone may join
 //	      backup.conf           optional: retained volumes that no app mounts (backup.go)
-//	      backup.sh, verify.sh  optional: the zone's backup export and its check
 //	      <app>/                one folder per app
 //	        <app>.container     what Podman runs
 //	        proxy.caddy         optional: the app's hostname block
 //	        hive.conf           optional: shared folders, updates, rights and backup policy
-//	        backup.sh, verify.sh  optional: the app's backup export and its check
 //
 // Whether a published port is inside the block of its zone depends on the
 // zone's user ID, which only the machine knows: package plan checks that.
@@ -58,8 +56,7 @@ type Zone struct {
 	// Retained is the [retained] section of backup.conf: named volumes that
 	// the zone keeps without an app, by name. Nil without the section.
 	Retained   map[string]string
-	Hooks      BackupHooks // the zone's backup.sh and verify.sh, never run by Load
-	backupConf []byte      // backup.conf, byte for byte; nil when absent
+	backupConf []byte // backup.conf, byte for byte; nil when absent
 }
 
 // App is one folder under zones/<zone>/.
@@ -89,10 +86,9 @@ type App struct {
 	May    []rights.Action
 	Socket bool
 	// Backup is the [backup] section of its hive.conf: a class for each
-	// named volume, folder:NAME or bind:/target. Nil without the section,
-	// which means no backup action at all.
+	// named volume, folder:NAME or bind:/target. Nil without the section:
+	// its named volumes are then cold, and any other mount unclassified.
 	Backup map[string]string
-	Hooks  BackupHooks // its backup.sh and verify.sh, never run by Load
 }
 
 // ContainerPath is where the app's .container file is in the config folder.
@@ -215,17 +211,15 @@ func (l *loader) zone(name string) Zone {
 			}
 		case entry.Name() == backupConfName:
 			l.backupConf(&z, path)
-		case entry.Name() == backupScriptName:
-			z.Hooks.Prepare = l.hook(path)
-		case entry.Name() == verifyScriptName:
-			z.Hooks.Verify = l.hook(path)
+		case entry.Name() == backupScriptName || entry.Name() == verifyScriptName:
+			l.problem(path, noScripts)
 		case entry.Name() == zoneConfName && entry.Type().IsRegular():
 			l.warnings = append(l.warnings, path+" is not read yet: hive has no firewall exceptions for one zone.")
 		case strings.HasSuffix(entry.Name(), ".container") && !entry.IsDir():
 			app := strings.TrimSuffix(entry.Name(), ".container")
 			l.problem(path, "an app has a folder of its own. Move this file to %s/%s/%s.", dir, app, entry.Name())
 		case !entry.IsDir():
-			l.problem(path, "only folders belong in a zone's folder, one per app, apart from zone.network, zone.conf, %s, %s and %s. Move or delete it.", backupConfName, backupScriptName, verifyScriptName)
+			l.problem(path, "only folders belong in a zone's folder, one per app, apart from zone.network, zone.conf and %s. Move or delete it.", backupConfName)
 		case !zone.ValidName(entry.Name()):
 			l.problem(path, "an app name is made of %s. Rename the folder.", zone.NameRule)
 		default:
@@ -279,12 +273,10 @@ func (l *loader) app(zoneName, name string) (App, bool) {
 			}
 			a.Folders, a.May, a.Policy, a.Backup = conf.Folders, conf.May, conf.Policy, conf.Backup
 			badConf = !ok || len(problems) > 0
-		case backupScriptName:
-			a.Hooks.Prepare = l.hook(path)
-		case verifyScriptName:
-			a.Hooks.Verify = l.hook(path)
+		case backupScriptName, verifyScriptName:
+			l.problem(path, noScripts)
 		default:
-			l.problem(path, "hive does not read this file, so nothing would be installed for it. An app's folder holds %s, for a site %s, for what the app asks of hive (shared folders, rights, backup policy) %s, and for its backup export %s and %s. Move or delete it.", containerName, proxyName, hiveConfName, backupScriptName, verifyScriptName)
+			l.problem(path, "hive does not read this file, so nothing would be installed for it. An app's folder holds %s, for a site %s, and for what the app asks of hive (shared folders, rights, backup policy) %s. Move or delete it.", containerName, proxyName, hiveConfName)
 		}
 	}
 	// A hive.conf with a problem says nothing sure about which folders and

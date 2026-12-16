@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sheraff/hive/internal/testkit"
 )
@@ -794,6 +795,10 @@ echo "first-login $(journalctl -b -u 'ssh*' --no-pager -o short-monotonic | grep
 	if socket == 0 || manager == 0 || login == 0 || socket > manager || manager > login {
 		t.Errorf("want hive's socket active before the user manager of the zone hooks, and that one before the first login:\n%s", times)
 	}
+	// Logging in proves the manager was started at boot. Its containers
+	// may still be running their first health check on a busy guest.
+	m.settled(t, "after the reboot", 30*time.Second, "hooks", "asker", "bystander", "rooted")
+	m.settled(t, "after the reboot", 30*time.Second, "beta", "site", "target")
 	m.healthy(t, "hooks", "asker", "bystander", "rooted")
 	m.healthy(t, "beta", "site", "target")
 	m.active(t, "after the reboot", 0, "hooks/asker", "hooks/rooted", "hooks/bystander", "beta/target")

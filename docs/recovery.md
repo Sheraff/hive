@@ -138,128 +138,14 @@ always skip local builds.
 
 ### Back up a local build
 
-A backup records the build that runs, not the owner tag. After a rebuild
-the tag can name a newer image while the zone still runs the old one. The
-manifest row then has `localImage: true`, `imageArchiveRequired: true` and
-`imageId` set to the full running ID. A `releaseDigest` of a local build
-names the zone copy. No registry can serve it, so never pull by it. As the
-owner, save that exact ID as an OCI archive and test the archive in a
-fresh, private store. Archives go in their own folder: verify refuses
-extra files inside a generation.
-
-Pass `--format oci-archive` and check the result by image ID. Hive
-copies a local build into a zone as an OCI archive. An archive in
-Podman's default `docker-archive` format can load back into the owner
-store with the right ID and still reach the zone under another ID. A
-fresh install from such an archive then fails with
-`cannot verify local image`. This does not happen to every image. The script below checks both the format and
-the ID, and publishes the archive only after both pass.
-
-```sh
-#!/bin/sh
-# run as the owner
-set -eu
-images=$HOME/hive-images
-work=$(mktemp -d)
-# The test store holds files owned by subordinate IDs.
-trap 'podman unshare rm -rf "$work"' EXIT
-
-hive backup prepare --app notes --output "$HOME/hive-exports" --json \
-  > "$work/prepare.json"
-gen=$(jq -er .result.directory "$work/prepare.json")
-hive backup verify --input "$gen"
-id=$(jq -er '.plan.apps[] | select(.name == "notes") | .imageId' \
-  "$gen/manifest.json")
-if ! printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{64}'; then
-  echo "unexpected image ID: $id" >&2
-  exit 1
-fi
-
-mkdir -p -m 700 "$images"
-archive=$images/$(basename -- "$gen")-notes.tar
-part=$archive.part
-if [ -e "$archive" ] || [ -e "$part" ]; then
-  echo "$archive or $part already exists" >&2
-  exit 1
-fi
-if ! podman image exists "$id"; then
-  echo "image $id is unavailable in the owner store" >&2
-  exit 1
-fi
-podman save --format oci-archive -o "$part" "$id"
-if ! tar -tf "$part" | grep -Eqx '(\./)?oci-layout'; then
-  echo "$part is not an OCI archive" >&2
-  exit 1
-fi
-
-# Load it into a throwaway store and check the ID.
-podman --root "$work/store" --runroot "$work/run" load -q -i "$part" \
-  > /dev/null
-loaded=$(podman --root "$work/store" --runroot "$work/run" \
-  image inspect --format '{{.Id}}' "$id")
-if [ "$loaded" != "$id" ]; then
-  echo "$part loads as $loaded, not $id" >&2
-  exit 1
-fi
-# ln refuses an existing name, so a checked archive never replaces another.
-ln -- "$part" "$archive"
-rm -- "$part"
-printf '%s\n' "$archive"
-```
-
-A failed run leaves `$part` for review. Delete it before the next run.
-
-Back up the archive together with its generation. Never save the tag or a
-rebuild instead: a rebuild rarely has the same ID. If the image is
-unavailable in the owner store, Hive's verified copy may still be in the
-zone, but Hive offers no owner export from a zone. Mark that generation
-as lacking its image, keep the next build until it is archived, and treat
-a restore of this one as a reviewed new build.
-
-### Restore a local build
-
-Restore the image before the app. As the owner, verify the restored
-generation, load the archive into the owner store, check the ID recorded
-in the manifest and put back the declared tag, the row's `image`. Hive
-then copies that exact ID into the zone on the first apply, as for any
-local build.
-
-```sh
-#!/bin/sh
-# run as the owner: GENERATION-DIR ARCHIVE
-set -eu
-gen=${1:?generation directory} archive=${2:?archive}
-hive backup verify --input "$gen"
-row=$(jq -ec '[.plan.apps[] | select(.name == "notes")]
-  | if length == 1 then .[0] else error("one notes row expected") end' \
-  "$gen/manifest.json")
-id=$(printf '%s' "$row" | jq -er .imageId)
-tag=$(printf '%s' "$row" | jq -er .image)
-if ! printf '%s\n' "$id" | grep -Eqx '[0-9a-f]{64}'; then
-  echo "unexpected image ID: $id" >&2
-  exit 1
-fi
-# Never move a tag that already names another image.
-if podman image exists "$tag" &&
-  [ "$(podman image inspect --format '{{.Id}}' "$tag")" != "$id" ]; then
-  echo "$tag already names another image" >&2
-  exit 1
-fi
-podman load -q -i "$archive" > /dev/null
-loaded=$(podman image inspect --format '{{.Id}}' "$id")
-if [ "$loaded" != "$id" ]; then
-  echo "$archive loads as $loaded, not $id" >&2
-  exit 1
-fi
-podman tag "$id" "$tag"
-podman image inspect --format '{{.Id}}' "$tag"
-```
-
-Compare the printed ID with `imageId`, then restore the config and run
-`hive apply --dry-run` for the app. The preview must name that ID. After
-the apply, `hive release status --app notes` must show it as the pin. If
-the archive is missing or loads as another ID, stop: Hive refuses a
-missing tag, and a rebuild is a new build, not this backup.
+[`hive backup prepare`](backup.md#prepare) archives the image that each
+app runs by its full ID, local builds included, together with the current
+and previous images of each release record. The owner tag is not used:
+after a rebuild it can name a newer image than the one the zone runs.
+[`hive backup restore`](backup.md#restore) loads those images offline and
+restores the release records, so a restored app keeps its verified build
+and its rollback target. A rebuild rarely has the same ID: never replace
+a backed-up image with one.
 
 ## Operate one app
 

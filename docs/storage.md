@@ -10,7 +10,7 @@ These are declarations and expected locations. Hive reads config and local
 accounts. It does not open the data, inspect a running container or test
 permissions. A missing row cannot prove that data is unused. Check older
 config, current mounts and backups before removing an app or pruning a zone.
-To classify each mount for backups, see [Back up app data](backup.md).
+To see what a backup copies and stops, see [Back up and restore app data](backup.md).
 Pruning a zone deletes its home, including retained volumes.
 
 ## Give a new app persistent data
@@ -31,8 +31,11 @@ needs a fresh start. Avoid adding [Podman's U option](https://docs.podman.io/en/
 as a workaround. It recursively changes ownership of the source.
 Omit `--dry-run` to
 write the app folder. Review `hive storage --app notes` and `hive apply --app notes --dry-run`
-before applying. Test an update against a backup when the app migrates data.
-An image rollback leaves data changes in place.
+before applying. The new volume needs no backup settings:
+`hive backup plan --zone shared` shows it copied while the zone is stopped,
+as described in [Back up and restore app data](backup.md#add-an-app-with-a-volume). Test an update
+against a backup when the app migrates data. An image rollback leaves data
+changes in place.
 
 ### Mount several volumes
 
@@ -370,8 +373,8 @@ of the mount, without an independent test of the kernel mount or app access.
 **Never use any of these results as authorization to delete data.** Opaque
 declarations, backup needs and other consumers can all be invisible. Anonymous
 volumes are excluded. The scan omits options, labels, secrets and host paths.
-Hive never visits a volume's files, tests a write, starts a stopped zone,
-prunes data or asks Podman to compute disk usage.
+The inventory never visits a volume's files, tests a write, starts a stopped
+zone, prunes data or asks Podman to compute disk usage.
 
 Only root and the owner may ask for the live inventory. The service runs a
 fixed metadata query as the zone user. The CLI compares with the local

@@ -14,54 +14,52 @@ import (
 	"github.com/Sheraff/hive/internal/zone"
 )
 
-// Backup policy is opt-in and declarative. An app's hive.conf may classify
-// its storage under [backup], one line per mount:
+// Backup policy is declarative, and an ordinary app needs none: every
+// named volume of an app is backed up cold by default. An app's hive.conf
+// may classify its storage under [backup], one line per mount:
 //
 //	[backup]
-//	web-data = files              # a named volume, by its exact name
-//	folder:music = files          # a shared folder of [folders]
-//	bind:/srv/cache = disposable  # a plain bind, by its target in the container
-//	db-data = script              # exported by backup.sh
+//	media = files                 # a named volume, by its exact name
+//	folder:vault = cold           # a shared folder of [folders]
+//	bind:/srv/cache = disposable  # a plain bind mount, by its target
 //
-// "files" leaves the data to the owner's external backup system, which
-// captures the original path. "script" says that an export made by
-// backup.sh covers it. "disposable" omits it on purpose.
+// "cold" copies the data while every app of the zone is stopped. "files"
+// archives a named volume while its app runs, and leaves a shared folder or
+// bind mount to the owner's external backup system, which captures the
+// original path: never use it for a live database. "disposable" leaves the
+// data out on purpose: a restore starts it empty. A shared folder needs a
+// line; a bind mount is files or disposable.
 //
 // A zone may hold backup.conf, which acknowledges named volumes that no app
 // of the zone mounts any more but that the zone keeps on purpose:
 //
 //	[retained]
-//	old-data = files
+//	old-data = cold
 //
-// backup.sh and verify.sh, next to an app's files or a zone's, are the
-// export and its optional check. Hive only reads them as bytes: it never
-// installs them in a zone, and neither Load nor the service runs them.
+// Hive runs no backup scripts: a backup.sh or verify.sh is refused.
 //
 // Load checks what can be said from the files alone. Whether every mount is
-// classified, whether a key matches a mount, and whether the scripts agree
-// are questions for the backup plan, so an app without a policy, or with a
-// stale one, stays deployable.
+// classified and whether a key matches a mount are questions for the backup
+// plan, so an app with a stale policy stays deployable.
 
 const (
 	sectionBackup   = "backup"
 	sectionRetained = "retained"
 
 	backupConfName = "backup.conf"
-	// The export, run by the owner's "hive backup prepare", never by hive's
-	// service.
+	// The former export scripts, which Hive refuses now.
 	backupScriptName = "backup.sh"
-	// The optional check of an export, run right after backup.sh.
 	verifyScriptName = "verify.sh"
 
-	// The most bytes hive reads of a backup.conf or a script: far more
-	// than either needs, and little enough to hold in memory.
+	// The most bytes hive reads of a backup.conf: far more than it needs,
+	// and little enough to hold in memory.
 	maxBackupFile = 1 << 20
 )
 
 // The classes of a [backup] or [retained] line.
 const (
+	BackupCold       = "cold"
 	BackupFiles      = "files"
-	BackupScript     = "script"
 	BackupDisposable = "disposable"
 )
 
@@ -71,30 +69,13 @@ const (
 	BackupBindPrefix   = "bind:"
 )
 
-// BackupHooks are a folder's backup.sh and verify.sh, byte for byte. Each
-// is nil when the file is absent. They are never written out as JSON: a
-// plan records their hashes instead.
-type BackupHooks struct {
-	Prepare []byte `json:"-"`
-	Verify  []byte `json:"-"`
-}
-
 // BackupConfPath is where the zone's backup.conf is in the config folder.
 func (z Zone) BackupConfPath() string {
 	return zonesDir + "/" + z.Name + "/" + backupConfName
 }
 
-// BackupScriptPath and VerifyScriptPath are where a zone's hooks are.
-func (z Zone) BackupScriptPath() string { return zonesDir + "/" + z.Name + "/" + backupScriptName }
-func (z Zone) VerifyScriptPath() string { return zonesDir + "/" + z.Name + "/" + verifyScriptName }
-
-// BackupScriptPath and VerifyScriptPath are where an app's hooks are.
-func (a App) BackupScriptPath() string {
-	return fmt.Sprintf("%s/%s/%s/%s", zonesDir, a.Zone, a.Name, backupScriptName)
-}
-func (a App) VerifyScriptPath() string {
-	return fmt.Sprintf("%s/%s/%s/%s", zonesDir, a.Zone, a.Name, verifyScriptName)
-}
+// noScripts is what Load says of a leftover backup.sh or verify.sh.
+const noScripts = "Hive runs no backup scripts: named volumes are copied cold by default, and [backup] in an app's hive.conf classifies the rest. Remove this file."
 
 // parseBackupLine reads one line under [backup], "key = class", into
 // policy, which holds the lines before it. It returns what it refuses, or
@@ -105,10 +86,16 @@ func parseBackupLine(line string, policy map[string]string) string {
 	switch {
 	case !found || key == "" || class == "":
 		return fmt.Sprintf("write a backup policy as \"name = %s\", \"%sname = %s\" or \"%s/path/in/the/container = %s\", one per line.",
-			BackupFiles, BackupFolderPrefix, BackupScript, BackupBindPrefix, BackupDisposable)
-	case class != BackupFiles && class != BackupScript && class != BackupDisposable:
-		return fmt.Sprintf("%q is no backup policy. Write %s (the external backup captures the original path), %s (%s exports it) or %s (left out on purpose).",
-			class, BackupFiles, BackupScript, backupScriptName, BackupDisposable)
+			BackupFiles, BackupFolderPrefix, BackupCold, BackupBindPrefix, BackupDisposable)
+	case class == "script":
+		return fmt.Sprintf("%q: Hive runs no backup scripts. Write %s (copied while the zone is stopped, the default of a named volume), %s or %s.",
+			class, BackupCold, BackupFiles, BackupDisposable)
+	case class != BackupCold && class != BackupFiles && class != BackupDisposable:
+		return fmt.Sprintf("%q is no backup policy. Write %s (copied while the zone is stopped), %s (archived while the app runs, or for a host path captured by the external backup) or %s (left out on purpose).",
+			class, BackupCold, BackupFiles, BackupDisposable)
+	case class == BackupCold && strings.HasPrefix(key, BackupBindPrefix):
+		return fmt.Sprintf("%s = %s: Hive does not copy a bind mount itself. Write %s (the external backup captures the host path) or %s, or use a named volume.",
+			key, class, BackupFiles, BackupDisposable)
 	}
 	if wrong := backupKeyProblem(key); wrong != "" {
 		return wrong
@@ -150,7 +137,7 @@ func cleanAbsolute(p string) bool {
 }
 
 // parseBackupConf reads a zone's backup.conf: one section, [retained], of
-// "volume = files" or "volume = disposable" lines.
+// "volume = cold" or "volume = disposable" lines.
 func parseBackupConf(content []byte) (retained map[string]string, problems []string) {
 	problem := func(n int, format string, args ...any) {
 		problems = append(problems, fmt.Sprintf("line %d: ", n)+fmt.Sprintf(format, args...))
@@ -184,11 +171,11 @@ func parseBackupConf(content []byte) (retained map[string]string, problems []str
 			name, class = strings.TrimSpace(name), strings.TrimSpace(class)
 			switch {
 			case !found || name == "" || class == "":
-				problem(n, "write a retained volume as \"name = %s\" or \"name = %s\", one per line.", BackupFiles, BackupDisposable)
+				problem(n, "write a retained volume as \"name = %s\" or \"name = %s\", one per line.", BackupCold, BackupDisposable)
 			case !volumeNameForm.MatchString(name):
 				problem(n, "%q cannot be a named volume's name. Write the volume's exact name.", name)
-			case class != BackupFiles && class != BackupDisposable:
-				problem(n, "%q: a retained volume is %s (the external backup captures it) or %s (left out on purpose). No app exports it.", class, BackupFiles, BackupDisposable)
+			case class != BackupCold && class != BackupDisposable:
+				problem(n, "%q: a retained volume is %s (kept: Hive copies it, no app uses it) or %s (left out on purpose).", class, BackupCold, BackupDisposable)
 			case retained[name] != "":
 				problem(n, "%s is there twice. Give each volume one line.", name)
 			default:
@@ -213,16 +200,7 @@ func (l *loader) backupConf(z *Zone, path string) {
 	z.Retained = retained
 }
 
-// hook reads a backup.sh or a verify.sh as bytes. It is not run.
-func (l *loader) hook(path string) []byte {
-	data, ok := l.readBounded(path)
-	if !ok {
-		return nil
-	}
-	return append([]byte{}, data...)
-}
-
-// readBounded is readPlain for the backup files: a plain file of at most
+// readBounded is readPlain for backup.conf: a plain file of at most
 // maxBackupFile bytes that not every user may change.
 func (l *loader) readBounded(path string) ([]byte, bool) {
 	info, err := fs.Lstat(l.fsys, path)
@@ -237,7 +215,8 @@ func (l *loader) readBounded(path string) ([]byte, bool) {
 		l.problem(path, "this must be a plain file, not a folder or a link.")
 		return nil, false
 	case info.Mode().Perm()&0o002 != 0:
-		// The owner runs the scripts: not everyone may change them.
+		// It decides what the owner's backups keep: not everyone may
+		// change it.
 		l.problem(path, "every user of the machine may write to this file. Run chmod o-w on it.")
 		return nil, false
 	case info.Size() > maxBackupFile:
@@ -264,7 +243,7 @@ func (l *loader) readBounded(path string) ([]byte, bool) {
 
 // BackupDigest is the lowercase hex SHA-256 of every file of the config
 // folder that hive reads, with its path: the Caddyfile, and each zone's and
-// app's files, the backup scripts included. Two configs with the same
+// app's files. Two configs with the same
 // digest have the same files byte for byte. Secret files are not in the
 // config folder and are not part of it.
 func (c *Config) BackupDigest() string {
@@ -283,14 +262,10 @@ func (c *Config) BackupDigest() string {
 		dir := zonesDir + "/" + z.Name + "/"
 		add(dir+NetworkFile, z.Network)
 		add(dir+backupConfName, z.backupConf)
-		add(dir+backupScriptName, z.Hooks.Prepare)
-		add(dir+verifyScriptName, z.Hooks.Verify)
 		for _, a := range z.Apps {
 			add(a.ContainerPath(), a.Container)
 			add(a.ProxyPath(), a.Proxy)
 			add(a.HiveConfPath(), a.hiveConf)
-			add(a.BackupScriptPath(), a.Hooks.Prepare)
-			add(a.VerifyScriptPath(), a.Hooks.Verify)
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))

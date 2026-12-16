@@ -91,6 +91,7 @@ const (
 // Info describes what is at a path.
 type Info struct {
 	Kind     Kind
+	Size     int64       // bytes, for regular files
 	Mode     fs.FileMode // permission bits only
 	UID, GID int
 	Target   string // for a Link

@@ -22,7 +22,9 @@ type Status struct {
 	Config string    `json:"config"` // the config folder
 	// ConfigError explains why only installed apps could be shown.
 	ConfigError string `json:"configError,omitempty"`
-	Zones       []Zone `json:"zones"`
+	// RecoveryPhase is present only while the host is held for recovery.
+	RecoveryPhase string `json:"recoveryPhase,omitempty"`
+	Zones         []Zone `json:"zones"`
 	// App is set when one app was asked about: then Zones holds that app
 	// alone, with its Detail.
 	App string `json:"app,omitempty"`
