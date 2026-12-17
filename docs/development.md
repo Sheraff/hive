@@ -130,7 +130,10 @@ To check diagnosis and live storage together, select both scenarios. They run in
 go test -tags vm -count=1 -v -run '^(TestDiagnosis|TestLiveStorage)$' ./test/vm
 ```
 
-For backup changes, exercise the archive formats, policy, protocol and service before running the [backup and restore drill](../test/recovery/inputs.md) on disposable guests.
+For backup changes, pick the tests that cover the affected formats, policy,
+protocol or service. Use the [backup and restore drill](../test/recovery/inputs.md)
+for changes to recovery and the [streamed capture drill](../test/recovery/stream-capture/README.md)
+for changes to the receiver protocol or buffering.
 
 The ordinary tests include the [schema 2 compatibility check](../internal/backup/compatibility_test.go).
 It uses a fixed synthetic manifest, receipt and configuration from the
@@ -174,7 +177,16 @@ Match `-parallel` to `HIVE_VM_MACHINES` so Go excludes the wait for a slot from 
 
 Allow roughly half an hour for the regular VM suite with two concurrent guests on the test host. Use a longer timeout on a slower machine. Regular runs skip the opt-in load, release and previous-binary drills. Use the workload commands below for the first two. The [recovery drill](../test/recovery/README.md) covers upgrade, downgrade, replacement and reboot. For the last three commands use a full clone or supply a compatible baseline via `HIVE_TEST_PREVIOUS`. Each [example](../examples/) has its own instructions. Keep real data and credentials out of every guest.
 
-Before release, run the full suite and the separate recovery drills. For planning, one run took about 9 minutes 10 seconds for 54 VM scenarios with 12 slots, including one five-minute load round, six release rounds and the downgrade test. Allow extra time for longer workloads, separate recovery drills and examples.
+## Before release
+
+Count the tests already run during development. Compare the candidate with
+the tested code and rerun only the checks affected by later edits. A commit
+or a release build from the same source does not by itself warrant another
+VM run. Use the full suite when changes span the system or coverage is
+unclear. Choose separate recovery drills for risks the earlier runs missed.
+
+At deployment, [verify the build and service](automation.md#verify-an-upgrade),
+review the host preview and check app health after the switch.
 
 ## The virtual machine
 
@@ -198,6 +210,7 @@ Every scenario runs on a separate guest. A failure ends its own sequence. A gues
 | Release identity and lifecycle | `TestGuardedIndex`, `TestGuardedRecovery`, `TestGuardedTagAdoption`, `TestGuardedExitToNative` |
 | Data and retention | `TestLiveStorage`, `TestVolumeContract`, `TestPruneIdentity`, `TestSharePreview` |
 | Backup, interruption and recovery on fresh guests | `TestBackup`, `TestBackupDrills` |
+| Streamed backup, receiver failures and offline recovery | [`TestBackupStream`](../test/recovery/stream-capture/README.md) (opt-in) |
 | New app and broken config | `TestNewApp`, `TestDiagnosis` |
 | Shared folders | `TestFolders`, `TestFoldersChange`, `TestFoldersReboot` |
 | Rights | `TestRights`, `TestRightsReboot` |

@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -34,6 +36,96 @@ func streamProblem(o options) string {
 		return "--manifest needs a file after it."
 	}
 	return ""
+}
+
+// maxBufferMiB is the largest and the default buffer of a streamed prepare.
+const maxBufferMiB = 512
+
+// streamTarget is where hive backup prepare --stream-fd sends a generation.
+// Its zero value means a folder, --output.
+type streamTarget struct{ fd, bufferMiB int }
+
+func (s streamTarget) on() bool { return s.fd != 0 }
+
+func (s streamTarget) bufferBytes() int { return s.bufferMiB << 20 }
+
+// flags are the options that name s again in a suggested command.
+func (s streamTarget) flags() string {
+	out := "--stream-fd " + strconv.Itoa(s.fd)
+	if s.bufferMiB != maxBufferMiB {
+		out += " --buffer-mib " + strconv.Itoa(s.bufferMiB)
+	}
+	return out
+}
+
+// prepareTarget reads where hive backup prepare writes, or says why the
+// options do not go together. A stream always runs a reviewed plan: the
+// program at its other end has to know which one.
+func prepareTarget(o options) (s streamTarget, problem string) {
+	given := func(flag string) bool { return slices.Contains(o.given, flag) }
+	switch {
+	case given("--stream-fd") && given("--output"):
+		return s, "Choose one of --output DIR and --stream-fd N. A stream writes no generation folder."
+	case given("--buffer-mib") && !given("--stream-fd"):
+		return s, "--buffer-mib goes with --stream-fd N, the only mode with a memory buffer."
+	case !given("--stream-fd") && o.output == "":
+		return s, "hive backup prepare needs --output DIR: a folder you own, outside the config and the app data. A backup program can use --stream-fd N instead."
+	case !given("--stream-fd"):
+		return s, ""
+	}
+	fd, ok := canonicalNumber(o.streamFD)
+	if !ok || fd < 3 {
+		return s, "--stream-fd needs the number of an inherited file descriptor, 3 or higher, in plain decimal digits."
+	}
+	buffer := maxBufferMiB
+	if given("--buffer-mib") {
+		if buffer, ok = canonicalNumber(o.bufferMiB); !ok || buffer < 1 || buffer > maxBufferMiB {
+			return s, fmt.Sprintf("--buffer-mib needs a whole number from 1 to %d, in plain decimal digits.", maxBufferMiB)
+		}
+	}
+	if !given("--expect-plan-sha256") {
+		return s, "--stream-fd needs --expect-plan-sha256 HEX: the planSHA256 that hive backup plan --json reported for the same target."
+	}
+	return streamTarget{fd: fd, bufferMiB: buffer}, ""
+}
+
+// canonicalNumber reads a decimal number written the one usual way: no
+// sign, space or leading zero.
+func canonicalNumber(s string) (int, bool) {
+	n, err := strconv.ParseInt(s, 10, 32)
+	return int(n), err == nil && strconv.FormatInt(n, 10) == s
+}
+
+// inheritedSocket checks that fd is an open socket. It must run before this
+// command opens a connection: after that, a number the caller never passed
+// could be the connection to Hive's own service.
+func inheritedSocket(fd int) error {
+	info, err := os.Stat("/proc/self/fd/" + strconv.Itoa(fd))
+	if err != nil || info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("--stream-fd %d is not an open socket inherited from the program that started Hive. Nothing was stopped or copied.", fd)
+	}
+	return nil
+}
+
+// streamAdvice says what to look at before streaming again, by the code of
+// the failure.
+func streamAdvice(code string, s streamTarget) string {
+	const again = " Then plan again: restarted apps change the plan's SHA-256."
+	switch code {
+	case "buffer_wait_exceeded":
+		advice := "Compare this zone's cold data size with the buffer and the receiver's throughput. A steady receiver can still be too slow. Hive allows each zone 5 seconds in total of waiting for buffer space, even if data keeps moving."
+		if s.bufferMiB < maxBufferMiB {
+			advice += fmt.Sprintf(" A larger --buffer-mib, up to %d, also helps.", maxBufferMiB)
+		}
+		return advice + again
+	case "receiver_failed", "receiver_stalled", "checkpoint_refused", "checkpoint_timeout":
+		return "Check the backup program that reads the stream, and its destination." + again
+	case "buffer_unavailable":
+		return "Check the job's memory limits, including LimitMEMLOCK under systemd, or choose a smaller --buffer-mib." + again
+	case "stream_unsupported":
+		return "Check that the Hive client and service both support streaming before trying again."
+	}
+	return "Review the plan and its problems before streaming again. Restarted apps change its SHA-256."
 }
 
 // untilDone runs f, but does not wait for it once ctx has ended. A read of

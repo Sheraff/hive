@@ -41,6 +41,10 @@ type backupFuncs struct {
 	build   func(*config.Config, look.Storage, look.LiveStorage, look.Status, backup.Scope) backup.Plan
 	stores  func(*config.Config, look.Storage) ([]backup.Store, error)
 	prepare func(ctx context.Context, p backup.Plan, output string, allowStop bool, remote backup.Remote, recheck func(backup.Plan) error) (backup.Result, error)
+	// prepareStream owns the channel fd from the call on, and closes it.
+	prepareStream func(ctx context.Context, p backup.Plan, fd, bufferBytes int, allowStop bool, remote backup.Remote, recheck func(backup.Plan) error) (backup.Result, error)
+	// channel checks fd before anything else of this process is opened.
+	channel func(fd int) error
 	verify  func(context.Context, string) (backup.Result, error)
 	// A nil separate manifest means the stream's manifest comes first.
 	verifyStream func(ctx context.Context, src, manifest io.Reader, expectedSHA256 string) (backup.Result, error)
@@ -79,6 +83,12 @@ func (f backupFuncs) withDefaults() backupFuncs {
 	}
 	if f.prepare == nil {
 		f.prepare = backup.Prepare
+	}
+	if f.prepareStream == nil {
+		f.prepareStream = backup.PrepareStream
+	}
+	if f.channel == nil {
+		f.channel = inheritedSocket
 	}
 	if f.verify == nil {
 		f.verify = backup.Verify
@@ -417,11 +427,16 @@ func inspectFailure(f *backup.Failure) suggestion {
 // A one-off command suggested after a review must keep the review's
 // guard, including when the owner supplied it but forgot --allow-stop.
 func prepareCommand(p backup.Plan, output, digest string) string {
+	return prepareCommandTo(p, "--output "+backupPathArg(output), digest)
+}
+
+// prepareCommandTo takes the options that say where the generation goes.
+func prepareCommandTo(p backup.Plan, target, digest string) string {
 	cmd := "hive backup prepare " + scopeFlags(p.Scope)
 	if len(p.Stops) > 0 {
 		cmd += " --allow-stop"
 	}
-	return cmd + " --output " + backupPathArg(output) + " --expect-plan-sha256 " + digest
+	return cmd + " " + target + " --expect-plan-sha256 " + digest
 }
 
 var plainBackupPath = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
@@ -640,7 +655,8 @@ func orUnknown(s string) string {
 
 // handoff is what the external backup program needs from a generation:
 // which one to pin, the digest its receipt names, and the original host
-// paths it must capture in the same run and later restore.
+// paths it must capture in the same run and later restore. Directory is
+// empty for a streamed generation, which has no folder on this host.
 type handoff struct {
 	Generation     string          `json:"generation"`
 	Directory      string          `json:"directory"`
@@ -697,7 +713,34 @@ func writeExternal(w io.Writer, inputs []externalInput) {
 	look.Fields(w, rows)
 }
 
-// prepareDocument reports a published generation.
+// directoryHandoff refuses a generation without its folder, the one thing
+// that the backup program has to copy.
+func directoryHandoff(r backup.Result, p backup.Plan) (handoff, error) {
+	h, err := handoffOf(r, p.Stores)
+	if err == nil && r.Directory == "" {
+		err = errors.New("The generation does not name its folder.")
+	}
+	return h, err
+}
+
+// streamHandoff refuses a streamed result that names a folder, or that does
+// not identify what was sent.
+func streamHandoff(r backup.Result, p backup.Plan) (handoff, error) {
+	h, err := handoffOf(r, p.Stores)
+	switch {
+	case err != nil:
+		return h, err
+	case r.Directory != "":
+		return h, errors.New("The streamed generation names a folder on this host.")
+	case r.Generation == "" || !sha256Hex.MatchString(r.ManifestSHA256):
+		return h, errors.New("The streamed generation lacks its name or manifest SHA-256.")
+	case r.ConfigSHA256 != p.ConfigSHA256:
+		return h, errors.New("The streamed generation records another configuration than the plan.")
+	}
+	return h, nil
+}
+
+// prepareDocument reports a published or streamed generation.
 type prepareDocument struct {
 	Outcome        string       `json:"outcome"`
 	Scope          backup.Scope `json:"scope"`
@@ -742,8 +785,9 @@ func backupPrepare(env Env, o options, _ []string) int {
 	if !ok {
 		return exitUsage
 	}
-	if o.output == "" {
-		return usage(env, "hive backup prepare needs --output DIR: a folder you own, outside the config and the app data.")
+	stream, problem := prepareTarget(o)
+	if problem != "" {
+		return usage(env, problem)
 	}
 	if slices.Contains(o.given, "--expect-plan-sha256") && !sha256Hex.MatchString(o.expectPlan) {
 		return usage(env, "--expect-plan-sha256 needs the planSHA256 of hive backup plan: 64 lowercase hexadecimal digits.")
@@ -758,14 +802,22 @@ func backupPrepare(env Env, o options, _ []string) int {
 	fail := func(code string, err error, next ...suggestion) int {
 		return beforeCapture(backupRefusal{Code: code, Error: err.Error(), Next: next})
 	}
-	output, err := filepath.Abs(o.output)
-	if err != nil {
-		return fail("invalid_output", err)
+	output := "" // stays empty for a stream
+	if !stream.on() {
+		var err error
+		if output, err = filepath.Abs(o.output); err != nil {
+			return fail("invalid_output", err)
+		}
 	}
 	// Who runs it is checked before anything is asked or read.
 	id, err := ownerProcess(env, f, "backup prepare")
 	if err != nil {
 		return fail("permission_required", err)
+	}
+	if stream.on() {
+		if err := f.channel(stream.fd); err != nil {
+			return fail("invalid_stream", err)
+		}
 	}
 	c := env.service()
 	if c == nil && !o.json {
@@ -800,12 +852,18 @@ func backupPrepare(env Env, o options, _ []string) int {
 			Next:  []suggestion{{"Review the current plan and use its SHA-256.", planCmd.Command}}})
 	}
 	if len(before.plan.Stops) > 0 && !o.allowStop {
+		allow := suggestion{"Allow these stops for this run.", prepareCommand(before.plan, output, digest)}
+		if stream.on() {
+			allow = suggestion{"Allow these stops for this run, from the program that passes the descriptor.", prepareCommandTo(before.plan, stream.flags(), digest)}
+		}
 		return beforeCapture(backupRefusal{Code: "permission_required", Stops: before.plan.Stops,
 			Error: fmt.Sprintf("This backup stops %d app(s) in zone(s) %s while it copies cold data. Nothing was stopped or copied. Add --allow-stop to allow it.", stoppedApps(before.plan.Stops), stoppedZones(before.plan.Stops)),
-			Next:  []suggestion{{"Allow these stops for this run.", prepareCommand(before.plan, output, digest)}, planCmd}})
+			Next:  []suggestion{allow, planCmd}})
 	}
-	if output, err = checkOutput(output, before.folder, env.SettingsPath, before.storage); err != nil {
-		return fail("invalid_output", err)
+	if !stream.on() {
+		if output, err = checkOutput(output, before.folder, env.SettingsPath, before.storage); err != nil {
+			return fail("invalid_output", err)
+		}
 	}
 	recheck := func(expected backup.Plan) (err error) {
 		// Fail closed, whatever happens here.
@@ -833,8 +891,10 @@ func backupPrepare(env Env, o options, _ []string) int {
 		case after.folder != before.folder || after.owner != before.owner || !expected.SameInputs(after.plan):
 			return expected.ChangeFailure(after.plan, "recheck", "Configuration, images, containers or storage changed during the backup")
 		}
-		if _, err := checkOutput(output, after.folder, env.SettingsPath, after.storage); err != nil {
-			return err
+		if !stream.on() {
+			if _, err := checkOutput(output, after.folder, env.SettingsPath, after.storage); err != nil {
+				return err
+			}
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("Interrupted before publication: %w", ctx.Err())
@@ -847,11 +907,19 @@ func backupPrepare(env Env, o options, _ []string) int {
 		msg := "No app stops: archiving data and images while apps run. Ctrl-C cancels."
 		if len(before.plan.Stops) > 0 {
 			msg = fmt.Sprintf("Hive will stop %d app(s) in zone(s) %s for the cold copy and request a restart even if the copy fails. Ctrl-C cancels.", stoppedApps(before.plan.Stops), stoppedZones(before.plan.Stops))
+			if stream.on() {
+				msg += " It aborts the run when a stopped zone has waited 5 seconds in total for buffer space."
+			}
 		}
 		fmt.Fprintln(env.Stderr, look.Muted(env.Stderr, look.Prose(env.Stderr, msg, 0)))
-		ctx, finishProgress = prepareProgress(ctx, env.Stderr)
+		ctx, finishProgress = prepareProgress(ctx, env.Stderr, stream.on())
 	}
-	result, err := f.prepare(ctx, before.plan, output, o.allowStop, f.remote(c), recheck)
+	var result backup.Result
+	if stream.on() {
+		result, err = f.prepareStream(ctx, before.plan, stream.fd, stream.bufferBytes(), o.allowStop, f.remote(c), recheck)
+	} else {
+		result, err = f.prepare(ctx, before.plan, output, o.allowStop, f.remote(c), recheck)
+	}
 	if result.Timings == nil {
 		result.Timings = &backup.Timings{}
 	}
@@ -860,22 +928,35 @@ func backupPrepare(env Env, o options, _ []string) int {
 		finishProgress()
 	}
 	if err != nil {
-		return refuse(env, o, prepareFailure(ctx, scope, output, result, err, planCmd))
+		return refuse(env, o, prepareFailure(ctx, scope, output, stream, result, err, planCmd))
 	}
 	result.Artifacts, result.External = nonNil(result.Artifacts), nonNil(result.External)
-	h, err := handoffOf(result, before.plan.Stores)
+	var h handoff
+	if stream.on() {
+		h, err = streamHandoff(result, before.plan)
+	} else {
+		h, err = directoryHandoff(result, before.plan)
+	}
 	if err != nil {
-		return refuse(env, o, prepareFailure(ctx, scope, output, result, &backup.Failure{Code: "handoff_failed", Phase: "publish", Cause: err}, planCmd))
+		return refuse(env, o, prepareFailure(ctx, scope, output, stream, result, &backup.Failure{Code: "handoff_failed", Phase: "publish", Cause: err}, planCmd))
 	}
 	d := prepareDocument{Outcome: "prepared", Scope: scope, Config: before.folder, ConfigSHA256: before.plan.ConfigSHA256,
 		ConfigRevision: before.plan.ConfigRevision, PlanSHA256: digest, Stops: nonNil(before.plan.Stops), Timings: result.Timings, Result: result, Handoff: h,
 		Next: []suggestion{{"Check this generation again later, offline.", "hive backup verify --input " + backupPathArg(result.Directory)}}}
+	if stream.on() {
+		// The receiver decides when the backup is complete: there is
+		// nothing on this host to verify or copy.
+		d.Outcome, d.Next = "streamed", []suggestion{}
+	}
 	if o.json {
 		return document(env, d)
 	}
 	w := env.Stdout
-	summary := "Copy this generation off the host, with the external inputs of the same run."
-	look.Headline(w, "PREPARED", result.Directory, summary)
+	if stream.on() {
+		look.Headline(w, "STREAMED", result.Generation, "Hive sent every archive and the manifest to the receiving program.")
+	} else {
+		look.Headline(w, "PREPARED", result.Directory, "Copy this generation off the host, with the external inputs of the same run.")
+	}
 	fields := [][2]string{{"scope", scopeName(scope)}, {"generation", result.Generation}, {"manifest sha256", result.ManifestSHA256},
 		{"config sha256", d.ConfigSHA256}, {"plan sha256", d.PlanSHA256}}
 	if d.ConfigRevision != "" {
@@ -889,7 +970,11 @@ func backupPrepare(env Env, o options, _ []string) int {
 	look.Fields(w, fields)
 	writeBackupTimings(w, d.Timings)
 	writeExternal(w, h.External)
-	fmt.Fprintln(w, look.Muted(w, look.Prose(w, "Pin this folder, not LATEST, which a later run moves. A restore needs a receipt that names this generation, its manifest SHA-256 and every external input above, once restored.", 0)))
+	note := "Pin this folder, not LATEST, which a later run moves. A restore needs a receipt that names this generation, its manifest SHA-256 and every external input above, once restored."
+	if stream.on() {
+		note = "Hive kept no copy on this host. This is not a finished backup until the receiving program has stored and read back every archive and the manifest, with the external inputs of the same run."
+	}
+	fmt.Fprintln(w, look.Muted(w, look.Prose(w, note, 0)))
 	printSuggestions(w, d.Next)
 	return exitDone
 }
@@ -897,8 +982,9 @@ func backupPrepare(env Env, o options, _ []string) int {
 // prepareFailure describes a failed or interrupted prepare. Earlier
 // generations are never touched. A run can still leave a complete
 // generation when only moving LATEST failed: it is named for inspection,
-// never recommended for use, since this run did not succeed.
-func prepareFailure(ctx context.Context, scope backup.Scope, output string, result backup.Result, err error, planCmd suggestion) backupRefusal {
+// never recommended for use, since this run did not succeed. A failed
+// stream leaves nothing here, but its receiver may hold a part of it.
+func prepareFailure(ctx context.Context, scope backup.Scope, output string, stream streamTarget, result backup.Result, err error, planCmd suggestion) backupRefusal {
 	directory := result.Directory
 	r := backupRefusal{Outcome: "failed", Scope: &scope, Output: output, Directory: directory, Timings: result.Timings, Next: []suggestion{planCmd}}
 	why, _ := errors.AsType[*backup.Failure](err)
@@ -916,10 +1002,14 @@ func prepareFailure(ctx context.Context, scope backup.Scope, output string, resu
 	}
 	// Only the system's own error says the disk is full: an app's words
 	// or a path that happens to contain them do not.
-	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+	if !stream.on() && (errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)) {
 		msg += " The file system of " + output + " is full or over quota. Free space there or choose another --output, then prepare again."
 	}
-	if directory == "" {
+	if stream.on() {
+		msg += " This run is not a backup: discard what the receiving program got from it."
+		r.Directory = ""
+		r.Next = []suggestion{{streamAdvice(r.Code, stream), planCmd.Command}}
+	} else if directory == "" {
 		if !strings.Contains(strings.ToLower(msg), "nothing was published") {
 			msg += " Nothing was published."
 		}

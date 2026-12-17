@@ -25,6 +25,10 @@ older generation offline on another fresh machine. It uses the working
 tree throughout. The final guest also retries a partial release after
 one app could not bind its port.
 
+The [streamed capture drill](stream-capture/README.md) freezes and
+throttles a receiver during a cold copy, checks that the apps come back,
+then sends a generation through Restic and restores it on a fresh guest.
+
 [Stream verification](stream-verify/README.md) checks one generation from
 a tar pipe. Its optional test uses the real Hive CLI and a private local
 Restic repository. The ordinary suite checks a small synthetic

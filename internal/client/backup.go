@@ -29,12 +29,27 @@ var (
 //
 // The session is the connection: when ctx ends, or this process does, the
 // service stops what it was doing and starts again the apps it stopped.
+//
+// With req.Stream, the service asks for req.Checkpoint before it stops
+// anything in a zone, and only then for that zone's cold stores. It is asked
+// in this goroutine, as sink is, and once per zone. After a failure of this
+// end every checkpoint is refused without asking. The session goes on after
+// a refusal, so that the service's report still arrives.
 func (c *Client) Capture(ctx context.Context, req backup.CaptureRequest, sink backup.Sink) (backup.CaptureReport, error) {
 	var reply backup.CaptureReply
 	if sink == nil {
 		return backup.CaptureReport{}, errors.New("a capture needs a sink")
 	}
-	err := c.session(ctx, wire.BackupCapture, req, artifacts(req.Plan), &reply, func(l *wire.Link, id string, local bool) error {
+	var zones *checkpoints
+	switch {
+	case req.Stream && req.Checkpoint == nil:
+		return backup.CaptureReport{}, errors.New("a streamed capture needs a checkpoint")
+	case !req.Stream && req.Checkpoint != nil:
+		return backup.CaptureReport{}, errors.New("only a streamed capture has checkpoints")
+	case req.Stream:
+		zones = newCheckpoints(req)
+	}
+	err := c.session(ctx, wire.BackupCapture, req, artifacts(req.Plan), zones, &reply, func(l *wire.Link, id string, local bool) error {
 		if local {
 			return sink(id, nil)
 		}
@@ -69,9 +84,22 @@ func (c *Client) Capture(ctx context.Context, req backup.CaptureRequest, sink ba
 			err = &backup.Failure{Code: "transfer_stalled", Phase: "capture", Cause: err}
 		case errors.Is(err, errTransferLost):
 			err = &backup.Failure{Code: "connection_lost", Phase: "capture", Cause: err}
+		case req.Stream && zones.zone == "" && unread(err):
+			// A service which rejected the request before the first
+			// checkpoint could not have stopped a zone for this run.
+			reply.Timings = &backup.Timings{Zones: []backup.ZoneTiming{}}
+			err = &backup.Failure{Code: "stream_unsupported", Phase: "preflight",
+				Cause: fmt.Errorf("hive's service could not read the request and did nothing. It may be too old to stream a backup (check hive version --service): %w", err)}
 		}
 	}
 	return reply.CaptureReport, err
+}
+
+// unread reports whether the service refused the request as one it cannot
+// read, which is how it answers a field that it does not know.
+func unread(err error) bool {
+	refused, ok := errors.AsType[*Refused](err)
+	return ok && refused.Message == wire.ErrDocument.Error()
 }
 
 // Restore asks the service to restore a verified generation. Each artifact
@@ -82,7 +110,7 @@ func (c *Client) Restore(ctx context.Context, req backup.RestoreRequest, src bac
 	if src == nil {
 		return result, errors.New("a restore needs a source")
 	}
-	err := c.session(ctx, wire.BackupRestore, req, artifacts(req.Manifest.Plan), &result, func(l *wire.Link, id string, local bool) error {
+	err := c.session(ctx, wire.BackupRestore, req, artifacts(req.Manifest.Plan), nil, &result, func(l *wire.Link, id string, local bool) error {
 		if local {
 			return src(id, nil)
 		}
@@ -154,10 +182,55 @@ func artifacts(p backup.Plan) map[string]bool {
 	return ids
 }
 
+// checkpoints follows the order of a streamed capture: everything that is
+// copied while its apps run, then one zone after the other, each behind its
+// own checkpoint.
+type checkpoints struct {
+	ask   func(zone string) error
+	cold  map[string]string // the zone of each cold store that Hive copies
+	ahead map[string]bool   // the zones with cold stores that were not named yet
+	zone  string            // whose checkpoint passed last; empty before the first
+}
+
+func newCheckpoints(req backup.CaptureRequest) *checkpoints {
+	c := &checkpoints{ask: req.Checkpoint, cold: map[string]string{}, ahead: map[string]bool{}}
+	for _, s := range req.Plan.Stores {
+		if !s.External && s.Policy == backup.PolicyCold {
+			c.cold[s.ID], c.ahead[s.Zone] = s.Zone, true
+		}
+	}
+	return c
+}
+
+// allows reports whether an artifact of the plan can be asked for now.
+// Images and the stores of running apps belong before the first checkpoint,
+// and have no zone here.
+func (c *checkpoints) allows(id string) bool { return c.cold[id] == c.zone }
+
+// pass answers one checkpoint. mine is an earlier failure of this end, and
+// the result is mine or the first one. A Send that fails is not reported:
+// the service may have given up waiting, and its report was then read ahead.
+// The session's next frame, or its end, tells.
+func (c *checkpoints) pass(l *wire.Link, zone string, mine error) error {
+	delete(c.ahead, zone)
+	if mine != nil || l.Err() != nil {
+		l.Send(wire.FrameFail, nil)
+		return mine
+	}
+	if err := c.ask(zone); err != nil {
+		l.Send(wire.FrameFail, nil)
+		return fmt.Errorf("the checkpoint of zone %s: %w", zone, err)
+	}
+	c.zone = zone
+	l.Send(wire.FrameDone, []byte(zone))
+	return nil
+}
+
 // session runs one backup session: the request, then each artifact that
 // the service asks for, then its result into out. A failure of this end
-// wins over the service's account of it.
-func (c *Client) session(ctx context.Context, path string, request any, allowed map[string]bool, out any, each func(l *wire.Link, id string, local bool) error) error {
+// wins over the service's account of it. zones is nil unless the capture is
+// streamed.
+func (c *Client) session(ctx context.Context, path string, request any, allowed map[string]bool, zones *checkpoints, out any, each func(l *wire.Link, id string, local bool) error) error {
 	conn, err := c.dial(ctx)
 	if err != nil {
 		return c.unreachable(err)
@@ -199,6 +272,10 @@ func (c *Client) session(ctx context.Context, path string, request any, allowed 
 				l.Fail(wire.ErrProtocol)
 				return errors.Join(mine, fmt.Errorf("hive's service asked for the artifact %q, which the plan does not have, or not that way: the backup was stopped", id))
 			}
+			if zones != nil && !zones.allows(id) {
+				l.Fail(wire.ErrProtocol)
+				return errors.Join(mine, fmt.Errorf("hive's service asked for %q without the checkpoint of its zone, or out of turn: the backup was stopped", id))
+			}
 			seen[id] = true
 			err := each(l, id, local)
 			if local {
@@ -213,6 +290,13 @@ func (c *Client) session(ctx context.Context, path string, request any, allowed 
 			if err != nil && mine == nil {
 				mine = fmt.Errorf("%s: %w", id, err)
 			}
+		case wire.FrameCheckpoint:
+			zone := string(f.Payload)
+			if zones == nil || !zones.ahead[zone] {
+				l.Fail(wire.ErrProtocol)
+				return errors.Join(mine, fmt.Errorf("hive's service asked for a checkpoint of zone %q, which this backup does not have: the backup was stopped", zone))
+			}
+			mine = zones.pass(l, zone, mine)
 		case wire.FrameJSON:
 			if err := l.ReadJSON(&f, out); err != nil {
 				return errors.Join(mine, fmt.Errorf("the answer of hive's service cannot be read: %w", err))

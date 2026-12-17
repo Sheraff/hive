@@ -15,6 +15,7 @@ classify shared folders, plain bind mounts and exceptions to the default.
 | --- | --- |
 | What would a backup copy and stop? | `hive backup plan --all` |
 | Copy everything into a new generation | `hive backup prepare --all --allow-stop --output DIR` |
+| [Stream a capture to a backup program (prototype)](#stream-a-capture-prototype) | `hive backup prepare --all --allow-stop --expect-plan-sha256 HEX --stream-fd N` |
 | Check a generation offline | `hive backup verify --input GENERATION` |
 | [Check a tar stream](#verify-a-stream) | `hive backup verify --input - --expect-manifest-sha256 HEX [--manifest FILE]` |
 | Make a fresh machine ready for a restore | `sudo hive setup --recovery` |
@@ -181,6 +182,10 @@ to the output. Review a new plan before retrying. Even a container restart
 changes the hash, so use it right away and never save it in a schedule.
 You still need `--allow-stop` whenever the plan includes stops.
 
+A backup program can
+[receive the archives as a stream](#stream-a-capture-prototype).
+With `--output`, Hive builds and publishes the generation locally.
+
 1. The command plans again and checks the output and free space. The
    estimate counts each distinct image once along with the data and a
    margin. It is not an exact size. Every app Hive will stop, in every
@@ -246,11 +251,11 @@ steps or work that took less than a millisecond.
 | Fields | What Hive measured |
 | --- | --- |
 | `totalMs`, `planMs` | Command duration and the time spent planning before capture |
-| `estimatedBytes` | Estimated archive space, including distinct images and shared folders. Hive also reserves 64 MiB on the output disk. |
+| `estimatedBytes` | Estimated archive space, including distinct images and shared folders. With `--output`, Hive also reserves 64 MiB on the output disk. |
 | `imagesMs`, `imageBytes` | Saving current images and any previous images needed for rollback |
 | `filesMs`, `fileBytes` | Copying named volumes with the `files` policy while apps run |
 | `zones[]` | One entry per attempted interruption, with `zone`, `apps`, `stopMs`, `copyMs`, `copyBytes`, `startMs` and `healthMs` |
-| `verifyMs`, `recheckMs` | Reading the archives back and checking the final plan before publication |
+| `verifyMs`, `recheckMs` | Reading the archives back and checking the final plan. On a stream, verification runs during the copy and `verifyMs` measures time waiting for those checks. |
 
 `timings.zones: []` means Hive requested no stops. A zone's `apps` lists the
 apps asked to stop. A `confirmed` stop means Hive saw them down, even if they
@@ -265,6 +270,7 @@ prove that no work took place. Check `hive status` and the service log.
 | Outcome | Exit | Meaning |
 | --- | --- | --- |
 | `prepared` | 0 | A complete generation is published |
+| `streamed` | 0 | The receiver accepted the complete stream. It must still verify the stored copy. |
 | `refused` | 1 | Problems, a changed plan, missing `--allow-stop` or a bad output. Nothing stopped |
 | `failed` or `interrupted` | 1 | Nothing was published, except as below. Earlier generations are kept |
 
@@ -279,6 +285,10 @@ failed too, because apps may still be down.
 | `observation_failed` | Hive could not establish the state. Check the service log and the command in `next` before assuming an app is down. |
 | `plan_changed`, `container_changed`, `image_changed` | Inspect the changed app or config, then review a new plan. |
 | `insufficient_space` | Check the free space and quota on the output disk. Use `timings.zones` to see whether a stop was attempted. |
+| `invalid_stream`, `stream_unsupported` | Check the inherited socket and confirm that the CLI and service both support streaming. |
+| `buffer_unavailable` | Check the job's locked memory allowance or choose a smaller buffer. No zone stopped. |
+| `buffer_wait_exceeded` | Check the affected zone's restart and investigate the receiver's throughput before another run. |
+| `receiver_failed`, `receiver_stalled`, `checkpoint_refused`, `checkpoint_timeout` | Check the receiving process and destination. Treat the upload as incomplete. |
 | `stop_failed`, `unclean_stop` | Check the unit's shutdown result and whether its app came back. A cold backup requires a clean shutdown. |
 | `restart_failed`, `restart_pending` | Check the affected zone immediately. Hive retries a pending start request. A failed start needs investigation. |
 | `transfer_stalled`, `connection_lost` | Check the client, the service and the running apps before attempting another capture. |
@@ -293,6 +303,79 @@ the error and JSON `directory` identify the generation left on disk.
 Treat that run as failed and prepare again. A
 `.staging-*` folder left after a power loss is never used. Review and
 remove it when no prepare runs. Hive never deletes a generation.
+
+### Stream a capture (prototype)
+
+Use this only with a backup program that implements the
+[prototype protocol](../test/recovery/stream-capture/README.md#protocol).
+The program passes an open Unix stream socket on a descriptor numbered
+3 or higher. For example, with the socket on descriptor 3, it could run
+
+```sh
+hive backup prepare --all --allow-stop --expect-plan-sha256 "$plan" \
+  --stream-fd 3 --buffer-mib 64 --json
+```
+
+The approved plan hash is required. Hive sends every archive on the
+socket, including images, live volumes, cold volumes and cold shared
+folders. The stream carries the same schema 2 manifest used by
+`--output`. Hive creates no local generation and leaves `LATEST`
+alone. External inputs still belong to the backup program.
+
+The receiver must confirm storage of the images and live data before
+the first interruption. It must read cold data as it arrives, even
+while apps are stopped. Hive checks each archive during the copy and
+requests a restart as soon as the zone's copy and final stopped-state
+checks finish. It can send the last buffered bytes while the apps
+start. Before stopping the next zone, Hive requires a healthy restart
+and confirmation that the receiver accepted the previous zone's data.
+During capture Hive refuses competing changes such as an apply, update
+or restart. A slow upload can extend that period even while apps run.
+
+**A stopped zone has five seconds in total to wait for buffer space.**
+The clock runs only while Hive has more bytes to enqueue and the buffer
+is full. A trickle of progress or another archive in the same zone
+cannot reset it. At the limit Hive abandons the copy, requests a
+restart and skips all later zones. Ordinary reading, verification,
+shutdown, startup and health checks take their own time. The existing
+per-zone copy deadline still applies.
+
+The buffer is reusable across zones. Choose 1 to 512 MiB with
+`--buffer-mib` (default 512). A larger store can stream through a
+smaller buffer if the receiver keeps up. To avoid waiting even when
+the receiver pauses, size the buffer for the largest zone's combined
+cold archives. A recent folder backup's `timings.zones[].copyBytes`
+gives a starting point. Allow for growth. If a larger zone repeatedly
+exhausts the wait allowance, investigate throughput before retrying.
+
+Even a healthy destination can be too slow. For example, suppose Hive
+can read and check 500 MiB/s and the receiver takes 100 MiB/s. A 2 GiB
+cold zone takes about four seconds to read. With a 512 MiB buffer the
+receiver must take at least 1,536 MiB before the copy can finish, which
+takes over 15 seconds. That leaves over 11 seconds of waiting, so Hive
+will abort. Use a faster destination or choose `--output` for that run.
+This limit does not apply to images or live `files` volumes.
+
+Check the locked memory allowance of the job that launches Hive.
+For example, a systemd job with an 8 MiB allowance needs
+`LimitMEMLOCK=512M` to use the default, or a smaller buffer that fits.
+Hive checks the inherited limit early and locks the buffer before the
+first cold zone. It refuses if the memory is unavailable and never falls
+back to disk. The rest of the job also needs memory. A live-only run
+skips this pool.
+
+In `timings.zones[]`, `bufferWaitMs` measures the part of `copyMs`
+spent waiting for space. `peakBufferedBytes` is the maximum backlog.
+Both fields are omitted when zero. A missing service report leaves
+`zones` unknown as above.
+
+On success look for `streamed` and an empty `directory`. Check the
+receiver's exit, the generation, plan and manifest digests, and all
+external inputs. Independently [verify the stored bytes](#verify-a-stream)
+before publishing a recovery point. Treat any interrupted or failed
+attempt as incomplete, even if the storage program saved a snapshot.
+On the recovery host, rebuild and verify the ordinary generation
+folder before `backup restore`.
 
 ## Verify
 

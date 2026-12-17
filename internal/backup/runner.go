@@ -20,6 +20,7 @@ import (
 
 	"github.com/Sheraff/hive/internal/buildinfo"
 	"github.com/Sheraff/hive/internal/portable"
+	"github.com/Sheraff/hive/internal/recovery"
 )
 
 const (
@@ -45,7 +46,7 @@ const (
 const (
 	codeNoSpace = "insufficient_space"
 	codeRead    = "read_failed"  // an original shared folder
-	codeWrite   = "write_failed" // the output folder
+	codeWrite   = "write_failed" // the output folder, or the receiver of a stream
 	codeVerify  = "verify_failed"
 	codePublish = "publish_failed"
 
@@ -168,36 +169,9 @@ func Prepare(ctx context.Context, p Plan, output string, allowStop bool, remote 
 		timings.TotalMS = since(start)
 		r.Timings = timings
 	}()
-	switch {
-	case os.Getuid() == 0 || os.Geteuid() == 0:
-		return Result{}, errors.New("a backup is prepared by Hive's owner, never as root")
-	case remote == nil:
-		return Result{}, errors.New("no Hive service to capture from")
-	case recheck == nil:
-		return Result{}, errors.New("no way to check the plan again before publishing")
-	case len(p.Problems) > 0:
-		return Result{}, fmt.Errorf("the plan has %d problem(s); resolve them first", len(p.Problems))
-	case !hashForm.MatchString(p.ConfigSHA256):
-		return Result{}, errors.New("the plan has no configuration digest")
-	case len(p.Stops) > 0 && !allowStop:
-		return Result{}, fmt.Errorf("this backup stops the apps of %d zone(s); allow it explicitly", len(p.Stops))
-	}
-	if err := checkPlan(p); err != nil {
-		return Result{}, fmt.Errorf("the plan is not valid: %w", err)
-	}
-	if _, err := required(p, nil); err != nil {
-		return Result{}, err
-	}
-	for _, s := range p.Stores {
-		if ownerLocal(s) {
-			if err := ownFolder(s.Path); err != nil {
-				return Result{}, fmt.Errorf("cannot copy shared folder %s: %w", s.ID, err)
-			}
-		}
-	}
-	info, err := buildinfo.Current()
+	info, err := preflight(p, allowStop, remote, recheck)
 	if err != nil {
-		return Result{}, fmt.Errorf("cannot identify this Hive: %w", err)
+		return Result{}, err
 	}
 	root, unlock, err := openOutput(output)
 	if err != nil {
@@ -242,11 +216,54 @@ func Prepare(ctx context.Context, p Plan, output string, allowStop bool, remote 
 	return r, nil
 }
 
+// preflight checks everything that needs neither a destination nor the
+// service, and identifies this Hive for the manifest.
+func preflight(p Plan, allowStop bool, remote Remote, recheck func(Plan) error) (buildinfo.Info, error) {
+	none := buildinfo.Info{}
+	switch {
+	case os.Getuid() == 0 || os.Geteuid() == 0:
+		return none, errors.New("a backup is prepared by Hive's owner, never as root")
+	case remote == nil:
+		return none, errors.New("no Hive service to capture from")
+	case recheck == nil:
+		return none, errors.New("no way to check the plan again before publishing")
+	case len(p.Problems) > 0:
+		return none, fmt.Errorf("the plan has %d problem(s); resolve them first", len(p.Problems))
+	case !hashForm.MatchString(p.ConfigSHA256):
+		return none, errors.New("the plan has no configuration digest")
+	case len(p.Stops) > 0 && !allowStop:
+		return none, fmt.Errorf("this backup stops the apps of %d zone(s); allow it explicitly", len(p.Stops))
+	}
+	if err := checkPlan(p); err != nil {
+		return none, fmt.Errorf("the plan is not valid: %w", err)
+	}
+	if _, err := required(p, nil); err != nil {
+		return none, err
+	}
+	for _, s := range p.Stores {
+		if ownerLocal(s) {
+			if err := ownFolder(s.Path); err != nil {
+				return none, fmt.Errorf("cannot copy shared folder %s: %w", s.ID, err)
+			}
+		}
+	}
+	info, err := buildinfo.Current()
+	if err != nil {
+		return none, fmt.Errorf("cannot identify this Hive: %w", err)
+	}
+	return info, nil
+}
+
+// newManifest describes a generation that starts now, with no artifacts.
+func newManifest(p Plan, gen string, info buildinfo.Info) Manifest {
+	return Manifest{Schema: Schema, Generation: gen, Created: time.Unix(time.Now().Unix(), 0).UTC(), Hive: info, ConfigSHA256: p.ConfigSHA256, Plan: p}
+}
+
 // build captures into stage, verifies what it received, writes the
 // manifest and its checksum, and calls recheck. It fills t as it goes.
 func build(ctx context.Context, p Plan, allowStop bool, gen, stage string, info buildinfo.Info, remote Remote, recheck func(Plan) error, t *Timings) (Manifest, string, error) {
 	progress(ctx, phaseCapture, "")
-	m := Manifest{Schema: Schema, Generation: gen, Created: time.Unix(time.Now().Unix(), 0).UTC(), Hive: info, ConfigSHA256: p.ConfigSHA256, Plan: p}
+	m := newManifest(p, gen, info)
 	if err := os.Mkdir(filepath.Join(stage, dataDir), 0o700); err != nil {
 		return m, "", writeFailure(PhasePlan, Store{}, "", err)
 	}
@@ -255,12 +272,8 @@ func build(ctx context.Context, p Plan, allowStop bool, gen, stage string, info 
 		return m, "", err
 	}
 	defer root.Close()
-	c := &capture{ctx: ctx, root: root, stores: map[string]Store{}, got: map[string]*Artifact{}}
-	for _, s := range p.Stores {
-		if archived(s) {
-			c.stores[s.ID] = s
-		}
-	}
+	c := newCapture(ctx, p)
+	c.root = root
 	// The service counts the volumes and images it sends; the cold shared
 	// folders that this owner copies are reserved here, before any stop.
 	need, sizes, err := ownerNeed(ctx, p)
@@ -278,44 +291,19 @@ func build(ctx context.Context, p Plan, allowStop bool, gen, stage string, info 
 			Cause: fmt.Errorf("the shared folders may need %d bytes, but %s has only %d free. Nothing was copied or stopped: free space there, or give an --output on a larger disk", need, filepath.Dir(stage), max(free, 0))}
 	}
 	req := CaptureRequest{Plan: p, AllowStop: allowStop, Available: free - need, SharedBytes: sizes}
-	report, err := remote.Capture(ctx, req, c.sink)
-	t.addCapture(report.Timings)
-	// Only the owner sees all the bytes, including shared folders. Count
-	// partial writes on failure, without inferring stops from store names.
-	c.mu.Lock()
-	for i, z := range t.Zones {
-		t.Zones[i].CopyBytes = c.coldBytes[z.Zone]
-	}
-	c.mu.Unlock()
-	if err = c.outcome(err); err != nil {
-		return m, "", fmt.Errorf("the capture failed, nothing was published: %w", err)
+	report, err := c.run(remote, req, t)
+	if err != nil {
+		return m, "", err
 	}
 	progress(ctx, phaseVerify, "")
-	// invalid is a failed check of what the capture sent.
-	invalid := func(id string, err error) error {
-		return coded(ctx, &Failure{Code: codeVerify, Phase: phaseVerify, Zone: c.stores[id].Zone, Artifact: id, Cause: err})
-	}
-	if err := ValidateReleases(p, report.Releases); err != nil {
-		return m, "", invalid("", fmt.Errorf("the capture reported unusable release records: %w", err))
+	ids, err := c.complete(p, report.Releases)
+	if err != nil {
+		return m, "", err
 	}
 	m.Releases = report.Releases
-	want, err := required(p, report.Releases)
-	if err != nil {
-		return m, "", invalid("", err)
-	}
-	for _, id := range slices.Sorted(maps.Keys(c.got)) {
-		if _, ok := want[id]; !ok {
-			return m, "", invalid(id, fmt.Errorf("the capture sent %s, which the plan and release records do not require", id))
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(want)) {
-		if c.got[id] == nil {
-			return m, "", invalid(id, fmt.Errorf("the capture did not send %s", id))
-		}
-	}
 	// Read back what was written, offline and outside any stop.
 	verifying := time.Now()
-	for _, id := range slices.Sorted(maps.Keys(want)) {
+	for _, id := range ids {
 		progress(ctx, phaseVerify, id)
 		a := c.got[id]
 		back, err := inspect(ctx, root, id, a.Path)
@@ -324,12 +312,12 @@ func build(ctx context.Context, p Plan, allowStop bool, gen, stage string, info 
 			err = errors.New("it changed after it was written")
 		}
 		if err != nil {
-			return m, "", invalid(id, fmt.Errorf("artifact %s is not valid: %w", id, err))
+			return m, "", c.invalid(id, fmt.Errorf("artifact %s is not valid: %w", id, err))
 		}
 		m.Artifacts = append(m.Artifacts, back)
 	}
 	if err := ValidateManifest(m); err != nil {
-		return m, "", invalid("", fmt.Errorf("the prepared backup is not consistent: %w", err))
+		return m, "", c.invalid("", fmt.Errorf("the prepared backup is not consistent: %w", err))
 	}
 	data, err := canonical(m)
 	if err != nil {
@@ -364,7 +352,7 @@ func build(ctx context.Context, p Plan, allowStop bool, gen, stage string, info 
 		}
 	}
 	if err != nil {
-		return m, "", invalid("", fmt.Errorf("the prepared backup cannot be read back: %w", err))
+		return m, "", c.invalid("", fmt.Errorf("the prepared backup cannot be read back: %w", err))
 	}
 	if err = syncIn(root, dataDir); err == nil {
 		err = syncDir(stage)
@@ -372,38 +360,110 @@ func build(ctx context.Context, p Plan, allowStop bool, gen, stage string, info 
 	if err != nil {
 		return m, "", writeFailure(phaseVerify, Store{}, "", fmt.Errorf("the prepared backup cannot be synced to disk: %w", err))
 	}
-	// Last: the only change allowed is the observed restart of the apps
-	// this capture stopped.
-	progress(ctx, phaseRecheck, "")
-	rechecking := time.Now()
-	after, err := AfterCapture(p, report)
-	if err == nil {
-		err = recheck(after)
-	}
-	t.RecheckMS = since(rechecking)
-	if err != nil {
-		return m, "", fmt.Errorf("the final check failed, nothing was published: %w",
-			coded(ctx, &Failure{Code: CodePlanChanged, Phase: phaseRecheck, Cause: err}))
+	if err := finalCheck(ctx, p, report, recheck, t); err != nil {
+		return m, "", err
 	}
 	return m, sum, nil
 }
 
-// capture receives the artifacts of one run, each once, into the
-// generation's data folder.
+// finalCheck comes last: the only change allowed is the observed restart
+// of the apps that this capture stopped.
+func finalCheck(ctx context.Context, p Plan, report CaptureReport, recheck func(Plan) error, t *Timings) error {
+	progress(ctx, phaseRecheck, "")
+	start := time.Now()
+	after, err := AfterCapture(p, report)
+	if err == nil {
+		err = recheck(after)
+	}
+	t.RecheckMS = since(start)
+	if err != nil {
+		return fmt.Errorf("the final check failed, nothing was published: %w",
+			coded(ctx, &Failure{Code: CodePlanChanged, Phase: phaseRecheck, Cause: err}))
+	}
+	return nil
+}
+
+// capture receives the artifacts of one run, each once: into the
+// generation's data folder under root, or through dst (stream_runner.go).
 type capture struct {
 	ctx    context.Context
 	root   *os.Root
+	dst    streamTarget     // nil when root is the destination
+	images map[string]bool  // with dst only: the artifact IDs of the planned images
 	stores map[string]Store // archived stores by ID
 
 	mu        sync.Mutex
 	got       map[string]*Artifact // nil while it is being written
 	coldBytes map[string]int64     // by zone, including incomplete archives
+	checking  time.Duration        // with dst only: spent waiting for the checks
 	failed    error
+}
+
+func newCapture(ctx context.Context, p Plan) *capture {
+	c := &capture{ctx: ctx, stores: map[string]Store{}, got: map[string]*Artifact{}, coldBytes: map[string]int64{}}
+	for _, s := range p.Stores {
+		if archived(s) {
+			c.stores[s.ID] = s
+		}
+	}
+	return c
+}
+
+// run has the service capture req into c, and adds its account to t.
+func (c *capture) run(remote Remote, req CaptureRequest, t *Timings) (CaptureReport, error) {
+	report, err := remote.Capture(c.ctx, req, c.sink)
+	t.addCapture(report.Timings)
+	// Only the owner sees all the bytes, including shared folders. Count
+	// partial writes on failure, without inferring stops from store names.
+	c.mu.Lock()
+	for i, z := range t.Zones {
+		t.Zones[i].CopyBytes = c.coldBytes[z.Zone]
+	}
+	c.mu.Unlock()
+	if err = c.outcome(err); err != nil {
+		return report, fmt.Errorf("the capture failed, nothing was published: %w", err)
+	}
+	return report, nil
+}
+
+// invalid is a failed check of what the capture sent, for an artifact or,
+// with no id, for the whole.
+func (c *capture) invalid(id string, err error) error {
+	return coded(c.ctx, &Failure{Code: codeVerify, Phase: phaseVerify, Zone: c.stores[id].Zone, Artifact: id, Cause: err})
+}
+
+// complete checks the release records, and that the capture sent exactly
+// the artifacts which they and the plan require. It returns their IDs,
+// sorted.
+func (c *capture) complete(p Plan, releases []recovery.Record) ([]string, error) {
+	if err := ValidateReleases(p, releases); err != nil {
+		return nil, c.invalid("", fmt.Errorf("the capture reported unusable release records: %w", err))
+	}
+	want, err := required(p, releases)
+	if err != nil {
+		return nil, c.invalid("", err)
+	}
+	for _, id := range slices.Sorted(maps.Keys(c.got)) {
+		if _, ok := want[id]; !ok {
+			return nil, c.invalid(id, fmt.Errorf("the capture sent %s, which the plan and release records do not require", id))
+		}
+	}
+	ids := slices.Sorted(maps.Keys(want))
+	for _, id := range ids {
+		if c.got[id] == nil {
+			return nil, c.invalid(id, fmt.Errorf("the capture did not send %s", id))
+		}
+	}
+	return ids, nil
 }
 
 func (c *capture) failure() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.failureLocked()
+}
+
+func (c *capture) failureLocked() error {
 	if c.failed != nil {
 		return c.failed
 	}
@@ -415,6 +475,16 @@ func (c *capture) failure() error {
 	return nil
 }
 
+// fail records the first failure of this end. It fails the run even when
+// the service ignores it.
+func (c *capture) fail(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failed == nil {
+		c.failed = err
+	}
+}
+
 // outcome is why the capture failed, if it did, from what the service
 // returned and what this owner saw. A restart that failed comes first:
 // apps may be down. Then comes this owner's own reason, for which the
@@ -424,8 +494,11 @@ func (c *capture) outcome(err error) error {
 	if err == nil {
 		return mine
 	}
-	if own, ok := errors.AsType[*Failure](mine); ok && !errors.Is(err, own) {
-		err = errors.Join(mine, err)
+	if own, ok := errors.AsType[*Failure](mine); ok {
+		// The client may have joined it already, but behind the service's.
+		if first, _ := errors.AsType[*Failure](err); first != own {
+			err = errors.Join(mine, err)
+		}
 	}
 	if down := restartFailure(err); down != nil {
 		if first, _ := errors.AsType[*Failure](err); first != down {
@@ -444,69 +517,109 @@ func (c *capture) outcome(err error) error {
 func (c *capture) sink(id string, produce func(io.Writer) error) error {
 	err := c.receive(id, produce)
 	if err != nil {
-		// Even when the service ignores it, a refusal fails the run.
-		c.mu.Lock()
-		if c.failed == nil {
-			c.failed = fmt.Errorf("%s: %w", id, err)
-		}
-		c.mu.Unlock()
+		c.fail(fmt.Errorf("%s: %w", id, err))
 	}
 	return err
 }
 
-func (c *capture) receive(id string, produce func(io.Writer) error) (err error) {
-	if err := c.ctx.Err(); err != nil {
+func (c *capture) receive(id string, produce func(io.Writer) error) error {
+	store, phase, err := c.admit(id, produce)
+	if err != nil {
 		return err
+	}
+	progress(c.ctx, phase, id)
+	write := c.save
+	if c.dst != nil {
+		write = c.forward
+	}
+	a, n, err := write(id, store, phase, produce)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if phase == phaseCopy {
+		c.coldBytes[store.Zone] = addSat(c.coldBytes[store.Zone], n)
+	}
+	if err != nil {
+		return err
+	}
+	c.got[id] = &a
+	return nil
+}
+
+// admit accepts an artifact of the plan, once, before anything of it is
+// written. It returns its store, if it is one, and its phase.
+func (c *capture) admit(id string, produce func(io.Writer) error) (store Store, phase string, err error) {
+	if err := c.ctx.Err(); err != nil {
+		return store, "", err
 	}
 	store, isStore := c.stores[id]
 	_, isImage := imageOf(id)
 	switch {
-	case !isStore && !isImage:
-		return fmt.Errorf("%q is not an artifact of this plan", id)
+	case !isStore && !isImage, isImage && c.dst != nil && !c.images[id]:
+		return store, "", fmt.Errorf("%q is not an artifact of this plan", id)
 	case isStore && ownerLocal(store) && produce != nil:
-		return fmt.Errorf("shared folder %s is copied by its owner, not by the service", id)
+		return store, "", fmt.Errorf("shared folder %s is copied by its owner, not by the service", id)
 	case produce == nil && !(isStore && ownerLocal(store)):
-		return fmt.Errorf("%s has no data", id)
+		return store, "", fmt.Errorf("%s has no data", id)
 	}
 	c.mu.Lock()
-	if _, seen := c.got[id]; seen {
-		c.mu.Unlock()
-		return fmt.Errorf("%s was already sent", id)
+	defer c.mu.Unlock()
+	if a, seen := c.got[id]; seen && (a != nil || c.dst == nil) {
+		return store, "", fmt.Errorf("%s was already sent", id)
+	}
+	if c.dst != nil {
+		// A stream is worthless after one failure, and takes one archive
+		// at a time.
+		if err := c.failureLocked(); err != nil {
+			return store, "", fmt.Errorf("nothing more is sent: %w", err)
+		}
 	}
 	c.got[id] = nil
-	c.mu.Unlock()
 	// The phase, as the service orders them: images, the files it copies
 	// while apps run, then the copies of each stopped zone.
-	phase := phaseCopy
 	switch {
 	case isImage:
 		phase = phaseImages
 	case store.Policy == PolicyFiles:
 		phase = phaseFiles
+	default:
+		phase = phaseCopy
 	}
-	progress(c.ctx, phase, id)
+	return store, phase, nil
+}
+
+// fill writes an artifact to w: from its producer, or from the original
+// shared folder when there is none.
+func (c *capture) fill(w io.Writer, s Store, produce func(io.Writer) error) error {
+	if produce == nil {
+		return exportFolder(c.ctx, s.Path, w)
+	}
+	return produce(w)
+}
+
+// unfilled is a failure of fill that is not about w. The service accounts
+// for its own producers.
+func (c *capture) unfilled(phase string, s Store, id string, produce func(io.Writer) error, err error) error {
+	if produce != nil {
+		return err
+	}
+	return coded(c.ctx, &Failure{Code: codeRead, Phase: phase, Zone: s.Zone, Artifact: id, Cause: err})
+}
+
+func emptyArtifact(phase string, s Store, id string) error {
+	return &Failure{Code: codeVerify, Phase: phase, Zone: s.Zone, Artifact: id, Cause: errors.New("it is empty")}
+}
+
+// save writes one artifact into the generation's data folder. It returns
+// how many bytes it wrote, also when it fails.
+func (c *capture) save(id string, store Store, phase string, produce func(io.Writer) error) (Artifact, int64, error) {
 	name := artifactPath(id)
 	f, err := createArtifact(c.root, name)
 	if err != nil {
-		return writeFailure(phase, store, id, err)
+		return Artifact{}, 0, writeFailure(phase, store, id, err)
 	}
 	h := sha256.New()
 	w := &countWriter{ctx: c.ctx, w: io.MultiWriter(f, h)}
-	if phase == phaseCopy {
-		defer func() {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if c.coldBytes == nil {
-				c.coldBytes = make(map[string]int64)
-			}
-			c.coldBytes[store.Zone] = addSat(c.coldBytes[store.Zone], w.n)
-		}()
-	}
-	if produce == nil {
-		err = exportFolder(c.ctx, store.Path, w)
-	} else {
-		err = produce(w)
-	}
+	err = c.fill(w, store, produce)
 	switch {
 	case w.failed != nil:
 		// This disk failed, whatever the producer made of it.
@@ -514,14 +627,14 @@ func (c *capture) receive(id string, produce func(io.Writer) error) (err error) 
 			err = errors.Join(w.failed, err)
 		}
 		err = writeFailure(phase, store, id, err)
-	case err != nil && produce == nil:
-		err = coded(c.ctx, &Failure{Code: codeRead, Phase: phase, Zone: store.Zone, Artifact: id, Cause: err})
-	case err == nil:
+	case err != nil:
+		err = c.unfilled(phase, store, id, produce, err)
+	default:
 		err = c.ctx.Err()
 	}
 	if err != nil {
 		f.Close()
-		return err
+		return Artifact{}, w.n, err
 	}
 	if err = f.Chmod(0o400); err == nil {
 		err = f.Sync()
@@ -530,15 +643,12 @@ func (c *capture) receive(id string, produce func(io.Writer) error) (err error) 
 		err = cerr
 	}
 	if err != nil {
-		return writeFailure(phase, store, id, err)
+		return Artifact{}, w.n, writeFailure(phase, store, id, err)
 	}
 	if w.n == 0 {
-		return &Failure{Code: codeVerify, Phase: phase, Zone: store.Zone, Artifact: id, Cause: errors.New("it is empty")}
+		return Artifact{}, 0, emptyArtifact(phase, store, id)
 	}
-	c.mu.Lock()
-	c.got[id] = &Artifact{ID: id, Path: name, Size: w.n, SHA256: hex.EncodeToString(h.Sum(nil))}
-	c.mu.Unlock()
-	return nil
+	return Artifact{ID: id, Path: name, Size: w.n, SHA256: hex.EncodeToString(h.Sum(nil))}, w.n, nil
 }
 
 // createArtifact makes the new file of one artifact. Tests replace it to
@@ -726,13 +836,18 @@ func openOutput(output string) (string, func(), error) {
 	return root, func() { lock.Close() }, nil
 }
 
+// newGeneration makes up a generation name from the time and chance.
+func newGeneration() string {
+	var random [4]byte
+	rand.Read(random[:])
+	return time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(random[:])
+}
+
 // generationName picks a new generation name, unused in root. The
 // manifest holds it, so it is chosen before the capture.
 func generationName(root string) (string, error) {
 	for range 8 {
-		var random [4]byte
-		rand.Read(random[:])
-		name := time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(random[:])
+		name := newGeneration()
 		if _, err := os.Lstat(filepath.Join(root, name)); errors.Is(err, fs.ErrNotExist) {
 			return name, nil
 		}

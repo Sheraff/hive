@@ -148,6 +148,10 @@ func newBackupHost(t *testing.T) *backupHost {
 			t.Error("prepare ran")
 			return backup.Result{}, errors.New("unexpected")
 		},
+		prepareStream: func(context.Context, backup.Plan, int, int, bool, backup.Remote, func(backup.Plan) error) (backup.Result, error) {
+			t.Error("prepareStream ran")
+			return backup.Result{}, errors.New("unexpected")
+		},
 		verify: func(context.Context, string) (backup.Result, error) {
 			t.Error("verify ran")
 			return backup.Result{}, errors.New("unexpected")
@@ -251,6 +255,7 @@ func TestBackupUsage(t *testing.T) {
 		"backup plan --config dir", "backup plan --offline", "backup plan --output dir", "backup plan --allow-stop",
 		"backup prepare --app a", "backup prepare --output dir", "backup prepare --all --zone z --output dir",
 		"backup prepare --app a --output", "backup prepare --app a --output dir --dry-run",
+		"backup prepare --app a --output dir --buffer-mib 8", "backup plan --stream-fd 3", "backup verify --input dir --stream-fd 3",
 		"backup prepare --app a --output dir --allow-stop=yes", "backup prepare --app a --output dir --receipt r",
 		"backup verify", "backup verify --input dir --app a", "backup verify --input", "backup verify --input dir --allow-stop",
 		"backup restore", "backup restore --input dir", "backup restore --receipt r", "backup restore --input dir --receipt",
@@ -930,7 +935,7 @@ func TestBlockedProgressDoesNotHoldTheCapture(t *testing.T) {
 	p := readyPlan(backup.Scope{Zone: "media"})
 	p.Apps[0].ImageID = strings.TrimPrefix(notesImage, "sha256:")
 	r, w := io.Pipe()
-	ctx, finish := prepareProgress(t.Context(), w)
+	ctx, finish := prepareProgress(t.Context(), w, false)
 	defer func() {
 		r.Close()
 		finish()

@@ -426,9 +426,12 @@ func inspect(ctx context.Context, root *os.Root, id, name string) (Artifact, err
 	return inspectReader(ctx, f, size, id, name)
 }
 
+// unknownSize has inspectReader accept an artifact of any length.
+const unknownSize = -1
+
 // inspectReader reads one artifact of size bytes once: its size and
 // checksum, and through the same read its tree summary (a store) or an
-// image check (an image).
+// image check (an image). Without an error, it has read r to its end.
 func inspectReader(ctx context.Context, r io.Reader, size int64, id, name string) (Artifact, error) {
 	h := sha256.New()
 	counted := &counter{r: ctxReader{ctx, r}, h: h}
@@ -448,7 +451,7 @@ func inspectReader(ctx context.Context, r io.Reader, size int64, id, name string
 	if _, err := io.Copy(io.Discard, counted); err != nil {
 		return a, err
 	}
-	if counted.n != size {
+	if size != unknownSize && counted.n != size {
 		return a, errors.New("it changed while it was read")
 	}
 	a.Size, a.SHA256 = counted.n, hex.EncodeToString(h.Sum(nil))

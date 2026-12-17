@@ -62,6 +62,19 @@ type CaptureRequest struct {
 	// SharedBytes is a time estimate input only. These owner-side copies
 	// have already been deducted from Available.
 	SharedBytes map[string]int64 `json:"sharedBytes,omitempty"`
+	// Stream: the owner keeps no archive on disk, so Available does not
+	// count. The service then asks for a checkpoint before it stops
+	// anything in a zone with cold stores. A service that does not know
+	// the field refuses the request before it does anything.
+	Stream bool `json:"stream,omitempty"`
+	// Checkpoint allows the service to go on with the named zone, while
+	// every app still runs. An error leaves that zone and the later ones
+	// alone and ends the capture. It is required with Stream, and goes
+	// with nothing else. It never crosses the socket: each end has its own.
+	// The service waits a limited time for the answer
+	// (wire.BackupCheckpoint). As for a Sink, nobody interrupts the owner's
+	// callback: it must watch the context of its capture itself.
+	Checkpoint func(zone string) error `json:"-"`
 }
 
 type CaptureReport struct {

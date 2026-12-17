@@ -21,6 +21,14 @@ package wire
 // reads to FrameEnd or FrameAbort. A FrameLocal is answered the same way.
 // No error text crosses for an artifact: each end keeps its own.
 //
+// In a capture whose request asks to stream, the service also sends a
+// FrameCheckpoint with the name of a zone before it stops anything there.
+// The command answers FrameDone with that same name, or FrameFail. The name
+// ties the permission to its zone: the empty FrameDone of an artifact, or
+// one for an earlier zone, is never taken for it. The service waits for
+// BackupCheckpoint at most, whatever pings arrive, and asks for nothing
+// more after a checkpoint that did not pass.
+//
 // Last, the service sends its result as one JSON document. A failed
 // capture includes its reason and any observed interruptions in this
 // document. Other refusals use FrameRefusal with a sentence. The
@@ -66,10 +74,12 @@ const (
 	FrameData    byte = 20 // bytes of the open artifact
 	FrameEnd     byte = 21 // all the bytes were sent
 	FrameAbort   byte = 22 // the sender failed: what was sent is not the artifact
-	FrameDone    byte = 23 // the artifact was kept
-	FrameFail    byte = 24 // the artifact was refused or failed
+	FrameDone    byte = 23 // the artifact was kept; with a zone's name, its checkpoint passed
+	FrameFail    byte = 24 // the artifact, or the checkpoint, was refused or failed
 	FrameRefusal byte = 25 // service: the operation failed, a sentence. The last frame.
 	FramePing    byte = 26 // nothing: the sender is alive
+	// service, streamed captures only: a zone that it is about to stop
+	FrameCheckpoint byte = 27
 )
 
 // The timing of a backup session. A test may shorten them before a session
@@ -77,6 +87,10 @@ const (
 var (
 	BackupPing  = 15 * time.Second
 	BackupStall = 2 * time.Minute
+	// BackupCheckpoint is how long the service waits for the answer to a
+	// checkpoint. Every app runs meanwhile. The owner finishes the upload
+	// of the live archives, or drains the zone before, in this time.
+	BackupCheckpoint = 5 * time.Minute
 )
 
 // The bounds of a backup session's frames.
@@ -97,6 +111,8 @@ var (
 	ErrAborted = errors.New("the artifact was abandoned by its sender")
 	// ErrRefused: the taker of an artifact refused it, or failed to keep it.
 	ErrRefused = errors.New("the artifact was refused by its receiver")
+	// ErrCheckpoint: the owner did not answer a checkpoint in time.
+	ErrCheckpoint = errors.New("the checkpoint was not answered in time")
 	// ErrDocument: a JSON document is not what was expected. It never
 	// quotes what was sent.
 	ErrDocument = errors.New("the backup document cannot be read")
@@ -123,6 +139,11 @@ func ValidArtifactID(id string) bool {
 	return true
 }
 
+// validZone reports whether name can be the name of a zone in a checkpoint.
+func validZone(name string) bool {
+	return ValidArtifactID(name) && !strings.Contains(name, "/")
+}
+
 // Frame is one frame of a backup session.
 type Frame struct {
 	Kind    byte
@@ -143,6 +164,8 @@ type Link struct {
 	out    frameBuffer // protected by write, including for pings
 	ping   time.Duration
 	stall  time.Duration
+	// checkpoint is how long Checkpoint waits for its answer.
+	checkpoint time.Duration
 	// quiet: no frame but a ping is expected, and any other breaks the
 	// protocol. The service is quiet between its requests.
 	quiet atomic.Bool
@@ -153,7 +176,7 @@ type Link struct {
 // buffer in front of it). The session ends with ctx, when either end
 // closes, breaks the protocol or stalls, or at Close.
 func NewLink(ctx context.Context, conn net.Conn, r io.Reader) *Link {
-	l := &Link{conn: conn, in: make(chan Frame, queued), ping: BackupPing, stall: BackupStall}
+	l := &Link{conn: conn, in: make(chan Frame, queued), ping: BackupPing, stall: BackupStall, checkpoint: BackupCheckpoint}
 	l.ctx, l.cancel = context.WithCancelCause(ctx)
 	context.AfterFunc(l.ctx, func() { conn.Close() })
 	l.ended.Add(2)
@@ -270,11 +293,13 @@ func readFrame(r io.Reader) (Frame, error) {
 		least, most = 1, dataMax
 	case FrameJSON:
 		least, most = 1, jsonPart
-	case FrameOpen, FrameLocal:
+	case FrameOpen, FrameLocal, FrameCheckpoint:
 		least, most = 1, idMax
+	case FrameDone:
+		least, most = 0, idMax
 	case FrameRefusal:
 		least, most = 1, messageMax
-	case FrameJSONEnd, FrameEnd, FrameAbort, FrameDone, FrameFail, FramePing:
+	case FrameJSONEnd, FrameEnd, FrameAbort, FrameFail, FramePing:
 	default:
 		return Frame{}, ErrProtocol
 	}
@@ -288,6 +313,10 @@ func readFrame(r io.Reader) (Frame, error) {
 	switch kind {
 	case FrameOpen, FrameLocal:
 		if !ValidArtifactID(string(f.Payload)) {
+			return Frame{}, ErrProtocol
+		}
+	case FrameCheckpoint, FrameDone:
+		if n > 0 && !validZone(string(f.Payload)) {
 			return Frame{}, ErrProtocol
 		}
 	case FrameRefusal:
@@ -388,18 +417,52 @@ func (l *Link) ReadJSON(first *Frame, v any) error {
 }
 
 // Result reads the answer to an artifact: nil for FrameDone, ErrRefused
-// for FrameFail.
+// for FrameFail. The answer to a checkpoint is not one.
 func (l *Link) Result() error {
 	f, err := l.Next()
 	switch {
 	case err != nil:
 		return err
-	case f.Kind == FrameDone:
+	case f.Kind == FrameDone && len(f.Payload) == 0:
 		return nil
 	case f.Kind == FrameFail:
 		return ErrRefused
 	}
 	return l.broken()
+}
+
+// Checkpoint asks the owner whether zone may stop, and waits for the answer:
+// nil when it may, ErrRefused when it may not, and ErrCheckpoint when the
+// time is over. An answer that comes after that is still on its way, so the
+// caller must ask for nothing more in this session. A permission does not
+// outlive the session: one that has ended meanwhile gives why it ended.
+func (l *Link) Checkpoint(zone string) error {
+	if !validZone(zone) {
+		return errors.New("a checkpoint needs the name of a zone")
+	}
+	deadline := time.Now().Add(l.checkpoint)
+	timer := time.NewTimer(l.checkpoint)
+	defer timer.Stop()
+	if err := l.Send(FrameCheckpoint, []byte(zone)); err != nil {
+		return err
+	}
+	select {
+	case f, ok := <-l.in:
+		switch {
+		case !ok:
+			return l.Err()
+		case f.Kind == FrameDone && string(f.Payload) == zone:
+			if !time.Now().Before(deadline) {
+				return ErrCheckpoint
+			}
+			return l.Err()
+		case f.Kind == FrameFail:
+			return ErrRefused
+		}
+		return l.broken()
+	case <-timer.C:
+		return ErrCheckpoint
+	}
 }
 
 // Outgoing sends the bytes of one artifact, which the other end has been

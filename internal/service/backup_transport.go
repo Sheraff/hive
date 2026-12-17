@@ -32,6 +32,9 @@ func serveCapture(s *Server, w http.ResponseWriter, r *http.Request, capture fun
 		if err := l.ReadJSON(nil, &req); err != nil {
 			return nil, err
 		}
+		if req.Stream {
+			req.Checkpoint = x.checkpoint
+		}
 		l.Quiet(true)
 		return capture(ctx, req, x.sink)
 	})
@@ -192,6 +195,25 @@ func (x *exchange) sink(id string, produce func(io.Writer) error) error {
 	out := x.l.Outgoing()
 	err := out.Close(produce(out))
 	x.l.Quiet(true)
+	return err
+}
+
+// checkpoint asks the owner's command whether a zone may stop. A checkpoint
+// that did not pass is the last thing asked in the session. Its answer may
+// still come after the wait was given up: the session then stays open to it,
+// for the capture's report, and nothing else can take it for its own.
+func (x *exchange) checkpoint(zone string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.closed {
+		return errSessionOver
+	}
+	x.l.Quiet(false)
+	err := x.l.Checkpoint(zone)
+	x.closed = err != nil
+	if !errors.Is(err, wire.ErrCheckpoint) {
+		x.l.Quiet(true)
+	}
 	return err
 }
 

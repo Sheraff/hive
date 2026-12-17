@@ -137,6 +137,9 @@ type options struct {
 	output, input, receipt                   string
 	// expectPlan is the planSHA256 that "hive backup prepare" must find.
 	expectPlan string
+	// streamFD and bufferMiB are the inherited channel that "hive backup
+	// prepare" sends a generation to, and its memory buffer.
+	streamFD, bufferMiB string
 	// manifest and expectManifest are the separate manifest, and the
 	// SHA-256 of the manifest, for "hive backup verify --input -".
 	manifest, expectManifest string
@@ -200,7 +203,7 @@ var commands = map[string]command{
 	"version":          {version, helpVersion, []string{"--service", "--json"}},
 	"backup":           {nil, helpBackup, nil},
 	"backup plan":      {backupPlan, helpBackupPlan, []string{"--app", "--zone", "--all", "--json"}},
-	"backup prepare":   {backupPrepare, helpBackupPrepare, []string{"--app", "--zone", "--all", "--allow-stop", "--expect-plan-sha256", "--output", "--json"}},
+	"backup prepare":   {backupPrepare, helpBackupPrepare, []string{"--app", "--zone", "--all", "--allow-stop", "--expect-plan-sha256", "--output", "--stream-fd", "--buffer-mib", "--json"}},
 	"backup verify":    {backupVerify, helpBackupVerify, []string{"--input", "--expect-manifest-sha256", "--manifest", "--config", "--json"}},
 	"backup restore":   {backupRestore, helpBackupRestore, []string{"--input", "--receipt", "--dry-run", "--json"}},
 	"recovery":         {nil, helpRecovery, nil},
@@ -251,6 +254,7 @@ func parse(args []string) (options, error) {
 		"--path": &o.path, "--expect": &o.expect, "--at": &o.shareAt,
 		"--output": &o.output, "--input": &o.input, "--receipt": &o.receipt, "--expect-plan-sha256": &o.expectPlan,
 		"--expect-manifest-sha256": &o.expectManifest, "--manifest": &o.manifest,
+		"--stream-fd": &o.streamFD, "--buffer-mib": &o.bufferMiB,
 		"-n": &o.lines, "--since": &o.since, "--interval": &o.interval,
 		"--owner": &o.owner, "--dns": &o.dns, "--memory": &o.memory,
 	}

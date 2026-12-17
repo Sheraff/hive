@@ -90,4 +90,9 @@ type ZoneTiming struct {
 	CopyBytes int64    `json:"copyBytes"`
 	StartMS   int64    `json:"startMs"`
 	HealthMS  int64    `json:"healthMs"`
+	// A streamed copy can wait for its receiver only while its buffer is
+	// full. This wait is part of CopyMS. Draining after the copy never
+	// counts against the zone's allowance.
+	BufferWaitMS      int64 `json:"bufferWaitMs,omitempty"`
+	PeakBufferedBytes int64 `json:"peakBufferedBytes,omitempty"`
 }

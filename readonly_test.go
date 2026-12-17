@@ -39,7 +39,9 @@ import (
 //     calls: golang.org/x/sys/unix in pty.go, for the terminal it opens,
 //     and golang.org/x/term in the client's terminal.go, for the caller's
 //     own terminal. The archive scanner also uses unix.Flistxattr to
-//     check an open file for attributes. No file of the program has
+//     check an open file for attributes. The backup owner can take over
+//     an inherited socket and lock its own anonymous memory for streaming.
+//     No file of the program has
 //     "unsafe" (TestNothingIsUnsafe).
 //
 // With the web proxy (part 4), two more things are named:
@@ -115,7 +117,16 @@ const (
 	portableImport = "internal/portable/import.go"
 	portableScan   = "internal/portable/scan.go"
 	backupManifest = "internal/backup/manifest.go"
+	backupStreamFD = "internal/backup/stream_fd.go"
 )
+
+// The streaming owner may only inspect and set flags on an inherited
+// descriptor, inspect its limit and reserve or release its memory.
+var streamCalls = []string{
+	"GetsockoptInt", "SOL_SOCKET", "SO_TYPE", "SOCK_STREAM", "Getpeername", "SockaddrUnix",
+	"CloseOnExec", "SetNonblock", "Rlimit", "Getrlimit", "RLIMIT_MEMLOCK",
+	"Mmap", "PROT_READ", "PROT_WRITE", "MAP_PRIVATE", "MAP_ANON", "Mlock", "Munmap",
+}
 
 // mayAlsoWrite names, outside the executor, each file that writes and the
 // functions of package os that it may call for that.
@@ -141,7 +152,7 @@ var allowed = map[string][]string{
 		"internal/probe/probe.go",
 		backupCommand, backupRunner, backupRestore, backupManifest, portableScan,
 	},
-	"golang.org/x/sys/unix": {mayOpenTerminal, portableScan},
+	"golang.org/x/sys/unix": {mayOpenTerminal, portableScan, backupStreamFD},
 	"golang.org/x/term":     {callersTerminal},
 	"net":                   {"internal/service/", "internal/client/", "internal/probe/", "internal/wire/backup.go"},
 	"crypto/tls":            {"internal/probe/"},
@@ -194,8 +205,8 @@ func TestOnlyTheExecutorWrites(t *testing.T) {
 			if list, limited := allowed[name]; limited && !may(path, list) {
 				t.Errorf("%s imports %s: only %s may", path, name, strings.Join(list, ", "))
 			}
-			if path == portableScan && name == "golang.org/x/sys/unix" && imp.Name != nil {
-				t.Errorf("%s must use the name unix for the attribute check", path)
+			if (path == portableScan || path == backupStreamFD) && name == "golang.org/x/sys/unix" && imp.Name != nil {
+				t.Errorf("%s must use the name unix for the system call check", path)
 			}
 		}
 		used := map[string]bool{}
@@ -229,6 +240,9 @@ func TestOnlyTheExecutorWrites(t *testing.T) {
 			}
 			if path == portableScan && pkg.Name == "unix" && sel.Sel.Name != "Flistxattr" {
 				t.Errorf("%s uses unix.%s: only Flistxattr may be used", path, sel.Sel.Name)
+			}
+			if path == backupStreamFD && pkg.Name == "unix" && !slices.Contains(streamCalls, sel.Sel.Name) {
+				t.Errorf("%s uses unix.%s outside the stream socket and memory operations", path, sel.Sel.Name)
 			}
 			if pkg.Name == "os" && writers[sel.Sel.Name] {
 				if slices.Contains(mayAlsoWrite[path], sel.Sel.Name) {

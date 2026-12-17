@@ -312,6 +312,10 @@ func TestStrictFrames(t *testing.T) {
 		"an end with a payload":      frame(FrameEnd, "x"),
 		"a fail with an error":       frame(FrameFail, "private"),
 		"a ping with a payload":      frame(FramePing, "x"),
+		"a checkpoint of no zone":    frame(FrameCheckpoint, ""),
+		"a checkpoint of a path":     frame(FrameCheckpoint, "zone/volume/a"),
+		"an answer with a path":      frame(FrameDone, "../a"),
+		"an answer too long":         head(FrameDone, idMax+1),
 		"an absolute path for an ID": frame(FrameOpen, "/etc/shadow"),
 		"a relative path for an ID":  frame(FrameLocal, "zone/volume/../../x"),
 		"an empty ID":                frame(FrameOpen, ""),
@@ -345,6 +349,123 @@ func TestQuiet(t *testing.T) {
 	}
 	b.Send(FrameData, []byte("unasked"))
 	within(t, a, 5*time.Second, ErrProtocol)
+}
+
+// Only the answer that names its zone lets a checkpoint pass.
+func TestCheckpointAnswers(t *testing.T) {
+	quick(t, 10*time.Millisecond, time.Minute)
+	for name, tc := range map[string]struct {
+		kind    byte
+		payload string
+		want    error
+	}{
+		"passed":              {FrameDone, "notes", nil},
+		"refused":             {FrameFail, "", ErrRefused},
+		"an artifact's":       {FrameDone, "", ErrProtocol},
+		"an earlier zone's":   {FrameDone, "books", ErrProtocol},
+		"not an answer":       {FrameEnd, "", ErrProtocol},
+		"a checkpoint itself": {FrameCheckpoint, "notes", ErrProtocol},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b, _, _ := pair(t)
+			got := make(chan error, 1)
+			go func() { got <- a.Checkpoint("notes") }()
+			f, err := b.Next()
+			if err != nil || f.Kind != FrameCheckpoint || string(f.Payload) != "notes" {
+				t.Fatal(f, err)
+			}
+			b.Send(tc.kind, []byte(tc.payload))
+			if err := <-got; !errors.Is(err, tc.want) {
+				t.Fatal(err)
+			}
+			if tc.want == ErrProtocol {
+				within(t, a, time.Second, ErrProtocol)
+			} else if a.Err() != nil {
+				t.Fatal(a.Err())
+			}
+		})
+	}
+
+	t.Run("not for an artifact", func(t *testing.T) {
+		a, b, _, _ := pair(t)
+		b.Send(FrameDone, []byte("notes"))
+		if err := a.Result(); !errors.Is(err, ErrProtocol) {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("no zone", func(t *testing.T) {
+		a, _, _, _ := pair(t)
+		for _, name := range []string{"", "..", "zone/volume/a", "a\nb"} {
+			if err := a.Checkpoint(name); err == nil {
+				t.Errorf("%q passed", name)
+			}
+		}
+		if a.Err() != nil {
+			t.Fatal(a.Err())
+		}
+	})
+}
+
+// The wait for a checkpoint ends by itself, whatever pings arrive, and with
+// its session.
+func TestCheckpointWaits(t *testing.T) {
+	quick(t, 10*time.Millisecond, time.Minute)
+	old := BackupCheckpoint
+	t.Cleanup(func() { BackupCheckpoint = old })
+	ask := func(t *testing.T, a, b *Link) chan error {
+		t.Helper()
+		got := make(chan error, 1)
+		go func() { got <- a.Checkpoint("notes") }()
+		if _, err := b.Next(); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	result := func(t *testing.T, got chan error, want error) {
+		t.Helper()
+		select {
+		case err := <-got:
+			if !errors.Is(err, want) {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("the checkpoint still waits")
+		}
+	}
+
+	t.Run("pings", func(t *testing.T) {
+		BackupCheckpoint = 300 * time.Millisecond
+		a, b, _, _ := pair(t)
+		began := time.Now()
+		result(t, ask(t, a, b), ErrCheckpoint)
+		if took := time.Since(began); took < 300*time.Millisecond {
+			t.Fatalf("gave up after %s", took)
+		}
+		// The session can still carry the report.
+		if a.Err() != nil {
+			t.Fatal(a.Err())
+		}
+	})
+	t.Run("the owner goes away", func(t *testing.T) {
+		BackupCheckpoint = time.Hour
+		a, b, _, _ := pair(t)
+		got := ask(t, a, b)
+		b.Close()
+		result(t, got, ErrClosed)
+	})
+	t.Run("the service ends", func(t *testing.T) {
+		BackupCheckpoint = time.Hour
+		ca, cb := sockets(t)
+		ctx, cancel := testContext(t)
+		defer cancel()
+		a, b := NewLink(ctx, ca, ca), NewLink(t.Context(), cb, cb)
+		defer a.Close()
+		defer b.Close()
+		got := ask(t, a, b)
+		cancel()
+		result(t, got, context.Canceled)
+	})
 }
 
 // A JSON document crosses in parts, and is read strictly: one document of

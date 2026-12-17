@@ -44,6 +44,9 @@ It never reads app data or secret values. See hive help backups.
 
 const helpBackupPrepare = `hive backup prepare (--app APP | --zone ZONE | --all) [--allow-stop]
                     [--expect-plan-sha256 HEX] --output DIR [--json]
+hive backup prepare (--app APP | --zone ZONE | --all) [--allow-stop]
+                    --expect-plan-sha256 HEX --stream-fd N
+                    [--buffer-mib N] [--json]
 
 Copy the plan's data and every running image into a new generation under
 DIR, as the configured owner, never with sudo. When the plan has cold
@@ -55,6 +58,12 @@ copies, and starts them again, also after a failure. Without
   --expect-plan-sha256 HEX
                 Run only the plan you reviewed, by its planSHA256
   --output DIR  A folder you own, outside the config and all app storage
+  --stream-fd N
+                Send everything to the program at the other end of this
+                inherited socket instead, 3 or higher. Not with --output
+  --buffer-mib N
+                Locked memory for cold data, 1 to 512 MiB. Default 512.
+                Check the job's LimitMEMLOCK. Only with --stream-fd
 
 Back up the whole host from a scheduled job.
   hive backup prepare --all --allow-stop --output DIR
@@ -84,6 +93,30 @@ store or image under data/. Host paths under files policies are not in
 it. The result lists them as external inputs for your backup tool to
 capture in the same run. Pin the generation folder it prints, not
 LATEST. Hive never deletes generations, so rotate them yourself.
+
+The streaming prototype needs a backup program that passes a connected
+Unix stream socket and speaks Hive's protocol. It needs the hash of a
+reviewed plan and the same permission to stop apps. Hive keeps no
+generation folder and leaves LATEST alone. The owner must be able to
+lock the buffer before the first cold stop. For a systemd job with a
+lower allowance, set LimitMEMLOCK=512M or choose a smaller buffer.
+
+  hive backup prepare --all --allow-stop --stream-fd 3 \
+      --expect-plan-sha256 HEX
+
+When the buffer is full, the copy waits for the receiver. Each zone may
+spend at most 5 seconds in total on such waits while it is stopped. Then
+Hive abandons the copy, requests the zone's restart, stops no other zone
+and fails with code buffer_wait_exceeded. The limit covers only these
+waits. Stopping, copying and starting take their own time.
+
+A steady receiver can still be too slow for a large cold zone. Size
+the buffer for the largest zone's cold archives to avoid these waits.
+If the zone is larger, check throughput before scheduling the job.
+
+The outcome is streamed, with an empty directory field in the handoff.
+The receiver must still verify the stored copy and external inputs
+before accepting the backup. Discard incomplete transfers.
 `
 
 const helpBackupVerify = `hive backup verify --input DIR [--config CONFIG] [--json]
@@ -229,6 +262,8 @@ Generations
   external inputs your backup program must capture in the same run.
   A scheduled job can check hive backup plan --json first and pass its
   planSHA256 to prepare --expect-plan-sha256 in the same run.
+  A backup program can also receive the archives directly, without a
+  folder. See --stream-fd in hive backup prepare --help.
 
 Recovery
   On an isolated machine, restore the OS, configuration, secrets and

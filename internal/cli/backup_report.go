@@ -14,7 +14,7 @@ import (
 // Each message marks a change of phase, not each file or byte. A blocked
 // terminal must never hold up a stopped zone. Wait for output only after
 // Prepare returns and the service has finished the capture.
-func prepareProgress(ctx context.Context, w io.Writer) (context.Context, func()) {
+func prepareProgress(ctx context.Context, w io.Writer, streaming bool) (context.Context, func()) {
 	lines := make(chan string, 8)
 	done := make(chan struct{})
 	go func() {
@@ -29,6 +29,9 @@ func prepareProgress(ctx context.Context, w io.Writer) (context.Context, func())
 		switch phase {
 		case "capture":
 			line = "Checking the apps and available space."
+			if streaming {
+				line = "Checking the apps and the receiver."
+			}
 		case "images":
 			line = "Archiving images."
 		case "files":
@@ -38,10 +41,16 @@ func prepareProgress(ctx context.Context, w io.Writer) (context.Context, func())
 			line = "Copying cold data in zone " + zone + "."
 		case "verify":
 			line = "Reading back and verifying the archives."
+			if streaming {
+				line = "Checking the archive set and waiting for the receiver."
+			}
 		case "recheck":
 			line = "Checking the configuration and running apps again."
 		case "publish":
 			line = "Publishing the generation."
+			if streaming {
+				line = "Sending the manifest to the receiver."
+			}
 		}
 		if line != "" && line != last {
 			select {
@@ -79,6 +88,9 @@ func writeBackupTimings(w io.Writer, t *backup.Timings) {
 			fmt.Fprintf(w, "  %s (%s)  stop %s in %s, copy %s (%d bytes), restart %s (start %s, health %s)\n",
 				z.Zone, strings.Join(z.Apps, ", "), z.Stop, elapsed(z.StopMS), elapsed(z.CopyMS), z.CopyBytes,
 				z.Restart, elapsed(z.StartMS), elapsed(z.HealthMS))
+			if z.BufferWaitMS > 0 || z.PeakBufferedBytes > 0 {
+				fmt.Fprintf(w, "    Buffer  waited %s for space, peak %d bytes\n", elapsed(z.BufferWaitMS), z.PeakBufferedBytes)
+			}
 		}
 	}
 	if t.VerifyMS > 0 || t.RecheckMS > 0 {

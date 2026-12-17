@@ -13,6 +13,11 @@ package service
 // The client's permission to stop must be explicit, and its free space must
 // cover the estimate before anything stops.
 //
+// A client that streams keeps no archive on disk, so its free space does not
+// count. Instead it is asked for a checkpoint before each zone with cold
+// data, while every app runs. A zone whose checkpoint does not pass in time
+// is neither recorded nor stopped, nor is any after it.
+//
 // Bringing the stopped apps back comes first. Before a zone stops, the set
 // of its active apps is recorded durably (execute.CaptureJournal), so that
 // a later run of the service starts them even when this one dies. They are
@@ -50,6 +55,7 @@ import (
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/recovery"
+	"github.com/Sheraff/hive/internal/wire"
 	"github.com/Sheraff/hive/internal/zone"
 )
 
@@ -376,6 +382,7 @@ type capturer struct {
 // Copy errors that a capture produces itself.
 var (
 	errNoSpace = errors.New("the archives would exceed the space the client reported")
+	errTooLong = errors.New("the archives are too large to count")
 	errStalled = errors.New("the client stopped taking the archive")
 	errWindow  = errors.New("the copy took longer than the zone may stay stopped")
 )
@@ -439,6 +446,9 @@ func (c *capturer) run(ctx context.Context, req backup.CaptureRequest, sink back
 	if sink == nil {
 		return report, refuse("invalid_request", "no client to take the archives")
 	}
+	if req.Stream && req.Checkpoint == nil {
+		return report, refuse("invalid_request", "a streamed capture needs a client that answers checkpoints")
+	}
 	// What an earlier capture left stopped comes back before anything else.
 	if err := c.pending(ctx); err != nil {
 		return report, err
@@ -471,8 +481,12 @@ func (c *capturer) run(ctx context.Context, req backup.CaptureRequest, sink back
 	}
 	report.Releases = work.records
 	report.Timings.EstimatedBytes = work.estimate
-	if req.Available <= c.limits.reserve || work.estimate > req.Available-c.limits.reserve {
-		return report, refuse("insufficient_space", "the client reported %d bytes free, and the images and volumes may need %d plus a reserve of %d. Nothing was copied or stopped", max(req.Available, 0), work.estimate, c.limits.reserve)
+	progress := &captureProgress{limit: math.MaxInt64, full: errTooLong}
+	if !req.Stream {
+		if req.Available <= c.limits.reserve || work.estimate > req.Available-c.limits.reserve {
+			return report, refuse("insufficient_space", "the client reported %d bytes free, and the images and volumes may need %d plus a reserve of %d. Nothing was copied or stopped", max(req.Available, 0), work.estimate, c.limits.reserve)
+		}
+		progress.limit, progress.full = req.Available-c.limits.reserve, errNoSpace
 	}
 	// A zone that cannot stop now is found before the slow exports, and
 	// looked at again right before it stops.
@@ -481,7 +495,6 @@ func (c *capturer) run(ctx context.Context, req backup.CaptureRequest, sink back
 			return report, err
 		}
 	}
-	progress := &captureProgress{limit: req.Available - c.limits.reserve}
 
 	// Slow preparation first, while everything runs.
 	save := func(phase, id string, produce func(context.Context, io.Writer) error) error {
@@ -526,16 +539,40 @@ func (c *capturer) run(ctx context.Context, req backup.CaptureRequest, sink back
 		for _, other := range work.cold[i:] {
 			left += other.estimate
 		}
-		if written := progress.written.Load(); left > progress.limit-written {
+		if written := progress.written.Load(); !req.Stream && left > progress.limit-written {
 			return report, failed(backup.Failure{Code: "insufficient_space", Phase: "before_stop", Zone: cz.zone.Name},
 				fmt.Errorf("%d bytes are written and the cold stores may need %d more, beyond the space the client reported. Zone %s was not stopped", written, left, cz.zone.Name))
 		}
 		cz.estimate = cz.copyBytes(req.SharedBytes)
+		if req.Stream {
+			if err := c.checkpoint(ctx, req.Checkpoint, cz.zone.Name); err != nil {
+				return report, err
+			}
+		}
+		// Whatever the checkpoint waited for, the zone is looked at again.
 		if err := c.interrupt(ctx, cz, sink, progress, &report); err != nil {
 			return report, err
 		}
 	}
 	return report, c.recheck(ctx, live, report)
+}
+
+// checkpoint waits until the client lets a zone stop. ask bounds the wait.
+// Nothing of the zone was recorded or stopped yet, and a failure leaves it
+// that way.
+func (c *capturer) checkpoint(ctx context.Context, ask func(zone string) error, name string) error {
+	err := ask(name)
+	if ctx.Err() != nil {
+		return failed(backup.Failure{Code: codeCanceled, Phase: "before_stop", Zone: name}, fmt.Errorf("the client left before zone %s stopped: %w", name, ctx.Err()))
+	}
+	if err == nil {
+		return nil
+	}
+	c.log.Printf("backup capture: checkpoint of zone %s: %v", name, err)
+	if errors.Is(err, wire.ErrCheckpoint) {
+		return zoneFailure("checkpoint_timeout", "before_stop", name, "", "the client did not confirm in time that the zone can stop")
+	}
+	return zoneFailure("checkpoint_refused", "before_stop", name, "", "the client did not let the zone stop")
 }
 
 // pending finishes the interruption that an earlier capture recorded, if
@@ -1321,14 +1358,15 @@ func (c *capturer) recover(ctx context.Context, entry execute.CaptureStop) (star
 
 // captureProgress counts what all archives of a capture wrote.
 type captureProgress struct {
-	limit   int64
+	limit   int64 // the space the client reported, unless it streams
+	full    error // what a write beyond limit is refused with
 	written atomic.Int64
 	last    atomic.Int64 // when an archive last made progress, in Unix nanoseconds
 }
 
 // guarded is the writer a producer gets: it refuses to write past the
-// space the client reported and after its copy was given up, and records
-// progress. It never buffers.
+// limit and after its copy was given up, and records progress. It never
+// buffers.
 type guarded struct {
 	w        io.Writer
 	ctx      context.Context
@@ -1340,7 +1378,7 @@ func (g *guarded) Write(b []byte) (int, error) {
 		return 0, context.Cause(g.ctx)
 	}
 	if int64(len(b)) > g.progress.limit-g.progress.written.Load() {
-		return 0, errNoSpace
+		return 0, g.progress.full
 	}
 	n, err := g.w.Write(b)
 	g.progress.written.Add(int64(n))
@@ -1412,7 +1450,7 @@ func (c *capturer) send(ctx context.Context, sink backup.Sink, id string, progre
 // copyFailed says why an archive was not made, without what a producer or
 // the zone printed, which goes to the service's log.
 func (c *capturer) copyFailed(id string, err error) error {
-	for _, own := range []error{errNoSpace, errStalled, errWindow, context.Canceled, context.DeadlineExceeded} {
+	for _, own := range []error{errNoSpace, errTooLong, errStalled, errWindow, context.Canceled, context.DeadlineExceeded} {
 		if errors.Is(err, own) {
 			return fmt.Errorf("cannot archive %s: %w", id, own)
 		}
