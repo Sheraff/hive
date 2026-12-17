@@ -158,11 +158,12 @@ func settings(content []byte) []setting {
 }
 
 // checkContainer reads what hive needs from a .container file and returns
-// what it refuses in it. app is the name of the app the file belongs to.
-func checkContainer(app string, content []byte) (ports []Port, secrets []string, volumes []Volume, problems []string) {
+// what it refuses in it. app is the name of the app the file belongs to,
+// and lines are the file's settings.
+func checkContainer(app string, lines []setting) (ports []Port, secrets []string, volumes []Volume, problems []string) {
 	seen := map[string]bool{}
 	var mounts []Volume
-	for _, s := range settings(content) {
+	for _, s := range lines {
 		switch s.Key {
 		case "PodmanArgs":
 			if option := publishOption(s.Value); option != "" {
@@ -230,9 +231,9 @@ func checkContainer(app string, content []byte) (ports []Port, secrets []string,
 // Image= line, as written. hive does not take it apart and refuses nothing
 // about it: "hive list" shows it. A line written twice counts once, the
 // last one, as systemd reads it. "" for a file without the line.
-func image(content []byte) string {
+func image(lines []setting) string {
 	value := ""
-	for _, s := range settings(content) {
+	for _, s := range lines {
 		if s.Key == "Image" {
 			value = s.Value
 		}
@@ -374,11 +375,11 @@ const podmanHealthTimeout = 30
 // wait --condition=healthy" ends at once with status 125 for a container
 // that has no health check, and for a name that no container has. The unit
 // would fail at every start.
-func checkStart(app string, content []byte) (start Start, warnings, problems []string) {
+func checkStart(app string, lines []setting) (start Start, warnings, problems []string) {
 	start.HealthTimeout = podmanHealthTimeout
 	name, health := "", false
 	var waits []string
-	for _, s := range settings(content) {
+	for _, s := range lines {
 		switch s.Key {
 		case "Notify":
 			start.NotifyHealthy = s.Value == "healthy"
@@ -475,13 +476,13 @@ func (a App) AutoUpdate() string {
 // A common mistake when moving an offline draft is replacing every
 // loopback port, including both probes. Limit this hint to the template
 // in hive new. A separate internal health port can be intentional.
-func healthPortHint(content []byte, ports []Port) string {
+func healthPortHint(lines []setting, ports []Port) string {
 	if len(ports) != 1 || ports[0].Host == ports[0].Container {
 		return ""
 	}
 	p := ports[0]
 	prefix := fmt.Sprintf("wget -q -O /dev/null http://127.0.0.1:%d/", p.Host)
-	for _, s := range settings(content) {
+	for _, s := range lines {
 		if s.Section == "[Container]" && (s.Key == "HealthCmd" || s.Key == "HealthStartupCmd") && strings.HasPrefix(s.Value, prefix) {
 			return fmt.Sprintf("%s probes the host port %d from inside the container. Did you mean %d? When moving a draft, change the host port only in PublishPort and reverse_proxy.", s.Key, p.Host, p.Container)
 		}

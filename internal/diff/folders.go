@@ -3,6 +3,7 @@ package diff
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -38,15 +39,19 @@ func (c *comparer) folderRules(d *plan.Desired) {
 		c.refuse("%s: an app shares a folder of this machine's owner, and the owner that hive's settings name, %s, is not a user of this machine. Correct the line \"owner\" of the settings.", folders[0].Source, owner.Name)
 		return
 	}
+	users := slices.SortedFunc(maps.Values(c.users), func(a, b state.User) int {
+		return cmp.Or(cmp.Compare(a.UID, b.UID), cmp.Compare(a.Name, b.Name))
+	})
 	for _, f := range folders {
-		if problem := c.folderProblem(d, f); problem != "" && c.err == nil {
+		if problem := c.folderProblem(d, f, users); problem != "" && c.err == nil {
 			c.refuse("%s: %s = %s: %s", f.Source, f.Name, f.Path, problem)
 		}
 	}
 }
 
-// folderProblem returns why one folder is not shared, or "".
-func (c *comparer) folderProblem(d *plan.Desired, f *plan.Folder) string {
+// folderProblem returns why one folder is not shared, or "". The users are
+// the machine's, by ID.
+func (c *comparer) folderProblem(d *plan.Desired, f *plan.Folder, users []state.User) string {
 	owner := d.Sharing.Owner
 	if config := d.Sharing.Config; config != "" && related(f.Path, config) {
 		return fmt.Sprintf("the config folder is %s. No app is given the config folder, a folder inside it or a folder around it: an app that can write there decides what the next \"hive apply\" does.", config)
@@ -56,11 +61,6 @@ func (c *comparer) folderProblem(d *plan.Desired, f *plan.Folder) string {
 			return fmt.Sprintf("%s is hive's own. No app is given it, a folder inside it or a folder around it.", dir)
 		}
 	}
-	users := make([]state.User, 0, len(c.users))
-	for _, u := range c.users {
-		users = append(users, u)
-	}
-	slices.SortFunc(users, func(a, b state.User) int { return cmp.Or(cmp.Compare(a.UID, b.UID), cmp.Compare(a.Name, b.Name)) })
 	for _, u := range users {
 		const why = "An app is given a folder inside a home, never a whole home: a home holds the keys and settings of its user."
 		switch {

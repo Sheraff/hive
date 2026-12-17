@@ -117,7 +117,15 @@ func (s *Server) installedTarget(app, selected string) (*plan.Zone, error) {
 type snapshot struct {
 	*machine
 	configError string
-	quadlets    map[string]string // by installed path
+	quadlets    map[string]quadlet // by installed path
+}
+
+// quadlet is one app's file as this look found it. The comparison with the
+// config and the release shown next to it use the same read.
+type quadlet struct {
+	state   string
+	content []byte
+	err     error
 }
 
 func (l *looker) snapshot(name string) (snapshot, error) {
@@ -133,7 +141,7 @@ func (l *looker) snapshot(name string) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	p := snapshot{machine: m, quadlets: map[string]string{}}
+	p := snapshot{machine: m, quadlets: map[string]quadlet{}}
 	if loadErr != nil {
 		conf, err := l.s.settings()
 		if err != nil || len(zones) == 0 || (name != "" && selected == nil) {
@@ -147,7 +155,7 @@ func (l *looker) snapshot(name string) (snapshot, error) {
 	// installed zone. Compare only the Quadlet, never infer what is running.
 	for _, z := range p.desired.Zones {
 		for _, a := range z.Apps {
-			p.quadlets[a.Container.Path] = look.QuadletDesired
+			p.quadlets[a.Container.Path] = quadlet{state: look.QuadletDesired}
 		}
 	}
 	for _, z := range zones {
@@ -164,21 +172,27 @@ func (l *looker) snapshot(name string) (snapshot, error) {
 			j := slices.IndexFunc(target.Apps, func(w plan.App) bool { return w.Name == a.Name })
 			if j < 0 {
 				target.Apps = append(target.Apps, a)
-				p.quadlets[path] = look.QuadletInstalled
-				if loadErr != nil {
-					p.quadlets[path] = look.QuadletUnverified
-				}
+			}
+			// An app outside the selection is not shown, so its file is
+			// not read. It still counts as installed above.
+			if name != "" && a.Name != name || l.zoneName != "" && z.Name != l.zoneName {
 				continue
 			}
-			content, err := l.s.State.ReadFile(path)
+			var q quadlet
+			q.content, q.err = l.s.State.ReadFile(path)
 			switch {
-			case err != nil:
-				p.quadlets[path] = look.QuadletUnverified
-			case bytes.Equal(content, target.Apps[j].Container.Content):
-				p.quadlets[path] = look.QuadletMatching
+			case loadErr != nil:
+				q.state = look.QuadletUnverified
+			case j < 0:
+				q.state = look.QuadletInstalled
+			case q.err != nil:
+				q.state = look.QuadletUnverified
+			case bytes.Equal(q.content, target.Apps[j].Container.Content):
+				q.state = look.QuadletMatching
 			default:
-				p.quadlets[path] = look.QuadletChanged
+				q.state = look.QuadletChanged
 			}
+			p.quadlets[path] = q
 		}
 		if selected != nil && selected.Name == z.Name {
 			p.desired.Zones = []plan.Zone{*target}

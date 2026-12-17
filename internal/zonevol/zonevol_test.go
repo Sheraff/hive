@@ -337,16 +337,6 @@ func TestAMountInTheVolumeIsSeen(t *testing.T) {
 	}
 }
 
-func TestTheEstimateCoversTheArchive(t *testing.T) {
-	var e Estimate
-	e.Add(".", 0)
-	e.Add("a", 1)
-	e.Add("b", 513)
-	if got, want := e.Bytes(), int64(3*1024+1+1+1+512+1024+4096); got != want {
-		t.Errorf("estimate %d, want %d", got, want)
-	}
-}
-
 func TestEveryCodeHasItsMessage(t *testing.T) {
 	seen := map[string]bool{}
 	for code := Usage; code <= Shape; code++ {

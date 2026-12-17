@@ -38,6 +38,7 @@ func TestStatusReleaseAdvice(t *testing.T) {
 		{"manual", Release{Policy: "manual"}, "Manual updates only.", true},
 		{"local build", Release{Policy: "manual", Local: true, Held: true}, "Manual updates only.", true},
 		{"automatic", Release{Policy: "automatic"}, "Automatic updates enabled.", true},
+		{"pinned", Release{Pinned: true, Held: true}, "Image pinned. The saved release is still available.", true},
 		{"paused", Release{Policy: "automatic", Held: true}, "Automatic updates on hold.", false},
 		{"saved pause", Release{Policy: "manual", Held: true}, "A pause is saved", false},
 		{"rejected", Release{Policy: "manual", Rejected: []string{"bad"}}, "skipping 1 rejected build", false},
@@ -75,6 +76,31 @@ func TestStatusReleaseAdvice(t *testing.T) {
 				t.Fatal(b.String())
 			}
 		})
+	}
+}
+
+func TestReleaseFacts(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		release          Release
+		unsettled, holds bool
+	}{
+		{"settled", Release{Policy: "automatic"}, false, false},
+		{"paused", Release{Policy: "automatic", Held: true}, false, true},
+		{"older paused record", Release{Held: true}, false, true},
+		{"manual", Release{Policy: "manual", Held: true}, false, false},
+		{"local", Release{Policy: "manual", Local: true, Held: true}, false, false},
+		{"pinned", Release{Pinned: true, Held: true}, false, false},
+		{"rejected", Release{Policy: "automatic", Rejected: []string{"bad"}}, false, false},
+		{"unknown policy", Release{}, false, false},
+		{"problem", Release{Pinned: true, Problem: "observed image differs"}, true, false},
+		{"pending", Release{Pending: true}, true, false},
+		{"active", Release{InProgress: true}, true, false},
+		{"interrupted", Release{Policy: "automatic", Held: true, RecoveryRequired: true}, true, true},
+	} {
+		if u, h := tt.release.Unsettled(), tt.release.HoldsUpdates(); u != tt.unsettled || h != tt.holds {
+			t.Errorf("%s: unsettled %t, holds updates %t", tt.name, u, h)
+		}
 	}
 }
 

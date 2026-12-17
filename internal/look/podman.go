@@ -123,11 +123,25 @@ func (r Release) Summary(app string) string {
 	return r.Description() + " " + r.review(app).Inline()
 }
 
+// Unsettled means that the running image is not confirmed as the saved
+// release. Pins, holds and rejected builds are advisory: the current
+// release can be healthy with any of them.
+func (r Release) Unsettled() bool {
+	return r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired
+}
+
+// HoldsUpdates says that the saved hold stops automatic updates now. Held
+// alone can be inert: pins, local builds and manual apps have no automatic
+// updates to stop.
+func (r Release) HoldsUpdates() bool {
+	return r.Held && !r.Pinned && !r.Local && r.Policy != recovery.Manual
+}
+
 // A local build can only be updated by its owner. A saved hold has no
-// effect there, unlike a pause on a registry image.
+// effect there. On a manual registry image it would apply again after a
+// switch to automatic updates, so it still deserves a review.
 func (r Release) needsAttention() bool {
-	return r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired ||
-		len(r.Rejected) > 0 || !r.Pinned && (!r.Policy.Valid() || r.Held && !r.Local)
+	return r.Unsettled() || len(r.Rejected) > 0 || !r.Pinned && (!r.Policy.Valid() || r.Held && !r.Local)
 }
 
 // Description reports saved release state without suggesting a command.
@@ -153,7 +167,7 @@ func (r Release) Description() string {
 		words = "Manual updates only. A pause is saved for automatic updates"
 	case r.Policy == recovery.Manual:
 		words = "Manual updates only"
-	case r.Held:
+	case r.HoldsUpdates():
 		words = "Automatic updates on hold"
 	case r.Policy != recovery.Automatic:
 		words = "Update policy unknown"
@@ -173,7 +187,7 @@ func (r Release) interruption() string {
 	if r.Policy == recovery.Manual {
 		return "Manual updates only. " + warning
 	}
-	if r.Held {
+	if r.HoldsUpdates() {
 		return "Automatic updates on hold. " + warning
 	}
 	return warning

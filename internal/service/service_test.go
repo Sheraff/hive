@@ -174,7 +174,10 @@ func (z *fakeZones) InZone(ctx context.Context, uid int, r Run) (int, error) {
 		defer z.mu.Unlock()
 		out(z.status(c[4], c[5:]))
 	case c[0] == "sh" && c[3] == "hive-detail":
-		out("[]\n" + separator + "\n[]\n" + separator + "\n" + z.journal)
+		out("[]\n" + separator + "\n[]\n" + separator + "\n")
+		if strings.Contains(c[2], "journalctl ") {
+			out(z.journal)
+		}
 	case c[0] == "journalctl":
 		out(z.journal)
 		if slices.Contains(c, "--follow") {
@@ -1955,7 +1958,8 @@ func TestTheCommandsRunInZones(t *testing.T) {
 		}
 	}
 	show("hive status, a first look", statusCommand("0.4", []string{"web.service", "api.service"}))
-	show("hive status --app APP, on top", detailCommand("web", "container-id", "image-id"))
+	show("hive status --app APP, on top", detailCommand("web", "container-id", "image-id", true))
+	show("hive wait and diagnose --app APP", detailCommand("web", "container-id", "image-id", false))
 	show("hive logs --app web", logsCommand("web", "100", "", false))
 	show("hive logs --app web -n 20 --since=-1h -f", logsCommand("web", "20", "-1h", true))
 	show("hive restart --app web", restartCommand("web.service"))
@@ -1996,6 +2000,36 @@ func TestStatusWithoutCounters(t *testing.T) {
 		}
 		if mode == "none" && strings.Contains(script, "sleep ") {
 			t.Fatalf("unmeasured status still waits for a second sample: %s", script)
+		}
+	}
+}
+
+// Wait and diagnose need the same inspection as status, without its log.
+// With no container to inspect this saves the entire second zone call.
+func TestStatusWithoutJournal(t *testing.T) {
+	w := start(t)
+	w.zones.set("sso", up)
+	w.zones.set("worker", fakeApp{active: "inactive", sub: "dead"})
+	w.zones.journal = `{"MESSAGE":"ready","SYSLOG_IDENTIFIER":"systemd","PRIORITY":"6","__REALTIME_TIMESTAMP":"1796773000000000"}` + "\n"
+	for _, name := range []string{"sso", "worker"} {
+		before := len(w.zones.commands())
+		q := url.Values{"app": {name}, "stats": {"0"}, "recent": {"0"}}
+		var p look.Status
+		if err := client.New(w.socket).JSON(t.Context(), "GET", wire.Status, q, &p); err != nil {
+			t.Fatal(err)
+		}
+		if log := p.Zones[0].Apps[0].Detail.Recent; log == nil || len(log) != 0 {
+			t.Errorf("%s: recent = %#v, want an empty list", name, log)
+		}
+		want := []string{"2001: hive-status none sso.service worker.service"}
+		if name == "sso" {
+			want = append(want, "2001: hive-detail sso "+id("sso")+" "+id("image of sso"))
+		}
+		if ran := w.zones.commands()[before:]; !slices.Equal(ran, want) {
+			t.Errorf("%s: ran %q, want %q", name, ran, want)
+		}
+		if log := w.statusJSON("--app", name).Zones[0].Apps[0].Detail.Recent; len(log) != 1 {
+			t.Errorf("status --app %s lost its log: %v", name, log)
 		}
 	}
 }

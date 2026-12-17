@@ -595,18 +595,15 @@ func ownerNeed(ctx context.Context, p Plan) (int64, map[string]int64, error) {
 const tarBlock = 512
 
 // folderNeed estimates, from the status of its entries alone, the archive
-// that portable.Export writes of dir: it reads no file's data and follows
-// no link, stays on dir's file system as the export does, and counts the
-// data of a multiply linked file once. Sparse files count at their full
-// size, as the archive holds them. A margin covers the folder's growth
-// while its apps still run.
+// that portable.Export writes of dir (portable.Estimate): it reads no file's
+// data and follows no link, and stays on dir's file system as the export
+// does. A margin covers the folder's growth while its apps still run.
 func folderNeed(ctx context.Context, dir string) (int64, error) {
 	if err := ownFolder(dir); err != nil {
 		return 0, err
 	}
 	var dev uint64
-	links := map[[2]uint64]int64{} // a linked file's first archive name, by length
-	n := int64(4 * tarBlock)       // the summary and the end of the archive
+	var e portable.Estimate
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil {
 			err = ctx.Err()
@@ -627,32 +624,16 @@ func folderNeed(ctx context.Context, dir string) (int64, error) {
 		} else if uint64(st.Dev) != dev {
 			return fmt.Errorf("%s is on another file system (a mount point), which a shared folder backup cannot hold", path)
 		}
-		// "./" + the relative name, and "/" after a folder.
-		name := int64(len(path)-len(dir)) + 3
-		text, data := name, int64(0)
-		switch mode := info.Mode(); {
-		case mode&fs.ModeSymlink != 0:
-			text += info.Size() // the length of its target
-		case mode.IsRegular() && st.Nlink > 1:
-			key := [2]uint64{uint64(st.Dev), uint64(st.Ino)}
-			if first, ok := links[key]; ok {
-				text += first
-				break
-			}
-			links[key] = name
-			data = info.Size()
-		case mode.IsRegular():
-			data = info.Size()
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
 		}
-		// A header, and an extended header whose records hold the names,
-		// the time and Hive's own keys.
-		n = addSat(n, addSat(2*tarBlock, roundBlock(addSat(text, tarBlock))))
-		n = addSat(n, roundBlock(data))
-		return nil
+		return e.Add(rel, info)
 	})
 	if err != nil {
 		return 0, err
 	}
+	n := e.Bytes()
 	return addSat(addSat(n, n/16), 1<<20), nil
 }
 

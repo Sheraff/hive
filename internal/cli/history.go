@@ -84,7 +84,7 @@ func historyResult(env Env, asJSON bool, scope, target string, entries []look.De
 			name = d.App
 		}
 		outcome := strings.ReplaceAll(d.Outcome, "_", " ")
-		if d.Outcome == recovery.Restored && imageDigest.MatchString(d.AttemptedDigest) {
+		if d.Outcome == recovery.Restored && recovery.ValidDigest(d.AttemptedDigest) {
 			outcome += fmt.Sprintf(" (tried %.12s)", strings.TrimPrefix(d.AttemptedDigest, "sha256:"))
 		}
 		rows = append(rows, []string{d.Time.Local().Format(time.DateTime), name, outcome,

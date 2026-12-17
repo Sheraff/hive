@@ -1,11 +1,9 @@
 package execute
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -119,27 +117,19 @@ func (h RecoveryHold) owner() uint32 {
 // a broken marker never means that an import may begin again.
 func (h RecoveryHold) State() (RecoveryState, error) {
 	var zero RecoveryState
-	fd, err := unix.Open(h.path(), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	raw, err := readOwnerFile(h.path(), h.owner(), holdLimit)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return zero, nil
-	}
-	if err != nil {
+	case errors.Is(err, errUnsafeFile):
+		return zero, errors.New("unsafe recovery hold file")
+	case errors.Is(err, errUnreadable), errors.Is(err, errFileTooLarge):
+		return zero, errors.New("cannot read recovery hold file")
+	case err != nil:
 		return zero, fmt.Errorf("cannot open recovery hold: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), h.path())
-	defer f.Close()
-	var info unix.Stat_t
-	if unix.Fstat(fd, &info) != nil || info.Uid != h.owner() || info.Mode != unix.S_IFREG|0600 || info.Nlink != 1 {
-		return zero, errors.New("unsafe recovery hold file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, holdLimit+1))
-	if err != nil || len(raw) > holdLimit {
-		return zero, errors.New("cannot read recovery hold file")
-	}
 	var st RecoveryState
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&st) != nil || decoder.Decode(new(any)) != io.EOF {
+	if decodeWhole(raw, &st) != nil {
 		return zero, errors.New("invalid recovery hold file")
 	}
 	if err := st.check(); err != nil {
@@ -192,38 +182,19 @@ func (h RecoveryHold) Clear() error {
 func (h RecoveryHold) transition(from string, next RecoveryState) error {
 	dir := filepath.Dir(h.path())
 	if from == "" {
-		if err := os.Mkdir(dir, 0755); err == nil {
-			if err := os.Chmod(dir, 0755); err != nil {
-				return err
-			}
-			parent, err := os.Open(filepath.Dir(dir))
-			if err != nil {
-				return err
-			}
-			err = parent.Sync()
-			parent.Close()
-			if err != nil {
-				return err
-			}
-		} else if !errors.Is(err, fs.ErrExist) {
+		if err := makeDurableDir(dir, 0755); err != nil {
 			return err
 		}
 	}
-	fd, err := unix.Open(dir, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	// Also serialize against a separate invocation of setup.
+	d, err := lockOwnedDir(dir, h.owner())
+	if errors.Is(err, errUnsafeDir) {
+		return errors.New("unsafe recovery hold directory")
+	}
 	if err != nil {
 		return err
 	}
-	d := os.NewFile(uintptr(fd), dir)
 	defer d.Close()
-	var info unix.Stat_t
-	if unix.Fstat(fd, &info) != nil || info.Uid != h.owner() || info.Mode&0022 != 0 {
-		return errors.New("unsafe recovery hold directory")
-	}
-	// Also serialize against a separate invocation of setup. A lock on the
-	// file itself would be lost at the rename.
-	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
-		return err
-	}
 	st, err := h.State()
 	if err != nil {
 		return err
@@ -250,21 +221,13 @@ func (h RecoveryHold) transition(from string, next RecoveryState) error {
 	if err != nil || len(b) >= holdLimit {
 		return errors.New("cannot encode recovery hold")
 	}
-	tmp, err := os.CreateTemp(dir, ".restore-")
+	tmp, err := writeSyncedTemp(dir, ".restore-", append(b, '\n'))
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(append(b, '\n')); err == nil {
-		err = tmp.Sync()
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = os.Rename(tmp.Name(), h.path()); err != nil {
+	defer os.Remove(tmp)
+	// Replace the previous phase, which was checked above.
+	if err := os.Rename(tmp, h.path()); err != nil {
 		return err
 	}
 	return d.Sync()

@@ -1,11 +1,9 @@
 package execute
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -98,27 +96,19 @@ func (j CaptureJournal) owner() uint32 {
 // record is an error, never "nothing pending".
 func (j CaptureJournal) Read() (CaptureStop, bool, error) {
 	var zero CaptureStop
-	fd, err := unix.Open(j.path(), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	raw, err := readOwnerFile(j.path(), j.owner(), captureJournalLimit)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return zero, false, nil
-	}
-	if err != nil {
+	case errors.Is(err, errUnsafeFile), errors.Is(err, errFileTooLarge):
+		return zero, false, errors.New("unsafe interrupted capture record")
+	case errors.Is(err, errUnreadable):
+		return zero, false, errors.New("cannot read the interrupted capture record")
+	case err != nil:
 		return zero, false, fmt.Errorf("cannot open the interrupted capture record: %w", err)
 	}
-	f := os.NewFile(uintptr(fd), j.path())
-	defer f.Close()
-	var info unix.Stat_t
-	if unix.Fstat(fd, &info) != nil || info.Uid != j.owner() || info.Mode != unix.S_IFREG|0600 || info.Nlink != 1 || info.Size > captureJournalLimit {
-		return zero, false, errors.New("unsafe interrupted capture record")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, captureJournalLimit+1))
-	if err != nil || len(raw) > captureJournalLimit {
-		return zero, false, errors.New("cannot read the interrupted capture record")
-	}
 	var c CaptureStop
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF {
+	if decodeWhole(raw, &c) != nil {
 		return zero, false, errors.New("invalid interrupted capture record")
 	}
 	if err := c.Check(); err != nil {
@@ -137,92 +127,63 @@ func (j CaptureJournal) Begin(c CaptureStop) error {
 	if err != nil || len(b) >= captureJournalLimit {
 		return errors.New("cannot encode the interrupted capture record")
 	}
-	return j.locked(true, func(d *os.File) error {
-		if _, found, err := j.Read(); err != nil {
-			return err
-		} else if found {
-			return errors.New("an earlier interrupted capture is still recorded")
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(j.path()), ".capture-")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(tmp.Name())
-		if err = tmp.Chmod(0600); err == nil {
-			if _, err = tmp.Write(append(b, '\n')); err == nil {
-				err = tmp.Sync()
-			}
-		}
-		if closeErr := tmp.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return err
-		}
-		// Never replace a record that appeared meanwhile.
-		if err := unix.Renameat2(unix.AT_FDCWD, tmp.Name(), unix.AT_FDCWD, j.path(), unix.RENAME_NOREPLACE); err != nil {
-			return err
-		}
-		return d.Sync()
-	})
+	dir := filepath.Dir(j.path())
+	if err := makeDurableDir(dir, 0755); err != nil {
+		return err
+	}
+	d, err := j.lock()
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if _, found, err := j.Read(); err != nil {
+		return err
+	} else if found {
+		return errors.New("an earlier interrupted capture is still recorded")
+	}
+	tmp, err := writeSyncedTemp(dir, ".capture-", append(b, '\n'))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	// Never replace a record that appeared meanwhile.
+	if err := unix.Renameat2(unix.AT_FDCWD, tmp, unix.AT_FDCWD, j.path(), unix.RENAME_NOREPLACE); err != nil {
+		return err
+	}
+	return d.Sync()
 }
 
 // Clear removes the record with this ID once the start of its apps has
-// been requested. An absent record is already clear; another one is left
-// in place.
+// been requested. An absent record is already clear, and so is an absent
+// directory. Another record is left in place.
 func (j CaptureJournal) Clear(id string) error {
-	return j.locked(false, func(d *os.File) error {
-		c, found, err := j.Read()
-		if err != nil || !found {
-			return err
-		}
-		if c.ID != id {
-			return errors.New("a different interrupted capture is recorded")
-		}
-		if err := os.Remove(j.path()); err != nil {
-			return err
-		}
-		return d.Sync()
-	})
-}
-
-// locked runs change with the record's directory open and locked, after
-// checking that only its owner can write to it.
-func (j CaptureJournal) locked(create bool, change func(d *os.File) error) error {
-	dir := filepath.Dir(j.path())
-	if create {
-		if err := os.Mkdir(dir, 0755); err == nil {
-			if err := os.Chmod(dir, 0755); err != nil {
-				return err
-			}
-			parent, err := os.Open(filepath.Dir(dir))
-			if err != nil {
-				return err
-			}
-			err = parent.Sync()
-			parent.Close()
-			if err != nil {
-				return err
-			}
-		} else if !errors.Is(err, fs.ErrExist) {
-			return err
-		}
-	}
-	fd, err := unix.Open(dir, unix.O_DIRECTORY|unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, fs.ErrNotExist) && !create {
+	d, err := j.lock()
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	d := os.NewFile(uintptr(fd), dir)
 	defer d.Close()
-	var info unix.Stat_t
-	if unix.Fstat(fd, &info) != nil || info.Uid != j.owner() || info.Mode&0022 != 0 {
-		return errors.New("unsafe directory for the interrupted capture record")
-	}
-	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
+	c, found, err := j.Read()
+	if err != nil || !found {
 		return err
 	}
-	return change(d)
+	if c.ID != id {
+		return errors.New("a different interrupted capture is recorded")
+	}
+	if err := os.Remove(j.path()); err != nil {
+		return err
+	}
+	return d.Sync()
+}
+
+// lock serializes the writers of the record's directory, which the recovery
+// hold shares, after checking that only its owner can write to it.
+func (j CaptureJournal) lock() (*os.File, error) {
+	d, err := lockOwnedDir(filepath.Dir(j.path()), j.owner())
+	if errors.Is(err, errUnsafeDir) {
+		return nil, errors.New("unsafe directory for the interrupted capture record")
+	}
+	return d, err
 }

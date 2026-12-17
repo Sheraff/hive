@@ -14,6 +14,7 @@ import (
 	"github.com/Sheraff/hive/internal/client"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/probe"
+	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/settings"
 	"github.com/Sheraff/hive/internal/wire"
 )
@@ -48,17 +49,14 @@ type routeCheck struct {
 	Private  bool   `json:"private"`
 }
 
-func diagnose(env Env, o options, rest []string) int {
+func diagnose(env Env, o options, _ []string) int {
 	if o.app.zone != "" {
 		if o.path != "" || o.app.host != "" || o.expect != "" {
 			return usage(env, "--path, --host and --expect require --app APP. Zone diagnosis makes no HTTPS requests.")
 		}
 		return diagnoseZone(env, o)
 	}
-	name, ok := oneApp(env, "diagnose", rest)
-	if !ok {
-		return exitUsage
-	}
+	name := o.appName
 	d := diagnosis{App: name, Action: "diagnose", RouteState: "skipped"}
 	if o.path != "" {
 		if !probe.SimplePath(o.path) {
@@ -84,7 +82,7 @@ func diagnose(env Env, o options, rest []string) int {
 	if c := env.service(); c == nil {
 		d.Add("service", "Hive's service is available", "Missing service socket. Check hive.socket.")
 		d.suggest(suggestion{"Review how to set up Hive on this host.", "hive setup --help"})
-	} else if err := c.JSON(context.Background(), "GET", wire.Status, url.Values{"stats": {"0"}, "app": {name}}, &picture); err != nil {
+	} else if err := c.JSON(context.Background(), "GET", wire.Status, url.Values{"stats": {"0"}, "recent": {"0"}, "app": {name}}, &picture); err != nil {
 		d.Add("status", "Hive can inspect "+name, err.Error())
 	} else {
 		d.inspect(picture, probe.LocalHTTPS)
@@ -138,6 +136,9 @@ func inspectZone(c *client.Client, selected string) ([]diagnosis, error) {
 	}
 	sample := func(scope, target string) (look.Status, error) {
 		q := url.Values{"stats": {"0"}, scope: {target}}
+		if scope == "app" {
+			q.Set("recent", "0")
+		}
 		var data json.RawMessage
 		if err := c.JSON(context.Background(), "GET", wire.Status, q, &data); err != nil {
 			return look.Status{}, err
@@ -189,7 +190,7 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 		if (len(detail.Revision) == 40 || len(detail.Revision) == 64) && gitRevision.MatchString(detail.Revision) {
 			d.Revision = detail.Revision
 		}
-		if imageDigest.MatchString(detail.ImageDigest) {
+		if recovery.ValidDigest(detail.ImageDigest) {
 			d.Digest = detail.ImageDigest
 		}
 		proxyProblem = detail.ProxyProblem
@@ -250,6 +251,8 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 			d.Add("updates", "Release is settled", "Hive could not confirm how the last deployment ended. The candidate may have changed data.")
 		case r.Problem != "":
 			d.Add("updates", "Release is settled", r.Problem)
+		case r.Pinned:
+			d.Add("updates", r.Description(), "")
 		default:
 			policy := updatePolicy(r.Policy, r.Held && !r.Local)
 			switch len(r.Rejected) {
@@ -261,7 +264,7 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 			}
 			d.Add("updates", policy, "")
 		}
-		if r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired || len(r.Rejected) > 0 || r.Held {
+		if r.Unsettled() || len(r.Rejected) > 0 || r.Held {
 			d.suggest(inspectRelease(d.App))
 		}
 	}
@@ -443,7 +446,7 @@ func (d diagnosis) print(w io.Writer) {
 			}
 		case !c.OK:
 			add(c.Part, look.Bad(w, c.Problem))
-			if c.Part == "updates" && d.Release != nil && d.Release.Held {
+			if c.Part == "updates" && d.Release != nil && d.Release.Held && !d.Release.Pinned {
 				add("", updatePolicy(d.Release.Policy, !d.Release.Local))
 			}
 		case c.Part == "runtime":

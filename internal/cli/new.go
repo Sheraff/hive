@@ -141,11 +141,8 @@ func (opt appOptions) draftVolumes(app string) ([]config.DraftVolume, error) {
 	return volumes, nil
 }
 
-func newCommand(env Env, o options, rest []string) int {
-	if len(rest) != 1 || !zone.ValidName(rest[0]) {
-		return usage(env, "hive new --app APP --zone ZONE (--image IMAGE | --local-image localhost/NAME:TAG) (--port PORT | --health-command COMMAND)")
-	}
-	name := rest[0]
+func newCommand(env Env, o options, _ []string) int {
+	name := o.appName
 	opt := o.app
 	if opt.updates == "" && !strings.Contains(opt.image, "@") {
 		opt.updates = string(recovery.Automatic)

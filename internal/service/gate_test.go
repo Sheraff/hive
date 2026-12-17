@@ -18,10 +18,15 @@ func closed(c <-chan struct{}) bool {
 // nothing that comes later: nothing begins while it waits or works.
 func TestAChangeIsAlone(t *testing.T) {
 	var g gate
+	// Completed work can leave gaps between the active operations.
+	finished, _ := g.begin("an earlier update")
+	finished()
 	endUpdate, ok := g.begin("the update of the zone beta")
 	if !ok {
 		t.Fatal("nothing changes the setup, and an update could not begin")
 	}
+	finished, _ = g.begin("a short restart")
+	finished()
 	endRestart, ok := g.begin("the restart of sso (zone sso)")
 	if !ok {
 		t.Fatal("a restart could not begin next to an update")

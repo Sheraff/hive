@@ -19,11 +19,22 @@
 == hive status --app APP, on top
   sh
   -c
-  podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
+  [ -n "$2" ] && podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
     | echo ----hive----
-    | podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
+    | [ -n "$3" ] && podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
     | echo ----hive----
     | journalctl --user --no-pager --quiet -o json --output-fields=MESSAGE,PRIORITY,CONTAINER_ID,SYSLOG_IDENTIFIER -n 10 -u "$1.service"
+  hive-detail
+  web
+  container-id
+  image-id
+== hive wait and diagnose --app APP
+  sh
+  -c
+  [ -n "$2" ] && podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
+    | echo ----hive----
+    | [ -n "$3" ] && podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
+    | echo ----hive----
   hive-detail
   web
   container-id

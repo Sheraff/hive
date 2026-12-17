@@ -261,15 +261,16 @@ func TestStalls(t *testing.T) {
 	})
 
 	t.Run("this end takes nothing", func(t *testing.T) {
-		a, b, _, _ := pair(t)
-		go func() {
-			out := a.Outgoing()
-			for a.Err() == nil {
-				out.Write(make([]byte, 64<<10))
+		// Fill the queue and give the reader one more frame. Keep the
+		// peer open without a competing write deadline.
+		ca, cb := sockets(t)
+		b := NewLink(t.Context(), cb, cb)
+		defer b.Close()
+		for range queued + 1 {
+			if err := WriteFrame(ca, FrameData, []byte("x")); err != nil {
+				t.Fatal(err)
 			}
-		}()
-		// b never reads its frames: whatever b was doing hangs, and its
-		// context ends, which stops it.
+		}
 		within(t, b, 5*time.Second, ErrStalled)
 	})
 }

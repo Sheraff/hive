@@ -1,9 +1,10 @@
 package service
 
 import (
-	"github.com/Sheraff/hive/internal/recovery"
 	"testing"
-	"time"
+	"testing/synctest"
+
+	"github.com/Sheraff/hive/internal/recovery"
 )
 
 // runs stands in for Podman: each run of a zone waits until the test lets
@@ -253,41 +254,47 @@ func TestLeavingARunThatWaited(t *testing.T) {
 // once: "hive restart" waits for the one of its zone, and the service for
 // every one before it stops.
 func TestWaitingForTheRunsThatAreGoing(t *testing.T) {
-	var u updates
-	one, two := newRuns(), newRuns()
-	if u.any() || u.going(2000) != nil {
-		t.Fatal("a run is going before anybody asked")
-	}
-	u.wait() // returns at once
-	a, _ := u.join(2000, "notes", one.do)
-	b, _ := u.join(2001, "notes", two.do)
-	<-one.began
-	<-two.began
-	// A run that waits behind the one that is going is waited for too.
-	c, _ := u.join(2000, "notes", one.do)
-	if going := u.going(2000); going == nil || !u.any() || u.going(2002) != nil {
-		t.Fatal("the run of the zone is not said to be going")
-	}
-	waited := make(chan struct{})
-	go func() { u.wait(); close(waited) }()
-	one.release <- struct{}{}
-	<-a.done
-	<-one.began
-	two.release <- struct{}{}
-	<-b.done
-	select {
-	case <-waited:
-		t.Fatal("the wait ended while a run was going")
-	case <-time.After(50 * time.Millisecond):
-	}
-	one.release <- struct{}{}
-	<-c.done
-	select {
-	case <-waited:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the wait did not end with the last run")
-	}
-	if u.any() || u.going(2000) != nil {
-		t.Error("a run is said to be going after the last one ended")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var u updates
+		one, two := newRuns(), newRuns()
+		// No run may outlive the test, not even one that failed.
+		t.Cleanup(func() { close(one.release); close(two.release) })
+		if u.any() || u.going(2000) != nil {
+			t.Fatal("a run is going before anybody asked")
+		}
+		u.wait() // returns at once
+		a, _ := u.join(2000, "notes", one.do)
+		b, _ := u.join(2001, "notes", two.do)
+		<-one.began
+		<-two.began
+		// A run that waits behind the one that is going is waited for too.
+		c, _ := u.join(2000, "notes", one.do)
+		if going := u.going(2000); going == nil || !u.any() || u.going(2002) != nil {
+			t.Fatal("the run of the zone is not said to be going")
+		}
+		waited := make(chan struct{})
+		go func() { u.wait(); close(waited) }()
+		one.release <- struct{}{}
+		<-a.done
+		<-one.began
+		two.release <- struct{}{}
+		<-b.done
+		synctest.Wait()
+		select {
+		case <-waited:
+			t.Fatal("the wait ended while a run was going")
+		default:
+		}
+		one.release <- struct{}{}
+		<-c.done
+		synctest.Wait()
+		select {
+		case <-waited:
+		default:
+			t.Fatal("the wait did not end with the last run")
+		}
+		if u.any() || u.going(2000) != nil {
+			t.Error("a run is said to be going after the last one ended")
+		}
+	})
 }

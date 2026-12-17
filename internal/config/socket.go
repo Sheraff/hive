@@ -47,7 +47,7 @@ const (
 // way, so that hive reads which containers have it: the zone of such an app
 // is given the folder (plan, the settings of its user manager), and no
 // other zone has it to mount.
-func checkSocket(content []byte, volumes []Volume, asks bool) (socket bool, problems []string) {
+func checkSocket(lines []setting, volumes []Volume, asks bool) (socket bool, problems []string) {
 	for _, v := range volumes {
 		if v.Kind == VolumeMount || v.Kind == VolumeOther {
 			if strings.Contains(v.Line, SocketDir) {
@@ -81,7 +81,7 @@ func checkSocket(content []byte, volumes []Volume, asks bool) (socket bool, prob
 			socket = true
 		}
 	}
-	for _, s := range settings(content) {
+	for _, s := range lines {
 		if s.Key == "PodmanArgs" && strings.Contains(s.Value, SocketDir) {
 			problems = append(problems, fmt.Sprintf(
 				"PodmanArgs=%s: the way to hive's socket is a Volume= line, not through PodmanArgs=: hive would not see it. Write: %s", s.Value, SocketLine))

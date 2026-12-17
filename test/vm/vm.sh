@@ -4,6 +4,7 @@
 #
 #     test/vm/vm.sh base       build the base image, once (a few minutes)
 #     test/vm/vm.sh start      start a clean machine from it (seconds)
+#     test/vm/vm.sh reboot     restart the guest and confirm a new boot
 #     test/vm/vm.sh ssh [command...]    a root shell, or one command, in it
 #     test/vm/vm.sh push <file> <path in the machine>
 #     test/vm/vm.sh stop       stop the machine and throw its disk away
@@ -229,15 +230,18 @@ sweep() {
 }
 
 wait_for_ssh() {
-	local tries=${1:-120}
+	local tries=${1:-120} before=${2:-} boot
 	for _ in $(seq "$tries"); do
-		if in_vm true 2>/dev/null; then
+		if boot=$(in_vm 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null) && [[ -n $boot && $boot != "$before" ]]; then
+			if [[ -n $before ]]; then
+				echo "rebooted $before -> $boot"
+			fi
 			return 0
 		fi
 		[[ -d /proc/$(cat "$RUN/qemu.pid" 2>/dev/null || echo x) ]] || die "QEMU stopped. Its console: $RUN/console.log"
 		sleep 1
 	done
-	die "The machine did not answer on SSH. Its console: $RUN/console.log"
+	die "No new boot answered on SSH. Its console: $RUN/console.log"
 }
 
 make_key() {
@@ -303,12 +307,16 @@ apt-get clean
 cp /etc/caddy/Caddyfile /root/Caddyfile.package
 printf 'seed.hive.test {\\n\\ttls internal\\n\\trespond seed\\n}\\n' >/etc/caddy/Caddyfile
 systemctl restart caddy
-root=/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt
-for _ in \$(seq 30); do [ -f \$root ] && break; sleep 1; done
-cp \$root /usr/local/share/ca-certificates/caddy-local.crt
+ca=/var/lib/caddy/.local/share/caddy/pki/authorities/local
+for _ in \$(seq 30); do [ -f \$ca/root.crt ] && break; sleep 1; done
+cp \$ca/root.crt /usr/local/share/ca-certificates/caddy-local.crt
 update-ca-certificates
+# Keep the trusted root. A cached intermediate expires after seven days
+# and can sign the first site before Caddy renews it. Each guest creates
+# its own intermediate when the first test site is loaded.
+systemctl stop caddy
+rm -f \$ca/intermediate.crt \$ca/intermediate.key
 mv /root/Caddyfile.package /etc/caddy/Caddyfile
-systemctl restart caddy
 # /etc/resolv.conf as a plain file that names the network's resolver. The
 # image has a link into /run there, to a resolver on the machine's own
 # loopback. A zone has a /run of its own and may not reach the loopback, so
@@ -395,6 +403,13 @@ start)
 	start
 	echo "The machine runs. SSH: 127.0.0.1 port $(port). Address $ADDRESS, gateway $GATEWAY, resolver $resolver."
 	;;
+reboot)
+	before=$(in_vm 'cat /proc/sys/kernel/random/boot_id')
+	[[ -n $before ]] || die 'Cannot identify the current boot.'
+	in_vm 'systemctl reboot' || true
+	hang_up
+	wait_for_ssh 180 "$before"
+	;;
 ssh)
 	shift
 	in_vm "$@"
@@ -427,6 +442,6 @@ addresses)
 	printf 'ADDRESS=%s\nGATEWAY=%s\nRESOLVER=%s\nNET6=%s\nCONSOLE=%s\n' "$ADDRESS" "$GATEWAY" "$resolver" "$NET6" "$RUN/console.log"
 	;;
 *)
-	die 'usage: test/vm/vm.sh base | start | ssh [command...] | push <file> <path> | stop | status | registry'
+	die 'usage: test/vm/vm.sh base | start | reboot | ssh [command...] | push <file> <path> | stop | status | registry'
 	;;
 esac

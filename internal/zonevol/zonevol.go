@@ -518,22 +518,3 @@ func unescape(s string) string {
 	}
 	return b.String()
 }
-
-// Estimate is a generous size of the archive of a tree: each entry's
-// header with its name, and each regular file's content in 512-byte blocks.
-// The service compares it with the free space before it stops anything.
-type Estimate struct {
-	bytes int64
-}
-
-// Add counts one entry.
-func (e *Estimate) Add(name string, size int64) {
-	const header, block = 1024, 512
-	e.bytes += header + int64(len(name))
-	if size > 0 {
-		e.bytes += (size + block - 1) / block * block
-	}
-}
-
-// Bytes is the estimate, with the end of the archive.
-func (e *Estimate) Bytes() int64 { return e.bytes + 4096 }

@@ -10,17 +10,15 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// This file reads a folder, and nothing in it writes. It is the only file
-// of the package with package syscall, for three things that os does not
-// give: the numbers of a file's status (owner, device, inode, links, change
-// time), opening a file read-only without following a link or waiting on a
-// pipe, and listing a file's extended attributes.
+// The scanner uses syscall for file status and read-only opens, and
+// unix.Flistxattr to inspect attributes on the same open file.
 
 // fileStat is what the package compares of a file's status.
 type fileStat struct {
@@ -89,8 +87,8 @@ func openRead(r *os.Root, name string) (*os.File, error) {
 
 // checkXattrs refuses a file with any extended attribute: user data, an
 // ACL, a capability or a security label would be lost by the archive. It
-// lists the attributes of the open file through /proc, so that the name
-// cannot be swapped under it. (A symbolic link cannot have user attributes
+// lists the attributes by descriptor, so that the name cannot be swapped
+// under it. (A symbolic link cannot have user attributes
 // on Linux, and the standard library cannot list the others of a link
 // without following it; links are not checked.)
 func checkXattrs(f *os.File, rel string) error {
@@ -102,11 +100,10 @@ func checkXattrs(f *os.File, rel string) error {
 	var lerr error
 	var names []byte
 	err = rc.Control(func(fd uintptr) {
-		path := "/proc/self/fd/" + strconv.FormatUint(uint64(fd), 10)
-		size, lerr = syscall.Listxattr(path, nil)
+		size, lerr = unix.Flistxattr(int(fd), nil)
 		if lerr == nil && size > 0 {
 			names = make([]byte, size)
-			size, lerr = syscall.Listxattr(path, names)
+			size, lerr = unix.Flistxattr(int(fd), names)
 		}
 	})
 	switch {
@@ -117,7 +114,7 @@ func checkXattrs(f *os.File, rel string) error {
 	case errors.Is(lerr, syscall.ERANGE):
 		return fmt.Errorf("%q has extended attributes, which the archive cannot keep", rel)
 	case lerr != nil:
-		return fmt.Errorf("listing the extended attributes of %q (through /proc): %w", rel, lerr)
+		return fmt.Errorf("listing the extended attributes of %q: %w", rel, lerr)
 	case size > 0:
 		list := strings.Split(string(bytes.TrimRight(names[:size], "\x00")), "\x00")
 		return fmt.Errorf("%q has extended attributes %q (ACLs, capabilities, labels or user data), which the archive cannot keep", rel, list)

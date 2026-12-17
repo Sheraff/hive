@@ -305,9 +305,10 @@ func (h volumeHelper) size(r zonevol.Request, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var e zonevol.Estimate
+	var e portable.Estimate
 	// The size is asked before the apps stop: a file that a running app
-	// removes meanwhile is not an error, only not counted.
+	// removes meanwhile is not an error, only not counted. The service adds
+	// a margin for what the apps write meanwhile.
 	err = filepath.WalkDir(v.Mountpoint, func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) && path != v.Mountpoint {
 			return nil
@@ -315,20 +316,18 @@ func (h volumeHelper) size(r zonevol.Request, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		var size int64
-		if d.Type().IsRegular() {
-			info, err := d.Info()
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			size = info.Size()
+		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
 		}
-		rel, _ := filepath.Rel(v.Mountpoint, path)
-		e.Add(rel, size)
-		return nil
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(v.Mountpoint, path)
+		if err != nil {
+			return err
+		}
+		return e.Add(rel, info)
 	})
 	if err != nil {
 		return refuse(zonevol.Archive, "cannot read the volume: %v", err)

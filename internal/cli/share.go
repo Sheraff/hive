@@ -12,13 +12,10 @@ import (
 // This command only edits the config. The source path is a string
 // until the owner previews the rollout on the target.
 func shareCommand(env Env, o options, rest []string) int {
-	if len(rest) != 2 || o.shareAt == "" {
+	if len(rest) != 1 || o.shareAt == "" {
 		return usage(env, "hive share --app APP SOURCE --at /NAME [--writable] [--config DIR] [--dry-run] [--json]")
 	}
-	app, source := rest[0], rest[1]
-	if !named(env, "an app", app) {
-		return exitUsage
-	}
+	app, source := o.appName, rest[0]
 	folder := o.config
 	if folder == "" {
 		set := o.settings(env)

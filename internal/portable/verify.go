@@ -50,14 +50,18 @@ var entryRecords = map[string]bool{
 // tracker sees how the stream ends: tar.Reader also reports a clean end
 // when the stream stops after one zero block, or none.
 type tracker struct {
-	r     io.Reader
-	n     int64 // bytes read
-	zeros int64 // zero bytes at the end of what was read
+	r      io.Reader
+	n      int64 // bytes read
+	ending bool  // the required summary has been read
+	zeros  int64 // zero bytes at the end of what was read
 }
 
 func (t *tracker) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
 	t.n += int64(n)
+	if !t.ending {
+		return n, err
+	}
 	tail := len(p[:n]) - len(bytes.TrimRight(p[:n], "\x00"))
 	if tail == n {
 		t.zeros += int64(n)
@@ -105,7 +109,9 @@ func readArchive(ctx context.Context, src io.Reader, want string, h handler) (Su
 			return Summary{}, err
 		}
 	}
-	// Exactly the end of the archive: two zero blocks, and nothing after.
+	// Only the bytes after the summary can be the two final zero blocks.
+	// Avoid scanning the contents of every file for trailing zeros.
+	tk.ending = true
 	if _, err := tr.Next(); err != io.EOF {
 		if err == nil {
 			return Summary{}, errors.New("entries follow the trailer")

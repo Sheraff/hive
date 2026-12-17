@@ -217,7 +217,7 @@ func TestLocalRecoveryPin(t *testing.T) {
 		unit := strings.Replace(managedUnit, "registry.example/team/notes:latest", tc.image+"\n"+tc.pull, 1)
 		app := App{Name: "notes", Zone: "apps", Container: []byte(unit)}
 		var l loader
-		l.container(&app, app.ContainerPath())
+		l.container(&app, app.ContainerPath(), settings(app.Container))
 		if pin := app.RecoveryPin(); (pin == tc.image) != tc.valid {
 			t.Fatalf("%+v => %q", tc, pin)
 		}

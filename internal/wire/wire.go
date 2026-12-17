@@ -2,7 +2,7 @@
 // other: HTTP with JSON, over the service's socket. Requests have no body.
 //
 //	GET  /v1/version                             buildinfo.Info
-//	GET  /v1/status   ?app= &watch=1 &interval= &stats=0 to skip resource samples   look.Status, as JSON; with watch, one per line
+//	GET  /v1/status   ?app= &watch=1 &interval= &stats=0 &recent=0   look.Status, as JSON; with watch, one per line
 //	GET  /v1/history  ?app= &lines=              []look.Deployment, latest first
 //	GET  /v1/history/zone ?zone= &lines=         []look.Deployment, latest first
 //	GET  /v1/logs     ?app= &lines= &since= &follow=1   a stream
@@ -168,13 +168,27 @@ const frameMax = 1 << 20
 
 // WriteFrame writes one frame.
 func WriteFrame(w io.Writer, kind byte, payload []byte) error {
+	var buf frameBuffer
+	return buf.write(w, kind, payload)
+}
+
+// frameBuffer keeps the space for the largest frame so far. Each call
+// writes the whole frame immediately, including its five-byte header.
+type frameBuffer []byte
+
+func (b *frameBuffer) write(w io.Writer, kind byte, payload []byte) error {
 	if len(payload) > frameMax {
 		return errors.New("a frame is too long")
 	}
-	buf := make([]byte, 5, 5+len(payload))
+	size := 5 + len(payload)
+	if len(*b) < size {
+		*b = make([]byte, size)
+	}
+	buf := (*b)[:size]
 	buf[0] = kind
 	binary.BigEndian.PutUint32(buf[1:], uint32(len(payload)))
-	_, err := w.Write(append(buf, payload...))
+	copy(buf[5:], payload)
+	_, err := w.Write(buf)
 	return err
 }
 

@@ -65,7 +65,7 @@ func TestImage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := image([]byte(tt.content)); got != tt.want {
+			if got := image(settings([]byte(tt.content))); got != tt.want {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
@@ -268,7 +268,7 @@ Volume=/srv/music:/music:ro
 Volume=/:/machine
 Volume=other-apps-data:/theirs
 `
-	_, _, volumes, problems := checkContainer("app", []byte(content))
+	_, _, volumes, problems := checkContainer("app", settings([]byte(content)))
 	if len(problems) > 0 {
 		t.Fatalf("problems: %v", problems)
 	}
@@ -286,7 +286,7 @@ Volume=other-apps-data:/theirs
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("volumes:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if _, _, volumes, _ := checkContainer("app", []byte("[Container]\nImage=x\n")); volumes != nil {
+	if _, _, volumes, _ := checkContainer("app", settings([]byte("[Container]\nImage=x\n"))); volumes != nil {
 		t.Errorf("a file without such a line has the volumes %+v", volumes)
 	}
 }
@@ -301,7 +301,7 @@ Secret=app:.env,target=/other/.env
 Secret=app:key
 PodmanArgs=--memory 1g
 `
-	ports, secrets, _, problems := checkContainer("app", []byte(content))
+	ports, secrets, _, problems := checkContainer("app", settings([]byte(content)))
 	if len(problems) > 0 {
 		t.Fatalf("problems: %v", problems)
 	}
@@ -312,7 +312,7 @@ PodmanArgs=--memory 1g
 	// An app with several ports: one behind the web proxy, three that are
 	// open to the network. Every line is kept, in the file's order.
 	several := "[Container]\nPublishPort=127.0.0.1:20100:3000\nPublishPort=0.0.0.0:20101:2222\nPublishPort=0.0.0.0:20102:79\nPublishPort=0.0.0.0:20103:9418\n"
-	ports, _, _, problems = checkContainer("app", []byte(several))
+	ports, _, _, problems = checkContainer("app", settings([]byte(several)))
 	if len(problems) > 0 {
 		t.Fatalf("problems: %v", problems)
 	}
@@ -328,7 +328,7 @@ PodmanArgs=--memory 1g
 		t.Errorf("secrets = %v", secrets)
 	}
 
-	_, _, _, problems = checkContainer("app", []byte("PublishPort=3000\nPodmanArgs=-p 1:1\nSecret=x\n"))
+	_, _, _, problems = checkContainer("app", settings([]byte("PublishPort=3000\nPodmanArgs=-p 1:1\nSecret=x\n")))
 	if len(problems) != 3 {
 		t.Fatalf("got %d problems, want one per line: %v", len(problems), problems)
 	}
@@ -422,7 +422,7 @@ func TestAContainerJoinsOnlyItsZonesNetwork(t *testing.T) {
 			"PodmanArgs=--network=bridge: a container's network is not chosen through PodmanArgs= (--network=bridge): " + args}},
 	}
 	for _, tt := range refused {
-		if _, _, _, problems := checkContainer("app", []byte(tt.content)); !reflect.DeepEqual(problems, tt.want) {
+		if _, _, _, problems := checkContainer("app", settings([]byte(tt.content))); !reflect.DeepEqual(problems, tt.want) {
 			t.Errorf("%q: the problems are\n%s\nwant\n%s", tt.content, strings.Join(problems, "\n"), strings.Join(tt.want, "\n"))
 		}
 	}
@@ -453,7 +453,7 @@ func TestAContainerJoinsOnlyItsZonesNetwork(t *testing.T) {
 		"Label=Network=host\n",
 	}
 	for _, content := range accepted {
-		if _, _, _, problems := checkContainer("app", []byte(content)); len(problems) > 0 {
+		if _, _, _, problems := checkContainer("app", settings([]byte(content))); len(problems) > 0 {
 			t.Errorf("%q: problems = %q, want none", content, problems)
 		}
 	}
@@ -478,7 +478,7 @@ func TestAContainerJoinsNoPod(t *testing.T) {
 		{"PodmanArgs=--pod-id-file=/run/pod.id\n", "PodmanArgs=--pod-id-file=/run/pod.id: a container does not join a pod (--pod-id-file=/run/pod.id): " + why + " Remove the option."},
 	}
 	for _, tt := range refused {
-		if _, _, _, problems := checkContainer("app", []byte(tt.content)); !reflect.DeepEqual(problems, []string{tt.want}) {
+		if _, _, _, problems := checkContainer("app", settings([]byte(tt.content))); !reflect.DeepEqual(problems, []string{tt.want}) {
 			t.Errorf("%q: the problems are\n%s\nwant\n%s", tt.content, strings.Join(problems, "\n"), tt.want)
 		}
 	}
@@ -491,7 +491,7 @@ func TestAContainerJoinsNoPod(t *testing.T) {
 		"Environment=POD=--pod\n",
 		"StartWithPod=false\n",
 	} {
-		if _, _, _, problems := checkContainer("app", []byte(content)); len(problems) > 0 {
+		if _, _, _, problems := checkContainer("app", settings([]byte(content))); len(problems) > 0 {
 			t.Errorf("%q: problems = %q, want none", content, problems)
 		}
 	}
@@ -553,7 +553,7 @@ func TestCheckStart(t *testing.T) {
 			problems: []string{"ExecStartPost=/usr/bin/podman wait --condition=healthy %N: this waits for the container's health check", "ExecStartPost=/usr/bin/podman wait --condition=healthy %N: %N stands for the file's name"}},
 	}
 	for _, tt := range tests {
-		start, warnings, problems := checkStart("app", []byte(tt.content))
+		start, warnings, problems := checkStart("app", settings([]byte(tt.content)))
 		if start != tt.start {
 			t.Errorf("%s: start = %+v, want %+v", tt.name, start, tt.start)
 		}
@@ -589,7 +589,7 @@ func TestHealthPortHint(t *testing.T) {
 		{nil, prefix + "20402/live", false},
 		{[]Port{{Host: 20402, Container: 20402}}, prefix + "20402/live", false},
 	} {
-		if got := healthPortHint([]byte(tc.probe), tc.ports); (got != "") != tc.warn {
+		if got := healthPortHint(settings([]byte(tc.probe)), tc.ports); (got != "") != tc.warn {
 			t.Errorf("%v: %q", tc, got)
 		}
 	}

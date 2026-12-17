@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -355,8 +356,12 @@ func smallArchive(t *testing.T) []byte {
 
 func TestVerifyRefusesCutAndExtendedArchives(t *testing.T) {
 	data := smallArchive(t)
-	_, err := Verify(context.Background(), bytes.NewReader(data))
-	must(t, err)
+	// The trailer and end blocks may arrive one byte at a time, or in
+	// the same read as the end of the stream.
+	for _, src := range []io.Reader{bytes.NewReader(data), iotest.OneByteReader(bytes.NewReader(data)), iotest.DataErrReader(bytes.NewReader(data))} {
+		_, err := Verify(t.Context(), src)
+		must(t, err)
+	}
 	for n := 0; n < len(data); n += 128 {
 		if _, err := Verify(context.Background(), bytes.NewReader(data[:n])); err == nil {
 			t.Errorf("an archive cut at %d of %d bytes passes", n, len(data))

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -148,12 +149,12 @@ type frames struct {
 }
 
 func (f frames) Write(p []byte) (int, error) {
-	for sent := 0; sent < len(p); {
-		n := min(len(p)-sent, 32<<10)
-		if err := f.send(f.kind, p[sent:sent+n]); err != nil {
+	sent := 0
+	for part := range slices.Chunk(p, 32<<10) {
+		if err := f.send(f.kind, part); err != nil {
 			return sent, err
 		}
-		sent += n
+		sent += len(part)
 	}
-	return len(p), nil
+	return sent, nil
 }

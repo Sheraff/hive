@@ -126,15 +126,6 @@ func pruneRemote(env Env, c *client.Client, names []string) int {
 	return stream(env, c, "POST", wire.Prune, url.Values{"zone": names})
 }
 
-// oneApp reads the one app that a command is about.
-func oneApp(env Env, verb string, rest []string) (string, bool) {
-	if len(rest) != 1 {
-		usage(env, fmt.Sprintf("hive %s takes one app: hive %s --app APP", verb, verb))
-		return "", false
-	}
-	return rest[0], named(env, "an app", rest[0])
-}
-
 var errUnknownStatus = errors.New("Status unknown. Check that the client and service match with hive version --service.")
 
 func status(env Env, o options, _ []string) int {
@@ -299,26 +290,22 @@ func logs(env Env, o options, _ []string) int {
 }
 
 // restart is "hive restart --app APP".
-func restart(env Env, o options, rest []string) int {
-	app, ok := oneApp(env, "restart", rest)
-	if !ok {
-		return exitUsage
-	}
+func restart(env Env, o options, _ []string) int {
 	c, ok := asked(env, "restart")
 	if !ok {
 		return exitRefused
 	}
 	if o.json {
-		return resultStream(env, c, wire.RestartResult, url.Values{"app": {app}})
+		return resultStream(env, c, wire.RestartResult, url.Values{"app": {o.appName}})
 	}
-	return stream(env, c, "POST", wire.Restart, url.Values{"app": {app}})
+	return stream(env, c, "POST", wire.Restart, url.Values{"app": {o.appName}})
 }
 
 const chooseUpdate = "Choose exactly one target for hive release update. Use --app APP for an owner update, or --zone ZONE or --all for automatic checks."
 
 // Separate endpoints ensure a new client never sends a named operation
 // to an older server which could widen it to the whole zone.
-func update(env Env, o options, rest []string) int {
+func update(env Env, o options, _ []string) int {
 	scope, target := "all", ""
 	if o.appName != "" {
 		scope, target = "app", o.appName
@@ -338,7 +325,7 @@ func update(env Env, o options, rest []string) int {
 		return usage(env, "--config requires hive release update --dry-run. No updates started.")
 	}
 	if scope == "app" {
-		return releaseCommand("update")(env, o, []string{target})
+		return releaseCommand("update")(env, o, nil)
 	}
 	c, ok := asked(env, "release update")
 	if !ok {
@@ -361,18 +348,13 @@ func update(env Env, o options, rest []string) int {
 	return stream(env, c, "POST", path, query)
 }
 
-func shell(env Env, _ options, rest []string) int {
-	if len(rest) == 0 {
-		return usage(env, "hive shell takes an app, and a command if not a shell: hive shell --app APP [-- COMMAND ...]")
-	}
-	if !named(env, "an app", rest[0]) {
-		return exitUsage
-	}
+// shell runs command in the app's container, or a shell without one.
+func shell(env Env, o options, command []string) int {
 	c, ok := asked(env, "shell")
 	if !ok {
 		return exitRefused
 	}
-	status, err := c.Shell(rest[0], rest[1:], env.Stdin, env.Stdout, env.Stderr)
+	status, err := c.Shell(o.appName, command, env.Stdin, env.Stdout, env.Stderr)
 	if err != nil {
 		return failed(env, err)
 	}

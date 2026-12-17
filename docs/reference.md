@@ -214,8 +214,8 @@ immediately. A manual account change can take up to five seconds to appear.
 | `POST /v2/update/signal?app=` | `hive release update --signal --app APP` | automatic check of one named app by a receiver |
 | `POST /v2/update/{zone,all,signal}/result` | the corresponding command with `--json` | same selector, event stream with a structured result |
 | `GET /v1/storage` | `hive storage --live` | installed volume and folder inventory |
-| `GET /v1/status[?app=][&watch=1][&interval=]` | `hive status` | one JSON document; with `watch`, one per line until the caller leaves |
-| `GET /v1/status?zone=[&watch=1][&interval=]` | `hive status --zone ZONE` | selected zone only, with the zone name echoed on each sample |
+| `GET /v1/status[?app=][&watch=1][&interval=][&stats=0][&recent=0]` | `hive status` | One JSON document, or one per line with `watch`. Use `stats=0` to skip resource samples and `recent=0` to skip recent journal lines for an app. |
+| `GET /v1/status?zone=[&watch=1][&interval=][&stats=0]` | `hive status --zone ZONE` | selected zone only, with the zone name echoed on each sample |
 | `GET /v1/logs/zone?zone=[&lines=][&since=][&follow=1]` | `hive logs --zone ZONE` | interleaved stream labelled by app |
 | `GET /v1/logs?app=[&lines=][&since=][&follow=1]` | `hive logs --app APP` | a stream of events |
 | `GET /v1/check` | `hive check` | one JSON document |

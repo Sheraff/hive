@@ -590,6 +590,52 @@ func TestTheSizeIsANumberOnly(t *testing.T) {
 	}
 }
 
+// The size that the helper reports covers what it then exports, before the
+// service adds its margin: small files with precise times, long names, and
+// links to long paths.
+func TestTheSizeCoversTheExport(t *testing.T) {
+	p := newFakePodman(t)
+	dir := p.add("api-data", nil)
+	long := filepath.Join(strings.Repeat("a", 250), strings.Repeat("b", 250), strings.Repeat("c", 250))
+	if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(long)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, long), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 500 {
+		small := filepath.Join(dir, fmt.Sprintf("f%05d", i))
+		if err := os.WriteFile(small, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Unix(1_700_000_000, 123_456_789)
+		if err := os.Chtimes(small, when, when); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(filepath.Join(dir, long), filepath.Join(dir, fmt.Sprintf("hard%d", i))); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(long, filepath.Join(dir, fmt.Sprintf("soft%d", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out, err := runHelper(t, p.helper(), nil, "size", "2001", "api-data")
+	if err != nil || code != zonevol.OK {
+		t.Fatalf("size: %v (%d)", err, code)
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, archive, err := runHelper(t, p.helper(), nil, "export", "2001", "api-data", "--cold")
+	if err != nil || code != zonevol.OK {
+		t.Fatalf("export: %v (%d)", err, code)
+	}
+	if size < int64(len(archive)) {
+		t.Errorf("the size %d is below the archive's %d bytes", size, len(archive))
+	}
+}
+
 // checkOnly runs the check and asserts that it asked Podman nothing but to
 // describe the volume and printed nothing.
 func checkOnly(t *testing.T, p *fakePodman, h volumeHelper, args ...string) (int, error) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Sheraff/hive/internal/backup"
@@ -245,81 +246,89 @@ func TestRestartFailureGoesBeforeTheCaptureFailure(t *testing.T) {
 		}, "restart_failed", "RESTART FAILED: "},
 	} {
 		t.Run(state, func(t *testing.T) {
-			w := newCaptureWorld(t)
-			tc.change(w)
-			client := newCaptureClient(w)
-			broken := errors.New("broken pipe")
-			client.take["books/volume/settings"] = func(func(io.Writer) error) error { return broken }
-			report, err := testCapturer(w, io.Discard).run(t.Context(), w.request(true), client.sink)
-			f, _ := errors.AsType[*backup.Failure](err)
-			restart, ok := errors.AsType[*captureRestartError](err)
-			if !ok || restart.State != state || f == nil || f.Code != tc.code || !errors.Is(err, broken) {
-				t.Fatalf("%+v", err)
-			}
-			wantFailure(t, restart.Cause, "archive_failed", "copy", "books", "")
-			if text := err.Error(); !strings.HasPrefix(text, tc.prefix) || !strings.Contains(text, "The capture failed too: zone books: the client did not take") || strings.Contains(text, "secret") {
-				t.Fatal(text)
-			}
-			if got := interruptions(t, report); got != "books(indexer,shelf) confirmed/"+state || len(report.Restarted) != 0 {
-				t.Fatal(got, report.Restarted)
-			}
-			if _, found := w.recorded(); found != (state == restartPending) {
-				t.Fatal("recorded", found)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				w := newCaptureWorld(t)
+				tc.change(w)
+				client := newCaptureClient(w)
+				broken := errors.New("broken pipe")
+				client.take["books/volume/settings"] = func(func(io.Writer) error) error { return broken }
+				report, err := testCapturer(w, io.Discard).run(t.Context(), w.request(true), client.sink)
+				f, _ := errors.AsType[*backup.Failure](err)
+				restart, ok := errors.AsType[*captureRestartError](err)
+				if !ok || restart.State != state || f == nil || f.Code != tc.code || !errors.Is(err, broken) {
+					t.Fatalf("%+v", err)
+				}
+				wantFailure(t, restart.Cause, "archive_failed", "copy", "books", "")
+				if text := err.Error(); !strings.HasPrefix(text, tc.prefix) || !strings.Contains(text, "The capture failed too: zone books: the client did not take") || strings.Contains(text, "secret") {
+					t.Fatal(text)
+				}
+				if got := interruptions(t, report); got != "books(indexer,shelf) confirmed/"+state || len(report.Restarted) != 0 {
+					t.Fatal(got, report.Restarted)
+				}
+				if _, found := w.recorded(); found != (state == restartPending) {
+					t.Fatal("recorded", found)
+				}
+			})
 		})
 	}
 }
 
 // A container that Podman restarted under the same ID did not keep running.
 func TestRestartNeedsTheSameInstanceTwice(t *testing.T) {
-	w := newCaptureWorld(t)
-	w.looked = func(zone string, n int, z *look.Zone) error {
-		if n > 4 {
-			appIn(z, "shelf").Container.StartedAt += int64(n)
+	synctest.Test(t, func(t *testing.T) {
+		w := newCaptureWorld(t)
+		w.looked = func(zone string, n int, z *look.Zone) error {
+			if n > 4 {
+				appIn(z, "shelf").Container.StartedAt += int64(n)
+			}
+			return nil
 		}
-		return nil
-	}
-	_, err := testCapturer(w, io.Discard).run(t.Context(), w.request(true), newCaptureClient(w).sink)
-	wantFailure(t, err, "restart_failed", "health", "books", "shelf")
-	if !strings.Contains(err.Error(), "shelf did not keep running") {
-		t.Fatal(err)
-	}
+		_, err := testCapturer(w, io.Discard).run(t.Context(), w.request(true), newCaptureClient(w).sink)
+		wantFailure(t, err, "restart_failed", "health", "books", "shelf")
+		if !strings.Contains(err.Error(), "shelf did not keep running") {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestCaptureReportsItsTimings(t *testing.T) {
-	w := newCaptureWorld(t)
-	w.afterImage = func(string) { time.Sleep(4 * time.Millisecond) }
-	w.afterVolume = func(string, string) { time.Sleep(30 * time.Millisecond) }
-	report, err := testCapturer(w, io.Discard).run(t.Context(), w.request(true), newCaptureClient(w).sink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var images int64
-	for _, data := range w.images {
-		images += int64(len(data))
-	}
-	got := report.Timings
-	if got.ImageBytes != images || got.FileBytes != int64(len("books media")) || got.ImagesMS < 20 || got.FilesMS < 30 || got.EstimatedBytes != images+40+3<<20 {
-		t.Fatalf("%+v", got)
-	}
-	if len(got.Zones) != 2 {
-		t.Fatalf("%+v", got.Zones)
-	}
-	for _, z := range got.Zones {
-		if z.CopyMS < 30 || z.HealthMS < 5 {
-			t.Fatalf("%+v", z)
+	synctest.Test(t, func(t *testing.T) {
+		w := newCaptureWorld(t)
+		w.afterImage = func(string) { time.Sleep(4 * time.Millisecond) }
+		w.afterVolume = func(string, string) { time.Sleep(30 * time.Millisecond) }
+		report, err := testCapturer(w, io.Discard).run(t.Context(), w.request(true), newCaptureClient(w).sink)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		var images int64
+		for _, data := range w.images {
+			images += int64(len(data))
+		}
+		got := report.Timings
+		if got.ImageBytes != images || got.FileBytes != int64(len("books media")) || got.ImagesMS != int64(4*len(w.images)) || got.FilesMS != 30 || got.EstimatedBytes != images+40+3<<20 {
+			t.Fatalf("%+v", got)
+		}
+		if len(got.Zones) != 2 {
+			t.Fatalf("%+v", got.Zones)
+		}
+		for _, z := range got.Zones {
+			// One volume each, and the moment between the two looks after the
+			// start. The fakes stop and start at once.
+			if z.StopMS != 0 || z.CopyMS != 30 || z.StartMS != 0 || z.HealthMS != 5 {
+				t.Fatalf("%+v", z)
+			}
+		}
 
-	// What ran before a failure is timed too, and the bytes are counted.
-	w = newCaptureWorld(t)
-	client := newCaptureClient(w)
-	client.take["books/volume/media"] = func(func(io.Writer) error) error { return errors.New("gone") }
-	report, err = testCapturer(w, io.Discard).run(t.Context(), w.request(true), client.sink)
-	wantFailure(t, err, "archive_failed", "files", "", "")
-	if f, _ := errors.AsType[*backup.Failure](err); f.Artifact != "books/volume/media" || report.Timings.ImageBytes != images || report.Timings.FileBytes != 0 || interruptions(t, report) != "" {
-		t.Fatalf("%+v %+v", f, report.Timings)
-	}
+		// What ran before a failure is timed too, and the bytes are counted.
+		w = newCaptureWorld(t)
+		client := newCaptureClient(w)
+		client.take["books/volume/media"] = func(func(io.Writer) error) error { return errors.New("gone") }
+		report, err = testCapturer(w, io.Discard).run(t.Context(), w.request(true), client.sink)
+		wantFailure(t, err, "archive_failed", "files", "", "")
+		if f, _ := errors.AsType[*backup.Failure](err); f.Artifact != "books/volume/media" || report.Timings.ImageBytes != images || report.Timings.FileBytes != 0 || interruptions(t, report) != "" {
+			t.Fatalf("%+v %+v", f, report.Timings)
+		}
+	})
 }
 
 type sizedImages struct {

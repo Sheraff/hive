@@ -43,17 +43,15 @@ func journalTarget(w http.ResponseWriter, path string, q url.Values) bool {
 
 var objectID = regexp.MustCompile("^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 
-var manifestDigest = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
-
 // Keep only bounded build identities. An attempted digest is not evidence
 // that the image was healthy. Never publish raw labels or app logs.
 func (s *Server) recordRelease(r recovery.Result, a look.App, began time.Time) {
 	now := s.Now().UTC()
 	d := look.Deployment{Time: now, Zone: r.Zone, App: r.App, Outcome: r.Outcome, DurationMS: now.Sub(began).Milliseconds(), State: a.State, Health: a.Health}
-	if manifestDigest.MatchString(r.AttemptedDigest) {
+	if recovery.ValidDigest(r.AttemptedDigest) {
 		d.AttemptedDigest = r.AttemptedDigest
 	}
-	if r.Pending == "" && manifestDigest.MatchString(r.CurrentDigest) && r.Current == a.ImageID {
+	if r.Pending == "" && recovery.ValidDigest(r.CurrentDigest) && r.Current == a.ImageID {
 		d.VerifiedDigest = r.CurrentDigest
 	}
 	if a.Container != nil && a.Container.State == "running" {

@@ -60,15 +60,7 @@ for name in "${files[@]}" SHA256SUMS; do
 done
 "$vm" ssh 'cd /root/drill && sha256sum -c SHA256SUMS'
 drill restore
-boot=$("$vm" ssh 'cat /proc/sys/kernel/random/boot_id')
-"$vm" ssh 'systemctl reboot' || true
-for _ in {1..30}; do
-    sleep 3
-    "$vm" wait 180
-    after=$("$vm" ssh 'cat /proc/sys/kernel/random/boot_id') || continue
-    if [[ -n "$after" && "$after" != "$boot" ]]; then break; fi
-done
-[[ -n "$after" && "$after" != "$boot" ]]
+"$vm" reboot
 drill reboot
 if [[ $script == guest.py && ${HIVE_RECOVERY_SCALE:-0} == 1 ]]; then
     drill scale

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Sheraff/hive/internal/backup"
@@ -166,7 +168,7 @@ func (w *captureWorld) plan(ctx context.Context, scope backup.Scope) (backup.Pla
 	for _, st := range w.stores {
 		cold[st.Zone] = cold[st.Zone] || st.Policy == backup.PolicyCold
 	}
-	for _, name := range sortedKeys(w.zones) {
+	for _, name := range slices.Sorted(maps.Keys(w.zones)) {
 		z := w.zones[name]
 		var active []string
 		for _, app := range z.order {
@@ -259,7 +261,7 @@ func (w *captureWorld) volumes(ctx context.Context, cz captureZone) (look.Storag
 	defer w.mu.Unlock()
 	z := w.zones[cz.Name]
 	out := look.StorageZone{Zone: z.name, Volumes: []look.LiveVolume{}}
-	for _, name := range sortedKeys(z.volumes) {
+	for _, name := range slices.Sorted(maps.Keys(z.volumes)) {
 		v := look.LiveVolume{Name: name, Present: true, Comparison: "matching", References: slices.Clone(z.users[name])}
 		for _, app := range z.order {
 			if a := z.apps[app]; a.active {
@@ -678,36 +680,40 @@ func TestCaptureStartsTheZoneAgainWhenTheCopyFails(t *testing.T) {
 }
 
 func TestCaptureDoesNotWaitForAClientThatStopsReading(t *testing.T) {
-	w := newCaptureWorld(t)
-	client := newCaptureClient(w)
-	unblock := make(chan struct{})
-	t.Cleanup(func() { close(unblock) })
-	blocked := make(chan struct{})
-	client.take["books/volume/settings"] = func(produce func(io.Writer) error) error {
-		return produce(stuckWriter(func(p []byte) (int, error) {
-			close(blocked)
-			<-unblock // a client whose socket is full
-			return 0, io.ErrClosedPipe
-		}))
-	}
-	began := time.Now()
-	_, err := testCapturer(w, io.Discard).run(context.Background(), w.request(true), client.sink)
-	if !errors.Is(err, errStalled) {
-		t.Fatal(err)
-	}
-	select {
-	case <-blocked:
-	default:
-		t.Fatal("the writer was never blocked")
-	}
-	// The stall limit, the grace for the producer, and the restart.
-	if took := time.Since(began); took > 2*time.Second {
-		t.Fatal("waited for the client", took)
-	}
-	if events := w.logged(); indexOf(events, "start books") < 0 {
-		t.Fatal(events)
-	}
-	checkRestarted(t, w)
+	synctest.Test(t, func(t *testing.T) {
+		w := newCaptureWorld(t)
+		client := newCaptureClient(w)
+		unblock := make(chan struct{})
+		t.Cleanup(func() { close(unblock) })
+		blocked := make(chan struct{})
+		client.take["books/volume/settings"] = func(produce func(io.Writer) error) error {
+			return produce(stuckWriter(func(p []byte) (int, error) {
+				close(blocked)
+				<-unblock // a client whose socket is full
+				return 0, io.ErrClosedPipe
+			}))
+		}
+		c := testCapturer(w, io.Discard)
+		began := time.Now()
+		_, err := c.run(context.Background(), w.request(true), client.sink)
+		if !errors.Is(err, errStalled) {
+			t.Fatal(err)
+		}
+		select {
+		case <-blocked:
+		default:
+			t.Fatal("the writer was never blocked")
+		}
+		// The first check past the stall limit, which is made every eighth of
+		// it, the grace for the producer, and the restart.
+		if took, want := time.Since(began), c.limits.stall+c.limits.stall/8+c.limits.grace+c.limits.stay; took != want {
+			t.Fatalf("took %s, want %s", took, want)
+		}
+		if events := w.logged(); indexOf(events, "start books") < 0 {
+			t.Fatal(events)
+		}
+		checkRestarted(t, w)
+	})
 }
 
 type stuckWriter func([]byte) (int, error)
@@ -762,28 +768,34 @@ func TestColdCopyWindowIncludesOnlyTheZonesOwnSharedFolders(t *testing.T) {
 }
 
 func TestCaptureBoundsTheTimeAZoneStaysStopped(t *testing.T) {
-	w := newCaptureWorld(t)
-	client := newCaptureClient(w)
-	unblock := make(chan struct{})
-	t.Cleanup(func() { close(unblock) })
-	client.take["notes/shared/vault"] = func(produce func(io.Writer) error) error {
-		if produce != nil {
-			t.Error("the service copied an original shared folder")
+	synctest.Test(t, func(t *testing.T) {
+		w := newCaptureWorld(t)
+		client := newCaptureClient(w)
+		unblock := make(chan struct{})
+		t.Cleanup(func() { close(unblock) })
+		client.take["notes/shared/vault"] = func(produce func(io.Writer) error) error {
+			if produce != nil {
+				t.Error("the service copied an original shared folder")
+			}
+			<-unblock // a local copy that never ends
+			return nil
 		}
-		<-unblock // a local copy that never ends
-		return nil
-	}
-	c := testCapturer(w, io.Discard)
-	c.limits.windowBase, c.limits.windowMost = 300*time.Millisecond, 300*time.Millisecond
-	began := time.Now()
-	_, err := c.run(context.Background(), w.request(true), client.sink)
-	if !errors.Is(err, errWindow) || time.Since(began) > 2*time.Second {
-		t.Fatal(err, time.Since(began))
-	}
-	if events := w.logged(); indexOf(events, "start notes") < 0 || indexOf(events, "save volume notes/journal") >= 0 {
-		t.Fatal(events)
-	}
-	checkRestarted(t, w)
+		c := testCapturer(w, io.Discard)
+		c.limits.windowBase, c.limits.windowMost = 300*time.Millisecond, 300*time.Millisecond
+		began := time.Now()
+		_, err := c.run(context.Background(), w.request(true), client.sink)
+		if !errors.Is(err, errWindow) {
+			t.Fatal(err)
+		}
+		// The window of notes, the grace for the client, and both restarts.
+		if took, want := time.Since(began), c.limits.windowMost+c.limits.grace+2*c.limits.stay; took != want {
+			t.Fatalf("took %s, want %s", took, want)
+		}
+		if events := w.logged(); indexOf(events, "start notes") < 0 || indexOf(events, "save volume notes/journal") >= 0 {
+			t.Fatal(events)
+		}
+		checkRestarted(t, w)
+	})
 }
 
 func TestRefusedStopRestartsOnlyTheUnitsThatStopped(t *testing.T) {
@@ -953,35 +965,37 @@ func TestCaptureRechecksEverythingAfterwards(t *testing.T) {
 }
 
 func TestCaptureReportsAFailedRestartApart(t *testing.T) {
-	w := newCaptureWorld(t)
-	w.zones["books"].apps["shelf"].failStart = true
-	var logs bytes.Buffer
-	_, err := testCapturer(w, &logs).run(context.Background(), w.request(true), newCaptureClient(w).sink)
-	var restart *captureRestartError
-	if !errors.As(err, &restart) || restart.State != restartFailed || restart.Zone != "books" || !slices.Equal(restart.Apps, []string{"indexer", "shelf"}) ||
-		restart.Cause != nil || !strings.Contains(restart.Problem, "shelf is failed") {
-		t.Fatalf("%#v", err)
-	}
-	if !strings.Contains(logs.String(), "ALERT: RESTART FAILED") {
-		t.Fatal(logs.String())
-	}
-	// The start was requested: nothing is left for a later service start.
-	if _, found := w.recorded(); found {
-		t.Fatal("still recorded")
-	}
-	if events := w.logged(); indexOf(events, "stop notes") >= 0 {
-		t.Fatal("went on after a failed restart", events)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w := newCaptureWorld(t)
+		w.zones["books"].apps["shelf"].failStart = true
+		var logs bytes.Buffer
+		_, err := testCapturer(w, &logs).run(context.Background(), w.request(true), newCaptureClient(w).sink)
+		var restart *captureRestartError
+		if !errors.As(err, &restart) || restart.State != restartFailed || restart.Zone != "books" || !slices.Equal(restart.Apps, []string{"indexer", "shelf"}) ||
+			restart.Cause != nil || !strings.Contains(restart.Problem, "shelf is failed") {
+			t.Fatalf("%#v", err)
+		}
+		if !strings.Contains(logs.String(), "ALERT: RESTART FAILED") {
+			t.Fatal(logs.String())
+		}
+		// The start was requested: nothing is left for a later service start.
+		if _, found := w.recorded(); found {
+			t.Fatal("still recorded")
+		}
+		if events := w.logged(); indexOf(events, "stop notes") >= 0 {
+			t.Fatal("went on after a failed restart", events)
+		}
 
-	// With a failed copy too, both are said, the restart first.
-	w = newCaptureWorld(t)
-	w.zones["books"].apps["shelf"].failStart = true
-	client := newCaptureClient(w)
-	client.take["books/volume/settings"] = func(func(io.Writer) error) error { return errors.New("broken pipe") }
-	_, err = testCapturer(w, io.Discard).run(context.Background(), w.request(true), client.sink)
-	if !errors.As(err, &restart) || restart.Cause == nil || !strings.HasPrefix(err.Error(), "RESTART FAILED") || !strings.Contains(err.Error(), "The capture failed too") {
-		t.Fatal(err)
-	}
+		// With a failed copy too, both are said, the restart first.
+		w = newCaptureWorld(t)
+		w.zones["books"].apps["shelf"].failStart = true
+		client := newCaptureClient(w)
+		client.take["books/volume/settings"] = func(func(io.Writer) error) error { return errors.New("broken pipe") }
+		_, err = testCapturer(w, io.Discard).run(context.Background(), w.request(true), client.sink)
+		if !errors.As(err, &restart) || restart.Cause == nil || !strings.HasPrefix(err.Error(), "RESTART FAILED") || !strings.Contains(err.Error(), "The capture failed too") {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestPendingRestartRetriesOnlyUntilSuccessOrShutdown(t *testing.T) {

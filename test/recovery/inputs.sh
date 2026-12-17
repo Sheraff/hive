@@ -47,19 +47,6 @@ receive() {
     done
     "$vm" ssh 'cd /root/drill/in && sha256sum --check --strict SHA256SUMS'
 }
-reboot() {
-    local boot after=''
-    boot=$("$vm" ssh 'cat /proc/sys/kernel/random/boot_id')
-    "$vm" ssh 'systemctl reboot' || true
-    for _ in {1..30}; do
-        sleep 3
-        "$vm" wait 180
-        after=$("$vm" ssh 'cat /proc/sys/kernel/random/boot_id') || continue
-        if [[ -n "$after" && "$after" != "$boot" ]]; then break; fi
-    done
-    [[ -n "$after" && "$after" != "$boot" ]]
-    echo "rebooted $boot -> $after"
-}
 
 start
 drill source
@@ -76,14 +63,14 @@ fi
 start
 receive
 drill hold
-reboot
+"$vm" reboot
 drill hold-reboot
 "$vm" stop
 
 start
 receive
 drill restore
-reboot
+"$vm" reboot
 drill held-reboot
-reboot
+"$vm" reboot
 drill final

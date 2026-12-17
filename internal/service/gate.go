@@ -1,6 +1,10 @@
 package service
 
-import "sync"
+import (
+	"maps"
+	"slices"
+	"sync"
+)
 
 // gate keeps what changes the setup of the machine ("hive apply", "hive
 // prune") apart from what acts on one app (a restart, a run of an update).
@@ -71,11 +75,10 @@ func (g *gate) change() (going []string, idle <-chan struct{}, ok bool) {
 		return nil, ended, true
 	}
 	g.idle = ended
-	// In the order they began.
-	for n := 1; n <= g.last; n++ {
-		if what, there := g.going[n]; there {
-			going = append(going, what)
-		}
+	// Only the operations still in progress, in the order they began.
+	going = make([]string, 0, len(g.going))
+	for _, n := range slices.Sorted(maps.Keys(g.going)) {
+		going = append(going, g.going[n])
 	}
 	return going, ended, true
 }

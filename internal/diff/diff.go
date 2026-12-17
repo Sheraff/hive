@@ -135,6 +135,9 @@ type comparer struct {
 	err error // the first read that failed; nothing is trusted after it
 
 	users map[string]state.User
+	// units holds the machine's units asked about so far. Several parts of
+	// the walk ask about a zone's user manager.
+	units map[string]state.Unit
 	// current is the zone that is being compared, if one is.
 	current *plan.Zone
 
@@ -163,7 +166,7 @@ func Compare(d *plan.Desired, r state.Reader) (*Result, error) {
 }
 
 func compare(d *plan.Desired, r state.Reader, held, releasing bool) (*Result, error) {
-	c := &comparer{r: r, users: map[string]state.User{}, planned: map[string]bool{}, held: held, releasing: releasing}
+	c := &comparer{r: r, users: map[string]state.User{}, units: map[string]state.Unit{}, planned: map[string]bool{}, held: held, releasing: releasing}
 	users, err := r.Users()
 	if err != nil {
 		return nil, err
@@ -257,7 +260,16 @@ func (c *comparer) list(path string) []string {
 }
 
 func (c *comparer) systemUnit(name string) state.Unit {
-	return ask(c, func() (state.Unit, error) { return c.r.SystemUnit(name) })
+	return ask(c, func() (state.Unit, error) {
+		if unit, known := c.units[name]; known {
+			return unit, nil
+		}
+		unit, err := c.r.SystemUnit(name)
+		if err == nil {
+			c.units[name] = unit
+		}
+		return unit, err
+	})
 }
 
 // file compares one planned file with the machine. It reports whether the

@@ -847,33 +847,7 @@ install -d -o owner -g owner -m 700 /home/owner/restore`)
 // set up with "hive setup --recovery" for an owner of the given user ID.
 func (m *machine) reprovision(t *testing.T, owner int) {
 	t.Helper()
-	clock := (time.Now().Unix()/1800+1)*1800 + 60
-	starting := m.vm("start")
-	starting.Env = append(starting.Env, fmt.Sprintf("HIVE_VM_CLOCK=%d", clock))
-	if out, err := starting.CombinedOutput(); err != nil {
-		t.Fatalf("starting a fresh machine: %v\n%s", err, out)
-	}
-	binary, err := program()
-	if err != nil {
-		t.Fatal(err)
-	}
-	here, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range [][2]string{
-		{binary, fresh},
-		{filepath.Join(here, "in-zone"), "/usr/local/bin/in-zone"},
-		{filepath.Join(here, "probe"), "/usr/local/bin/probe"},
-	} {
-		if out, err := m.vm("push", file[0], file[1]).CombinedOutput(); err != nil {
-			t.Fatalf("sending %s: %v\n%s", file[0], err, out)
-		}
-	}
-	m.must(t, `timedatectl set-ntp false
-hardware=$(cat /sys/class/rtc/rtc0/since_epoch)
-(( $(date +%s) - hardware > -5 && $(date +%s) - hardware < 5 )) || date -s "@$hardware" >/dev/null`)
-	m.must(t, fmt.Sprintf(`mkdir -p %s && useradd -u %d -m -s /bin/bash owner && useradd -u 1001 -m -s /bin/bash bob && cp /etc/caddy/Caddyfile /root/Caddyfile.package`, configDir, owner))
+	m.freshGuest(t, owner)
 	m.must(t, fresh+" setup --recovery --owner owner --config "+configDir)
 	m.must(t, ownersFiles)
 }

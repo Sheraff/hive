@@ -248,6 +248,7 @@ func (l *loader) app(zoneName, name string) (App, bool) {
 		return a, false
 	}
 	before := len(l.problems)
+	var lines []setting // of the .container file, for the checks below
 	hasContainer, readContainer, badConf := false, false, false
 	for _, entry := range visible(entries) {
 		path := dir + "/" + entry.Name()
@@ -256,7 +257,8 @@ func (l *loader) app(zoneName, name string) (App, bool) {
 			hasContainer = true
 			if data, ok := l.readPlain(path); ok {
 				a.Container = data
-				l.container(&a, path)
+				lines = settings(data)
+				l.container(&a, path, lines)
 				readContainer = true
 			}
 		case proxyName:
@@ -283,8 +285,8 @@ func (l *loader) app(zoneName, name string) (App, bool) {
 	// rights the app has: its .container file is checked against it once
 	// it is right.
 	if readContainer && !badConf {
-		l.folders(&a, dir)
-		l.socket(&a, dir)
+		l.folders(&a, dir, lines)
+		l.socket(&a, dir, lines)
 	}
 	if !hasContainer {
 		l.problem(dir, "the file %s is missing. An app's folder holds the .container file that Podman runs, named after the folder.", containerName)
@@ -292,16 +294,18 @@ func (l *loader) app(zoneName, name string) (App, bool) {
 	return a, len(l.problems) == before
 }
 
-func (l *loader) container(a *App, path string) {
-	ports, secrets, volumes, problems := checkContainer(a.Name, a.Container)
+// container checks the app's .container file by itself and fills in what it
+// says. lines are the file's settings.
+func (l *loader) container(a *App, path string, lines []setting) {
+	ports, secrets, volumes, problems := checkContainer(a.Name, lines)
 	for _, p := range problems {
 		l.problems = append(l.problems, path+": "+p)
 	}
-	a.Image = image(a.Container)
+	a.Image = image(lines)
 	a.Ports = ports
 	a.Secrets = secrets
 	a.Volumes = volumes
-	if hint := healthPortHint(a.Container, ports); hint != "" {
+	if hint := healthPortHint(lines, ports); hint != "" {
 		l.warnings = append(l.warnings, path+": "+hint)
 	}
 	for _, p := range ports {
@@ -309,7 +313,7 @@ func (l *loader) container(a *App, path string) {
 			l.warnings = append(l.warnings, path+": "+openNote(a.Name, p))
 		}
 	}
-	start, warnings, problems := checkStart(a.Name, a.Container)
+	start, warnings, problems := checkStart(a.Name, lines)
 	for _, p := range problems {
 		l.problems = append(l.problems, path+": "+p)
 	}
@@ -321,8 +325,8 @@ func (l *loader) container(a *App, path string) {
 
 // folders checks the app's .container file against the [folders] of its
 // hive.conf, in both directions.
-func (l *loader) folders(a *App, dir string) {
-	as, warnings, problems := checkFolders(a.Name, a.Container, a.Folders, a.Volumes)
+func (l *loader) folders(a *App, dir string, lines []setting) {
+	as, warnings, problems := checkFolders(a.Name, lines, a.Folders, a.Volumes)
 	for _, p := range problems {
 		l.problems = append(l.problems, dir+"/"+a.Name+".container: "+p)
 	}
@@ -334,8 +338,8 @@ func (l *loader) folders(a *App, dir string) {
 
 // socket checks what the app's .container file mounts of the folder of
 // hive's socket against the [rights] of its hive.conf.
-func (l *loader) socket(a *App, dir string) {
-	socket, problems := checkSocket(a.Container, a.Volumes, len(a.May) > 0)
+func (l *loader) socket(a *App, dir string, lines []setting) {
+	socket, problems := checkSocket(lines, a.Volumes, len(a.May) > 0)
 	for _, p := range problems {
 		l.problems = append(l.problems, dir+"/"+a.Name+".container: "+p)
 	}

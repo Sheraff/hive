@@ -14,20 +14,13 @@ import (
 )
 
 func releaseCommand(verb string) func(Env, options, []string) int {
-	return func(env Env, o options, rest []string) int {
+	return func(env Env, o options, _ []string) int {
 		action := verb
 		if verb == "recovery" {
 			action = "status"
 		}
 		zoneStatus := action == "status" && o.app.zone != ""
-		var app string
-		if !zoneStatus {
-			var ok bool
-			app, ok = oneApp(env, "release "+action, rest)
-			if !ok {
-				return exitUsage
-			}
-		}
+		app := o.appName
 		if o.releaseDigest != "" && ((verb != "rollback" && verb != "retry") || !recovery.ValidDigest(o.releaseDigest)) {
 			return usage(env, "Give the full sha256: release digest shown by hive release status --app "+app+".")
 		}

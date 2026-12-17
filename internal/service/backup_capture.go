@@ -668,7 +668,7 @@ func (c *capturer) prepare(ctx context.Context, p backup.Plan) (captureWork, err
 			cz.check[a.Name] = true
 		}
 	}
-	for _, name := range sortedKeys(cold) {
+	for _, name := range slices.Sorted(maps.Keys(cold)) {
 		cz := cold[name]
 		slices.SortFunc(cz.stores, func(a, b captureStore) int { return strings.Compare(a.ID, b.ID) })
 		w.cold = append(w.cold, *cz)
@@ -720,7 +720,7 @@ func (c *capturer) prepare(ctx context.Context, p backup.Plan) (captureWork, err
 	if err := backup.ValidateReleases(p, w.records); err != nil {
 		return w, err
 	}
-	for _, id := range sortedKeys(images) {
+	for _, id := range slices.Sorted(maps.Keys(images)) {
 		n, err := c.m.imageBytes(ctx, images[id], id)
 		if err != nil || n < 0 {
 			c.log.Printf("backup capture: size of image %s: %v", id, err)
@@ -1480,15 +1480,6 @@ func entryNames(entry execute.CaptureStop) []string {
 		names[i] = a.Name
 	}
 	return names
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 func captureID() string {

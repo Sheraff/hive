@@ -13,13 +13,12 @@ import (
 	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/plan"
+	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/wire"
 	"github.com/Sheraff/hive/internal/zone"
 )
 
 var gitRevision = regexp.MustCompile("^[0-9a-fA-F]{7,64}$")
-
-var imageDigest = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
 
 type observation struct {
 	RequestedReleaseDigest string       `json:"requestedReleaseDigest,omitempty"`
@@ -58,7 +57,7 @@ func (o *observation) observe(p look.Status) error {
 	o.VerifiedDigest = ""
 	if r != nil {
 		o.VerifiedDigest = r.VerifiedDigest
-		if unsettledRelease(r) {
+		if r.Unsettled() {
 			o.Problem = r.Description()
 			o.Next = []suggestion{inspectRelease(o.App)}
 		}
@@ -91,17 +90,13 @@ func (o *observation) observe(p look.Status) error {
 		case r != nil && (slices.Contains(r.Rejected, o.RequestedDigest) || slices.Contains(r.Rejected, o.RequestedReleaseDigest)):
 			o.Problem = "Hive rejected the requested digest and will skip it during automatic updates."
 			o.Next = []suggestion{inspectRelease(o.App)}
-		case r != nil && r.Held:
+		case r != nil && r.HoldsUpdates():
 			o.Problem = r.Description()
 			o.Next = []suggestion{inspectRelease(o.App)}
 		}
 	}
 	o.Matched = revOK && digestOK && releaseOK && a.Up() && o.Problem == "" && (a.Health == "" || a.Health == "healthy") && a.ImageID != ""
 	return nil
-}
-
-func unsettledRelease(r *look.Release) bool {
-	return r != nil && (r.Problem != "" || r.Pending || r.InProgress || r.RecoveryRequired)
 }
 
 func waitCommand(env Env, o options, _ []string) int {
@@ -113,10 +108,10 @@ func waitCommand(env Env, o options, _ []string) int {
 	if name != "" && !build {
 		return usage(env, "hive wait needs --revision, --digest or --release-digest.")
 	}
-	if o.releaseDigest != "" && !imageDigest.MatchString(o.releaseDigest) {
+	if o.releaseDigest != "" && !recovery.ValidDigest(o.releaseDigest) {
 		return usage(env, "--release-digest needs the full sha256: digest. Find saved images with hive release status --app "+name+".")
 	}
-	if o.digest != "" && !imageDigest.MatchString(o.digest) {
+	if o.digest != "" && !recovery.ValidDigest(o.digest) {
 		return usage(env, "--digest needs sha256: followed by 64 lowercase hexadecimal digits.")
 	}
 	if o.revision != "" && !gitRevision.MatchString(o.revision) {
@@ -144,6 +139,7 @@ func waitCommand(env Env, o options, _ []string) int {
 		observe = zoneResult.observe
 	} else {
 		query.Set("app", name)
+		query.Set("recent", "0")
 	}
 	matched := errors.New("matched")
 	err = c.Watch(ctx, wire.Status, query, func(data []byte) error {
@@ -214,7 +210,7 @@ func readinessProblem(a look.App) string {
 	switch {
 	case a.Quadlet != look.QuadletMatching:
 		return "Hive could not confirm a matching installed Quadlet."
-	case unsettledRelease(a.Release):
+	case a.Release != nil && a.Release.Unsettled():
 		return a.Release.Description()
 	case a.State != look.Running:
 		return "The app is " + a.State + "."
@@ -346,13 +342,13 @@ func (o observation) identity(revision, digest, release string) [][2]string {
 		fields = append(fields, [2]string{"Revision", revision})
 	}
 	if o.RequestedDigest != "" {
-		if !imageDigest.MatchString(digest) {
+		if !recovery.ValidDigest(digest) {
 			digest = "image digest unavailable"
 		}
 		fields = append(fields, [2]string{"Image", digest})
 	}
 	if o.RequestedReleaseDigest != "" {
-		if !imageDigest.MatchString(release) {
+		if !recovery.ValidDigest(release) {
 			release = "verified release unavailable"
 		}
 		fields = append(fields, [2]string{"Release", release})

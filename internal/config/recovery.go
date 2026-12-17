@@ -134,7 +134,7 @@ func (a App) InstalledContainer() []byte {
 // conflict with a sibling that already has an exclusive image tag.
 func (z Zone) CheckNewRelease(app App) error {
 	var l loader
-	l.container(&app, app.ContainerPath())
+	l.container(&app, app.ContainerPath(), settings(app.Container))
 	z.Apps = append(slices.Clone(z.Apps), app)
 	l.releaseZone(z)
 	if len(l.problems) > 0 {
@@ -183,9 +183,10 @@ func upstreamTag(ref string) string {
 // the one-start refresh from the rollout guide. Do not infer a refresh
 // from arbitrary Podman arguments or combined update policies.
 func NativeImage(content []byte) (string, bool) {
-	ref := upstreamTag(image(content))
+	lines := settings(content)
+	ref := upstreamTag(image(lines))
 	refresh := false
-	for _, s := range settings(content) {
+	for _, s := range lines {
 		switch s.Key {
 		case "Pull":
 			if s.Section != "[Container]" || s.Value != "always" || refresh {

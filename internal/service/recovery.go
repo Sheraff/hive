@@ -40,7 +40,8 @@ func (s *Server) recovery(w http.ResponseWriter, r *http.Request) {
 		}
 		results := make([]recovery.Result, 0, len(z.Apps))
 		for _, app := range z.Apps {
-			results = append(results, s.zoneReleaseStatus(z, &app))
+			body, err := s.State.ReadFile(app.Container.Path)
+			results = append(results, s.zoneReleaseStatus(z, &app, body, err))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(results)
@@ -215,13 +216,13 @@ func (s *Server) managedReleaseStatus(k recovery.Key, policy recovery.Policy) re
 // Account for every installed app, even if a sibling's record cannot be
 // read. Unmanaged units have no saved release unless the installed image
 // matches a verified pin awaiting retirement. This never runs a zone command.
-func (s *Server) zoneReleaseStatus(z *plan.Zone, a *plan.App) recovery.Result {
+// The caller read the installed Quadlet: body and readErr are what it got.
+func (s *Server) zoneReleaseStatus(z *plan.Zone, a *plan.App, body []byte, readErr error) recovery.Result {
 	k := recovery.Key{Zone: z.Name, UID: z.UID, App: a.Name}
 	failed := func(message string) recovery.Result {
 		return recovery.Result{Record: recovery.Record{Key: k}, Outcome: recovery.Failed, Error: message}
 	}
-	body, err := s.State.ReadFile(a.Container.Path)
-	if err != nil {
+	if readErr != nil {
 		return failed("Cannot read the installed Quadlet.")
 	}
 	ref, policy := config.InstalledPolicy(body, z.Name, a.Name)

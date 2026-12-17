@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -37,8 +38,9 @@ import (
 //   - Terminals are handled with the Go team's two packages for system
 //     calls: golang.org/x/sys/unix in pty.go, for the terminal it opens,
 //     and golang.org/x/term in the client's terminal.go, for the caller's
-//     own terminal. No other file may have either, and no file of the
-//     program has "unsafe" (TestNothingIsUnsafe).
+//     own terminal. The archive scanner also uses unix.Flistxattr to
+//     check an open file for attributes. No file of the program has
+//     "unsafe" (TestNothingIsUnsafe).
 //
 // With the web proxy (part 4), two more things are named:
 //
@@ -139,7 +141,7 @@ var allowed = map[string][]string{
 		"internal/probe/probe.go",
 		backupCommand, backupRunner, backupRestore, backupManifest, portableScan,
 	},
-	"golang.org/x/sys/unix": {mayOpenTerminal},
+	"golang.org/x/sys/unix": {mayOpenTerminal, portableScan},
 	"golang.org/x/term":     {callersTerminal},
 	"net":                   {"internal/service/", "internal/client/", "internal/probe/", "internal/wire/backup.go"},
 	"crypto/tls":            {"internal/probe/"},
@@ -158,6 +160,12 @@ func may(path string, list []string) bool {
 		}
 	}
 	return false
+}
+
+// Import paths may be quoted with either double quotes or backticks.
+func importPath(imp *ast.ImportSpec) string {
+	path, _ := strconv.Unquote(imp.Path.Value) // already checked by the parser
+	return path
 }
 
 func TestOnlyTheExecutorWrites(t *testing.T) {
@@ -182,9 +190,12 @@ func TestOnlyTheExecutorWrites(t *testing.T) {
 			return err
 		}
 		for _, imp := range file.Imports {
-			name := strings.Trim(imp.Path.Value, `"`)
+			name := importPath(imp)
 			if list, limited := allowed[name]; limited && !may(path, list) {
 				t.Errorf("%s imports %s: only %s may", path, name, strings.Join(list, ", "))
+			}
+			if path == portableScan && name == "golang.org/x/sys/unix" && imp.Name != nil {
+				t.Errorf("%s must use the name unix for the attribute check", path)
 			}
 		}
 		used := map[string]bool{}
@@ -212,7 +223,14 @@ func TestOnlyTheExecutorWrites(t *testing.T) {
 			if !ok {
 				return true
 			}
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" && writers[sel.Sel.Name] {
+			pkg, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if path == portableScan && pkg.Name == "unix" && sel.Sel.Name != "Flistxattr" {
+				t.Errorf("%s uses unix.%s: only Flistxattr may be used", path, sel.Sel.Name)
+			}
+			if pkg.Name == "os" && writers[sel.Sel.Name] {
 				if slices.Contains(mayAlsoWrite[path], sel.Sel.Name) {
 					used[sel.Sel.Name] = true
 					return true
@@ -341,7 +359,7 @@ func TestOnlyTheOwnersCommandBacksUp(t *testing.T) {
 		}
 		imports := map[string]string{}
 		for _, imp := range file.Imports {
-			pkg := strings.Trim(imp.Path.Value, "\"")
+			pkg := importPath(imp)
 			if _, checked := allowedUses[pkg]; !checked {
 				continue
 			}
@@ -402,7 +420,7 @@ func TestNothingIsUnsafe(t *testing.T) {
 			return err
 		}
 		for _, imp := range file.Imports {
-			if imp.Path.Value == `"unsafe"` {
+			if importPath(imp) == "unsafe" {
 				t.Errorf("%s imports unsafe", path)
 			}
 		}

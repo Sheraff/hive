@@ -38,6 +38,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,7 @@ type Link struct {
 	ctx    context.Context
 	cancel context.CancelCauseFunc
 	write  sync.Mutex
+	out    frameBuffer // protected by write, including for pings
 	ping   time.Duration
 	stall  time.Duration
 	// quiet: no frame but a ping is expected, and any other breaks the
@@ -309,7 +311,7 @@ func (l *Link) send(kind byte, payload []byte) error {
 		return err
 	}
 	l.conn.SetWriteDeadline(time.Now().Add(l.stall))
-	if err := WriteFrame(l.conn, kind, payload); err != nil {
+	if err := l.out.write(l.conn, kind, payload); err != nil {
 		var timeout net.Error
 		if errors.As(err, &timeout) && timeout.Timeout() {
 			l.cancel(ErrStalled)
@@ -346,12 +348,10 @@ func (l *Link) SendJSON(v any) error {
 	if len(raw) > jsonMax {
 		return errors.New("the backup document is too large")
 	}
-	for len(raw) > 0 {
-		n := min(len(raw), jsonPart)
-		if err := l.Send(FrameJSON, raw[:n]); err != nil {
+	for part := range slices.Chunk(raw, jsonPart) {
+		if err := l.Send(FrameJSON, part); err != nil {
 			return err
 		}
-		raw = raw[n:]
 	}
 	return l.Send(FrameJSONEnd, nil)
 }
@@ -430,18 +430,17 @@ func (o *Outgoing) poll() {
 
 func (o *Outgoing) Write(p []byte) (int, error) {
 	sent := 0
-	for sent < len(p) {
+	for part := range slices.Chunk(p, dataMax) {
 		if o.poll(); o.err != nil {
 			return sent, o.err
 		}
 		if o.refused {
 			return sent, ErrRefused
 		}
-		n := min(len(p)-sent, dataMax)
-		if o.err = o.l.Send(FrameData, p[sent:sent+n]); o.err != nil {
+		if o.err = o.l.Send(FrameData, part); o.err != nil {
 			return sent, o.err
 		}
-		sent += n
+		sent += len(part)
 	}
 	return sent, nil
 }

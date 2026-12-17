@@ -388,6 +388,19 @@ func TestLoadRefuses(t *testing.T) {
 				"zones/shared/demo-graph/demo-graph.container: PublishPort=2:",
 			},
 		},
+		{
+			name: "one file's problems come in the order of the checks, not of its lines",
+			change: func(f fstest.MapFS) {
+				f["zones/shared/demo-graph/demo-graph.container"] = file("[Service]\n" + WaitLine + "\n" + graph +
+					"ContainerName=demo-graph\nPodmanArgs=--volume /run/hive:/hive\nPodmanArgs=--volume " + FoldersDir + ":/folders\nPublishPort=1\n")
+			},
+			want: []string{
+				"zones/shared/demo-graph/demo-graph.container: PublishPort=1:",
+				"zones/shared/demo-graph/demo-graph.container: " + WaitLine + ": this waits for the container's health check",
+				"zones/shared/demo-graph/demo-graph.container: PodmanArgs=--volume " + FoldersDir + ":/folders: a shared folder",
+				"zones/shared/demo-graph/demo-graph.container: PodmanArgs=--volume /run/hive:/hive: the way to hive's socket",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

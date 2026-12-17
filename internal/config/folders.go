@@ -143,13 +143,12 @@ func resetsAssertions(s setting) bool {
 //
 // A file of an app without folders is checked too: it may not reach into
 // FoldersDir at all.
-func checkFolders(app string, content []byte, folders []Folder, volumes []Volume) (id Identity, warnings, problems []string) {
+func checkFolders(app string, lines []setting, folders []Folder, volumes []Volume) (id Identity, warnings, problems []string) {
 	byName := map[string]*Folder{}
 	for i := range folders {
 		byName[folders[i].Name] = &folders[i]
 	}
 	var asserted []string
-	lines := settings(content)
 	for _, s := range lines {
 		if resetsAssertions(s) {
 			asserted = nil

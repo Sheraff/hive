@@ -2,9 +2,16 @@ package cli
 
 import (
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Sheraff/hive/internal/wire"
 )
 
 // A missing or ambiguous selector must fail before touching a checkout,
@@ -112,6 +119,60 @@ func TestSeparateOwnerHelp(t *testing.T) {
 		}
 		if err := json.Unmarshal([]byte(out), &r); err != nil || code != exitDone || diag != "" || !r.OK || r.Outcome != "help" || r.Help != page {
 			t.Errorf("%s: %v, exit %d, out %q, err %q", line, err, code, out, diag)
+		}
+	}
+}
+
+// Each command sends exactly the target that its options name. Words
+// beside the options reach only the command of a shell.
+func TestSelectorsReachTheService(t *testing.T) {
+	for _, tc := range []struct {
+		args string
+		path string
+		want url.Values
+	}{
+		{"restart --app web", wire.Restart, url.Values{"app": {"web"}}},
+		{"--app web restart", wire.Restart, url.Values{"app": {"web"}}},
+		{"release status --app web", wire.Recovery, url.Values{"app": {"web"}}},
+		{"release status --zone apps", wire.Recovery, url.Values{"zone": {"apps"}}},
+		{"release hold --app web", wire.Recovery, url.Values{"app": {"web"}, "action": {"hold"}}},
+		{"release update --app web", wire.UpdateOnly, url.Values{"app": {"web"}}},
+		{"release update --zone apps", wire.UpdateZone, url.Values{"zone": {"apps"}}},
+		{"release update --all", wire.UpdateAll, url.Values{}},
+		{"diagnose --app web", wire.Status, url.Values{"app": {"web"}, "stats": {"0"}, "recent": {"0"}}},
+		{"wait --app web --revision 1234567", wire.Status, url.Values{"app": {"web"}, "stats": {"0"}, "recent": {"0"}, "watch": {"1"}, "interval": {"1"}}},
+		{"diagnose --zone apps", wire.Status, url.Values{"zone": {"apps"}, "stats": {"0"}}},
+		{"prune --zone old --zone older", wire.Prune, url.Values{"zone": {"old", "older"}}},
+		{"shell --app web", wire.Shell, url.Values{"app": {"web"}}},
+		{"shell --app web ls --app other", wire.Shell, url.Values{"app": {"web"}, "arg": {"ls", "--app", "other"}}},
+		{"shell --app web -- --zone apps -- x", wire.Shell, url.Values{"app": {"web"}, "arg": {"--zone", "apps", "--", "x"}}},
+	} {
+		socket := filepath.Join(t.TempDir(), "hive.sock")
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requests := make(chan *url.URL, 10)
+		server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests <- r.URL
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(wire.Error{Error: "stop here"})
+		})}
+		go server.Serve(ln)
+		out, diag, code := runEnv(t, Env{Socket: socket}, strings.Fields(tc.args)...)
+		server.Close()
+		if code != exitRefused || !strings.Contains(out+diag, "stop here") || len(requests) != 1 {
+			t.Errorf("hive %s: %d requests, status %d, %q %q", tc.args, len(requests), code, out, diag)
+			continue
+		}
+		if got := <-requests; got.Path != tc.path || !reflect.DeepEqual(got.Query(), tc.want) {
+			t.Errorf("hive %s asked %s", tc.args, got)
+		}
+	}
+	for _, args := range []string{"restart web", "restart --app web api", "diagnose --app web api", "release hold --app web api", "release update --app web api",
+		"release status --app web --zone apps", "new --app web api", "prune old", "shell -- ls", "share --app web --at /music", "share --app web /a /b --at /music"} {
+		if out, diag, code := runEnv(t, Env{}, strings.Fields(args)...); code != exitUsage || out != "" || diag == "" {
+			t.Errorf("hive %s: status %d, %q %q", args, code, out, diag)
 		}
 	}
 }

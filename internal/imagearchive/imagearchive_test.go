@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -165,27 +167,12 @@ func ociArchive(t *testing.T, img image, gzipped bool, edit func(manifest map[st
 	}
 	ix, _ := json.Marshal(index)
 	out := []entry{{name: "blobs/", dir: true}, {name: "blobs/sha256/", dir: true}}
-	for _, name := range sortedKeys(blobs) {
+	for _, name := range slices.Sorted(maps.Keys(blobs)) {
 		out = append(out, entry{name: "blobs/sha256/" + name, data: blobs[name]})
 	}
 	out = append(out, entry{name: "index.json", data: ix}, entry{name: "oci-layout", data: []byte(`{"imageLayoutVersion": "1.0.0"}`)})
 	out = append(out, entries...)
 	return archive(t, out, nil)
-}
-
-func sortedKeys(m map[string][]byte) []string {
-	var keys []string
-	for k := range m {
-		keys = append(keys, k)
-	}
-	for i := range keys {
-		for j := i + 1; j < len(keys); j++ {
-			if keys[j] < keys[i] {
-				keys[i], keys[j] = keys[j], keys[i]
-			}
-		}
-	}
-	return keys
 }
 
 func TestFormatKeepsTheNativeManifest(t *testing.T) {

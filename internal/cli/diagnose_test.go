@@ -79,7 +79,7 @@ func TestDiagnoseZone(t *testing.T) {
 				switch r.URL.RawQuery {
 				case "stats=0&zone=apps":
 					p.Zone, z.Apps = z.Name, []look.App{app("web"), app("db")}
-				case "app=web&stats=0", "app=db&stats=0":
+				case "app=web&recent=0&stats=0", "app=db&recent=0&stats=0":
 					p.App = r.URL.Query().Get("app")
 					a := app(p.App)
 					a.Hostnames = []string{p.App + ".test"}
@@ -225,12 +225,17 @@ func TestDiagnoseReleaseAndHealth(t *testing.T) {
 	local, interrupted := healthy, stopped
 	local.Release = &look.Release{Policy: "manual", Local: true, Held: true}
 	interrupted.Release = &look.Release{Policy: "manual", Local: true, Held: true, Pending: true, RecoveryRequired: true}
+	pinned, drifted := healthy, healthy
+	pinned.Release = &look.Release{Pinned: true, Held: true}
+	drifted.Release = &look.Release{Pinned: true, Held: true, Problem: "The observed image differs."}
 	for _, tc := range []struct {
 		app  look.App
 		ok   bool
 		want []string
 	}{
 		{local, true, []string{"Manual updates only."}},
+		{pinned, true, []string{"RUNNING   apps/notes   The container passed its health check.", pinned.Release.Description()}},
+		{drifted, false, []string{"The observed image differs."}},
 		{interrupted, false, []string{"Manual updates only.", "Recovery required."}},
 		{healthy, true, []string{"RUNNING   apps/notes   The container passed its health check.", "one rejected image", "hive diagnose --help"}},
 		{stopped, false, []string{"STOPPED   apps/notes   Recovery required.", "may have changed data", "paused", "hive logs --app notes -n 50"}},
@@ -256,6 +261,12 @@ func TestDiagnoseReleaseAndHealth(t *testing.T) {
 		body, err := json.Marshal(d)
 		if tc.app.Release.Local && (strings.Contains(out, "automatic updates") || !strings.Contains(string(body), `"held":true`) || !strings.Contains(string(body), `"local":true`)) {
 			t.Errorf("local release reported incorrectly: %s %s", out, body)
+		}
+		if tc.app.Release.Held && !strings.Contains(string(body), `"held":true`) {
+			t.Errorf("lost the saved hold: %s", body)
+		}
+		if tc.app.Release.Pinned && (strings.Contains(out, "policy is unknown") || strings.Contains(strings.ToLower(out), "automatic updates") || !strings.Contains(string(body), `"pinned":true`)) {
+			t.Errorf("pinned release reported incorrectly: %s %s", out, body)
 		}
 		if err != nil || strings.Contains(out+string(body), "label") || strings.Contains(out+string(body), "private-key") {
 			t.Errorf("unexpected label or secret: %s %s", out, body)

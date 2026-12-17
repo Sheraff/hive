@@ -159,6 +159,10 @@ type options struct {
 
 // command is one command of hive: what carries it out, its help, and the
 // options it takes. "hive help" is not among them (Run).
+//
+// dispatch checks the target options before run, which reads them from o.
+// rest is only the words beside them: the source of "hive share" and the
+// command of "hive shell".
 type command struct {
 	run     func(env Env, o options, rest []string) int
 	help    string
@@ -505,9 +509,7 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 			return usage(env, fmt.Sprintf("Choose one target. Use hive %s --app APP or hive %s --zone ZONE.", verb, verb))
 		}
 		optional := verb == "list" || verb == "ports" || verb == "status" || verb == "storage"
-		if o.appName != "" {
-			rest = []string{o.appName}
-		} else if o.app.zone == "" && !optional {
+		if o.appName == "" && o.app.zone == "" && !optional {
 			return usage(env, fmt.Sprintf("hive %s requires --app APP or --zone ZONE.", verb))
 		}
 	case "backup plan", "backup prepare", "backup verify", "backup restore", "recovery release":
@@ -518,15 +520,12 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		if len(rest) > 0 {
 			return usage(env, fmt.Sprintf("Use hive %s --zone ZONE to name a zone.", verb))
 		}
-		rest = o.zones
 	default:
 		if slices.Contains(c.options, "--app") {
 			if len(rest) > 0 && verb != "share" && verb != "shell" {
 				return usage(env, fmt.Sprintf("Use hive %s --app APP to name an application.", verb))
 			}
-			if o.appName != "" {
-				rest = append([]string{o.appName}, rest...)
-			} else {
+			if o.appName == "" {
 				return usage(env, fmt.Sprintf("hive %s requires --app APP.", verb))
 			}
 		}
@@ -556,16 +555,6 @@ func oneSelector(all bool, targets ...string) bool {
 		}
 	}
 	return count == 1
-}
-
-// named checks a word that was given as the name of a zone or of an app
-// (what is "a zone" or "an app"), and says why it cannot be one.
-func named(env Env, what, name string) bool {
-	refusal := zone.NotAName(what, name)
-	if refusal != "" {
-		fmt.Fprintln(env.Stderr, look.Bad(env.Stderr, refusal))
-	}
-	return refusal == ""
 }
 
 func usage(env Env, message string) int {
@@ -620,7 +609,7 @@ func (env Env) local() reconcile.Env {
 		State: env.State, Machine: env.Machine, Root: env.Root, Checks: env.Checks}
 }
 
-func apply(env Env, o options, rest []string) int {
+func apply(env Env, o options, _ []string) int {
 	if o.noDNSCheck && o.dryRun {
 		return usage(env, "--no-dns-check goes with a real apply: a dry run does not ask the DNS.")
 	}
@@ -659,23 +648,15 @@ func apply(env Env, o options, rest []string) int {
 
 // prune deletes the zones whose folder is gone. Named zones are deleted
 // without a question; with no name, each zone is asked about.
-func prune(env Env, o options, names []string) int {
-	if o.config != "" {
-		return usage(env, fmt.Sprintf("hive prune takes no --config: it changes this machine, from the config folder that %s names.", env.SettingsPath))
-	}
-	for _, name := range names {
-		if !named(env, "a zone", name) {
-			return exitRefused
-		}
-	}
+func prune(env Env, o options, _ []string) int {
 	if c := env.service(); c != nil {
-		return pruneRemote(env, c, names)
+		return pruneRemote(env, c, o.zones)
 	}
 	if recoveryHeld(env) {
 		return failed(env, errRecoveryHeld)
 	}
 	env.direct(true)
-	return reconcile.Prune(env.local(), names)
+	return reconcile.Prune(env.local(), o.zones)
 }
 
 func portsCommand(env Env, o options, _ []string) int {

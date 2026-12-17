@@ -336,11 +336,6 @@ func start(t *testing.T, first bool) *machine {
 	m := &machine{script: filepath.Join(here, "vm.sh"), config: filepath.Join(t.TempDir(), "config")}
 	repo := filepath.Dir(filepath.Dir(here))
 
-	binary, err := program()
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	// A machine of this test's own, so that the tests of a run do not stop
 	// each other, nor two runs: the name of the run (HIVE_VM_NAME, or one
 	// made from the process ID), then the test's ("hive" for TestHive).
@@ -350,12 +345,48 @@ func start(t *testing.T, first bool) *machine {
 	}
 	m.name = run + "-" + strings.ToLower(strings.TrimPrefix(t.Name(), "Test"))
 
+	t.Cleanup(func() {
+		if os.Getenv("HIVE_VM_KEEP") != "" {
+			t.Logf("the machine is left running: HIVE_VM_NAME=%[1]s test/vm/vm.sh ssh, then HIVE_VM_NAME=%[1]s test/vm/vm.sh stop", m.name)
+			return
+		}
+		m.vm("stop").Run()
+	})
+	m.freshGuest(t, 1000)
+	if first {
+		setup(t, m)
+	} else {
+		testkit.Wants(t, "hive setup", m.must(t, fresh+` setup --owner owner --config `+configDir), "hive's service answers. owner can run hive without sudo")
+	}
+	m.must(t, ownersFiles)
+
+	if err := os.CopyFS(m.config, os.DirFS(filepath.Join(repo, "testdata", "vm"))); err != nil {
+		t.Fatal(err)
+	}
+	if !first {
+		for _, file := range []string{"zones/alpha/web/web.container", "zones/alpha/api/api.container", "zones/beta/site/site.container"} {
+			m.edit(t, file, func(s string) string { return strings.Replace(s, config.StayLine+"\n", stayLine(noStay), 1) })
+		}
+	}
+	return m
+}
+
+// freshGuest starts a new disk with the test clock, helpers and accounts.
+// A replacement guest can have a different owner UID.
+func (m *machine) freshGuest(t *testing.T, owner int) {
+	t.Helper()
+	here := filepath.Dir(m.script)
+	binary, err := program()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// The machine's clock. hive's timer ticks at every half hour of it and
 	// has every zone updated, and a tick inside a step would change what
 	// the step measures: the chains that push images wait for a tick that
 	// is near to pass (clearOfTick), up to two minutes. So the machine is
 	// started with its clock a minute after the next half hour: it has 29
-	// minutes without a tick, and the longest chain lasts three. The timer
+	// minutes without a tick. The timer
 	// is as "hive setup" installs it; nothing of it is changed. The
 	// machine's own time synchronisation is switched off, as the first
 	// thing done in it, so that nothing puts the clock back; had it done so
@@ -367,13 +398,6 @@ func start(t *testing.T, first bool) *machine {
 	if out, err := starting.CombinedOutput(); err != nil {
 		t.Fatalf("starting the machine: %v\n%s", err, out)
 	}
-	t.Cleanup(func() {
-		if os.Getenv("HIVE_VM_KEEP") != "" {
-			t.Logf("the machine is left running: HIVE_VM_NAME=%[1]s test/vm/vm.sh ssh, then HIVE_VM_NAME=%[1]s test/vm/vm.sh stop", m.name)
-			return
-		}
-		m.vm("stop").Run()
-	})
 	t.Logf("a clean machine runs after %.0f s", time.Since(began).Seconds())
 
 	out, err := m.vm("addresses").Output()
@@ -404,7 +428,9 @@ func start(t *testing.T, first bool) *machine {
 			t.Fatalf("sending %s: %v\n%s", file[0], err, out)
 		}
 	}
+	// The zones run probe as their own users, even from a private checkout.
 	now := m.must(t, `timedatectl set-ntp false
+chmod 0755 /usr/local/bin/probe
 hardware=$(cat /sys/class/rtc/rtc0/since_epoch)
 (( $(date +%s) - hardware > -5 && $(date +%s) - hardware < 5 )) || date -s "@$hardware" >/dev/null
 date +%s`)
@@ -414,23 +440,7 @@ date +%s`)
 	// The IDs are given: once zones exist, useradd would pick the next
 	// free ID after theirs, inside the zones' own range.
 	// (The proxy's file as its package installs it is kept, to compare.)
-	m.must(t, `mkdir -p `+configDir+` && useradd -u 1000 -m -s /bin/bash owner && useradd -u 1001 -m -s /bin/bash bob && cp /etc/caddy/Caddyfile /root/Caddyfile.package`)
-	if first {
-		setup(t, m)
-	} else {
-		testkit.Wants(t, "hive setup", m.must(t, fresh+` setup --owner owner --config `+configDir), "hive's service answers. owner can run hive without sudo")
-	}
-	m.must(t, ownersFiles)
-
-	if err := os.CopyFS(m.config, os.DirFS(filepath.Join(repo, "testdata", "vm"))); err != nil {
-		t.Fatal(err)
-	}
-	if !first {
-		for _, file := range []string{"zones/alpha/web/web.container", "zones/alpha/api/api.container", "zones/beta/site/site.container"} {
-			m.edit(t, file, func(s string) string { return strings.Replace(s, config.StayLine+"\n", stayLine(noStay), 1) })
-		}
-	}
-	return m
+	m.must(t, fmt.Sprintf(`mkdir -p %s && useradd -u %d -m -s /bin/bash owner && useradd -u 1001 -m -s /bin/bash bob && cp /etc/caddy/Caddyfile /root/Caddyfile.package`, configDir, owner))
 }
 
 // program builds hive, once for the run: every chain sends the same program

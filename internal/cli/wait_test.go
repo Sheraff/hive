@@ -70,6 +70,8 @@ func TestWaitZoneReadiness(t *testing.T) {
 	}{
 		{"healthy", func(a *look.App) { a.Health = "healthy" }, true},
 		{"held", func(a *look.App) { a.Release = &look.Release{Held: true} }, true},
+		{"pinned", func(a *look.App) { a.Release = &look.Release{Pinned: true, Held: true} }, true},
+		{"rejected", func(a *look.App) { a.Release = &look.Release{Rejected: []string{"bad"}} }, true},
 		{"pending", func(a *look.App) { a.Release = &look.Release{Pending: true} }, false},
 		{"active", func(a *look.App) { a.Release = &look.Release{InProgress: true} }, false},
 		{"recovery", func(a *look.App) { a.Release = &look.Release{RecoveryRequired: true} }, false},
@@ -234,6 +236,11 @@ func TestWaitMissingBuild(t *testing.T) {
 		config, hint, command string
 	}{
 		{&look.Release{Held: true}, "", "on hold", "hive release status --app web"},
+		{&look.Release{Policy: "automatic", Held: true}, "", "on hold", "hive release status --app web"},
+		// These holds stop nothing, so they do not explain the missing build.
+		{&look.Release{Policy: "manual", Held: true}, "", "", ""},
+		{&look.Release{Policy: "manual", Local: true, Held: true}, "", "", ""},
+		{&look.Release{Pinned: true, Held: true}, "", "", ""},
 		{&look.Release{Rejected: []string{want}}, "", "rejected the requested digest", "hive release status --app web"},
 		{&look.Release{Rejected: []string{"sha256:" + strings.Repeat("c", 64)}}, "", "", ""},
 		{nil, "invalid config", "cannot load the configuration", "hive validate"},

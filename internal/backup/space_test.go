@@ -39,8 +39,8 @@ func TestFolderNeedCoversTheArchive(t *testing.T) {
 	if err := portable.Export(context.Background(), dir, true, &archive); err != nil {
 		t.Fatal(err)
 	}
-	if int64(archive.Len()) > need {
-		t.Fatalf("the archive takes %d bytes, the estimate %d", archive.Len(), need)
+	if size := int64(archive.Len()); need < size+size/16+1<<20 {
+		t.Fatalf("the archive takes %d bytes, the estimate with its growth margin is %d", size, need)
 	}
 	// The second name of big.bin adds a header, not its data again.
 	if need > int64(archive.Len())+int64(archive.Len())/2+2<<20 {

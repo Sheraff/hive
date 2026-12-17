@@ -55,13 +55,14 @@ measure() { podman stats --no-stream --format '` + look.StatsFormat + `' 2>/dev/
 measure
 exit "$failed"`
 
-// detailScript asks a zone what "hive status --app APP" shows on top. Its
-// arguments are the app and the immutable container and image IDs from
-// the same ps sample. A replacement must never inherit the old health.
-const detailScript = `podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
+// Inspect only the immutable IDs from the same ps sample. A replacement
+// must never inherit the old health. A stopped app can lack either ID.
+const inspectScript = `[ -n "$2" ] && podman inspect --type container --format json -- "$2" 2>/dev/null || echo '[]'
 echo ` + separator + `
-podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
-echo ` + separator + `
+[ -n "$3" ] && podman image inspect --format json -- "$3" 2>/dev/null || echo '[]'
+echo ` + separator
+
+const detailScript = inspectScript + `
 journalctl --user --no-pager --quiet -o json --output-fields=` + look.JournalFields + ` -n 10 -u "$1.service"`
 
 // statusCommand is the command that runs statusScript.
@@ -73,8 +74,12 @@ func statusCommand(pause string, units []string) []string {
 	return append([]string{"sh", "-c", script, "hive-status", pause}, units...)
 }
 
-func detailCommand(app, containerID, imageID string) []string {
-	return []string{"sh", "-c", detailScript, "hive-detail", app, containerID, imageID}
+func detailCommand(app, containerID, imageID string, recent bool) []string {
+	script := inspectScript
+	if recent {
+		script = detailScript
+	}
+	return []string{"sh", "-c", script, "hive-detail", app, containerID, imageID}
 }
 
 // What the service keeps of one answer of a zone (askFor). The longest
@@ -119,7 +124,8 @@ type looker struct {
 	diagnose bool   // include installed apps outside the config
 	zoneName string // limit every sample to this zone
 	// A readiness check needs no stats calls or sampling delay.
-	unmeasured bool
+	unmeasured  bool
+	skipJournal bool // wait and diagnose use the inspections alone
 	// The zones are asked at the same time, so last has a lock.
 	mu   sync.Mutex
 	last map[string]map[string]look.Sample
@@ -193,7 +199,7 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 						target = c
 					}
 				}
-				d = s.detail(ctx, z, only, target)
+				d = l.detail(ctx, z, only, target)
 			}
 			mu.Lock()
 			answers[z.Name] = a
@@ -223,8 +229,9 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 		zoneOf := look.ZoneOf{Name: z.Name, User: z.User, UID: z.UID}
 		for _, a := range z.Apps {
 			if only == nil || a.Name == only.Name {
+				file := m.quadlets[a.Container.Path]
 				app := look.AppOf{Name: a.Name, Unit: a.Unit, Ports: a.Ports,
-					Network: a.Network, NetworkAliases: a.NetworkAliases, Quadlet: m.quadlets[a.Container.Path]}
+					Network: a.Network, NetworkAliases: a.NetworkAliases, Quadlet: file.state}
 				if a.Source != "" {
 					app.Hostnames, app.PrivateHostnames = sites.Of(a.Name), sites.PrivateOf(a.Name)
 				}
@@ -234,7 +241,7 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 				if l.diagnose && app.Quadlet != look.QuadletDesired && s.Releases != nil {
 					// A native pin can still have a saved release and rollback
 					// image until the owner retires the record.
-					if r := s.zoneReleaseStatus(&z, &a); r.Pinned || r.Source != "" {
+					if r := s.zoneReleaseStatus(&z, &a, file.content, file.err); r.Pinned || r.Source != "" {
 						releases[[2]string{z.Name, a.Name}] = r
 					}
 				}
@@ -381,9 +388,13 @@ func readUnits(text string, names []string, failed bool) (units map[string]look.
 
 // detail asks a zone for the extra facts shown by "hive status --app APP".
 // What cannot be read is left out.
-func (s *Server) detail(ctx context.Context, z *plan.Zone, app *plan.App, target look.Container) *look.Detail {
+func (l *looker) detail(ctx context.Context, z *plan.Zone, app *plan.App, target look.Container) *look.Detail {
 	d := &look.Detail{Recent: []look.LogLine{}, InspectedState: look.Unknown}
-	out, _, _, err := s.ask(ctx, z.UID, true, detailCommand(app.Name, target.ID, target.ImageID)...)
+	if l.skipJournal && target.ID == "" && target.ImageID == "" {
+		return d
+	}
+	cmd := detailCommand(app.Name, target.ID, target.ImageID, !l.skipJournal)
+	out, _, _, err := l.s.ask(ctx, z.UID, true, cmd...)
 	if err != nil {
 		return d
 	}
@@ -446,7 +457,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Status accepts at most one app or zone name.")
 		return
 	}
-	l := &looker{s: s, diagnose: true, zoneName: selected, unmeasured: q.Get("stats") == "0"}
+	l := &looker{s: s, diagnose: true, zoneName: selected, unmeasured: q.Get("stats") == "0", skipJournal: q.Get("recent") == "0"}
 	first, err := l.look(r.Context(), app)
 	if err != nil {
 		answer(w, err)
