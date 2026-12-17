@@ -107,6 +107,29 @@ func TestRecoveryHold(t *testing.T) {
 	if h.Ready(m, sum) == nil || h.Begin() == nil {
 		t.Fatal("ready generation could be replaced")
 	}
+	if h.Clear() == nil {
+		t.Fatal("the hold was lifted before a release began")
+	}
+	other := m
+	other.Generation = "20261214T023011Z-1234abce"
+	otherSum, err := backup.ManifestSum(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Releasing(other, otherSum) == nil || h.Releasing(m, "wrong") == nil {
+		t.Fatal("released another generation")
+	}
+	check("ready")
+	if err := h.Releasing(m, sum); err != nil {
+		t.Fatal(err)
+	}
+	check("releasing")
+	if st, err := h.State(); err != nil || st.ManifestSHA256 != sum || st.Manifest.Generation != m.Generation {
+		t.Fatalf("lost the generation of the release: %+v %v", st, err)
+	}
+	if h.Ready(m, sum) == nil || h.Releasing(m, sum) == nil || h.Begin() == nil || h.Importing() == nil {
+		t.Fatal("a release that began could be taken back")
+	}
 	if err := h.Clear(); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +157,7 @@ func TestInterruptedImportCannotBeRetried(t *testing.T) {
 }
 
 func TestUnreadableRecoveryStateIsHeld(t *testing.T) {
-	for _, raw := range []string{"", "{}", `{"phase":"ready"}`, `{"phase":"held"}{}`,
+	for _, raw := range []string{"", "{}", `{"phase":"ready"}`, `{"phase":"releasing"}`, `{"phase":"held"}{}`,
 		`{"phase":"unknown"}`, `{"phase":"held","extra":true}`} {
 		h := testHold(t)
 		if err := h.Begin(); err != nil {

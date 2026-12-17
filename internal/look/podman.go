@@ -2,6 +2,7 @@ package look
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -32,10 +33,9 @@ type Container struct {
 }
 
 // ParseContainers reads the output of "podman ps --all --format json".
+// Podman prints "[]" when there is none: an empty answer is an error. The
+// errors never quote the answer.
 func ParseContainers(text string) ([]Container, error) {
-	if strings.TrimSpace(text) == "" {
-		return nil, nil
-	}
 	var raw []struct {
 		Names     []string
 		Id        string
@@ -49,13 +49,14 @@ func ParseContainers(text string) ([]Container, error) {
 		Networks  []string
 		Ports     json.RawMessage
 	}
-	if err := json.Unmarshal([]byte(text), &raw); err != nil {
-		return nil, fmt.Errorf("Podman's list of containers cannot be read: %w", err)
+	unreadable := errors.New("Podman's list of containers cannot be read.")
+	if json.Unmarshal([]byte(text), &raw) != nil || raw == nil {
+		return nil, unreadable
 	}
 	var out []Container
 	for _, r := range raw {
-		if len(r.Names) == 0 {
-			continue
+		if len(r.Names) == 0 || r.Names[0] == "" {
+			return nil, unreadable
 		}
 		c := Container{Name: r.Names[0], ID: r.Id, State: r.State, Status: r.Status,
 			StartedAt: r.StartedAt, ExitCode: r.ExitCode, Image: r.Image, ImageID: r.ImageID, Labels: r.Labels, Networks: r.Networks,

@@ -7,7 +7,7 @@ const helpBackup = `hive backup ACTION [options]
   verify    Check a generation offline, and optionally a config
   restore   Import a generation into a fresh, held recovery target
 
-A named volume needs no backup line: Hive copies it cold, while its zone
+A named volume needs no backup line. Hive copies it cold, while its zone
 is stopped. Declare files or disposable under [backup] in hive.conf only
 for exceptions. Hive runs no backup scripts. Your backup program
 schedules prepare, copies generations and host paths off the host, and
@@ -27,8 +27,8 @@ views and containers. Without a target, the plan covers the whole host.
 The plan lists each distinct store once, with its policy, the apps a
 backup stops, and the image of each app. A cold store is copied while
 every active app of its zone is stopped, including apps outside the
-target. A mount Hive cannot classify, an unknown volume or a changing
-release is a problem. Problems exit with 1.
+target. A mount Hive cannot classify, an unknown volume, an app that is
+not ready or a changing release is a problem. Problems exit with 1.
 
 See what a backup of one app stops and copies.
   hive backup plan --app APP
@@ -37,12 +37,13 @@ Check a whole zone.
   hive backup plan --zone ZONE
 
 The plan names stores, host paths, image IDs, the config's SHA-256 and
-its Git commit so that a restore can be checked against them. It never
-reads app data or secret values. See hive help backups.
+its Git commit so that a restore can be checked against them. Its own
+SHA-256 lets prepare run exactly this plan. With --json it is planSHA256.
+It never reads app data or secret values. See hive help backups.
 `
 
 const helpBackupPrepare = `hive backup prepare (--app APP | --zone ZONE | --all) [--allow-stop]
-                    --output DIR [--json]
+                    [--expect-plan-sha256 HEX] --output DIR [--json]
 
 Copy the plan's data and every running image into a new generation under
 DIR, as the configured owner, never with sudo. When the plan has cold
@@ -51,32 +52,56 @@ copies, and starts them again, also after a failure. Without
 --allow-stop, a plan that stops apps is refused and nothing stops.
 
   --allow-stop  Allow the stops the plan shows
+  --expect-plan-sha256 HEX
+                Run only the plan you reviewed, by its planSHA256
   --output DIR  A folder you own, outside the config and all app storage
 
 Back up the whole host from a scheduled job.
   hive backup prepare --all --allow-stop --output DIR
 
-The plan is read again before publishing: only the containers that this
-backup restarted may differ. A change, failure, Ctrl-C or SIGTERM before
-that publishes nothing. Earlier generations are always kept. If only
-moving LATEST fails, the complete generation stays and the error names
-it: inspect it, but treat the run as failed.
+Run exactly the plan you just reviewed.
+  hive backup plan --all --json
+  hive backup prepare --all --allow-stop --output DIR --expect-plan-sha256 HEX
+
+If the plan changed since, even by a container restart, prepare refuses
+with code plan_changed and exit 1, before it stops or writes anything.
+The hash is for one run. --allow-stop is still needed.
+
+Every app to stop must be ready before the first export. The space check
+is an estimate with a margin. Progress goes to stderr. With --json, the
+result has timings, and a failure names its code, phase, zone and app
+when known.
+
+Hive verifies every archive it wrote and reads the plan again before
+publishing. Only the containers that this backup restarted may differ. A
+change, failure, Ctrl-C or SIGTERM before that publishes nothing.
+Earlier generations are always kept. If only moving LATEST fails, the
+complete generation stays and the error names it. Inspect it, but treat
+the run as failed.
 
 Each generation holds manifest.json, manifest.sha256 and one archive per
 store or image under data/. Host paths under files policies are not in
-it: the result lists them as external inputs for your backup tool to
+it. The result lists them as external inputs for your backup tool to
 capture in the same run. Pin the generation folder it prints, not
-LATEST. Hive never deletes generations: rotate them yourself.
+LATEST. Hive never deletes generations, so rotate them yourself.
 `
 
 const helpBackupVerify = `hive backup verify --input DIR [--config CONFIG] [--json]
+hive backup verify --input - --expect-manifest-sha256 HEX
+                   [--manifest FILE] [--config CONFIG] [--json]
 
-Check a generation's manifest and every archive: size, SHA-256 and
-contents, images included. Give a generation or the --output folder of
-hive backup prepare. For a folder, Hive checks the one generation its
-LATEST names, and says which. This needs no service, no settings and no
-root, and runs nothing.
+Check a generation's manifest and the size, SHA-256 and contents of every
+archive, images included. Hive needs no service, settings or root.
 
+  --input DIR   Check a generation folder. Given a prepare output root,
+                Hive checks the generation its LATEST names.
+  --input -     Read one plain tar from standard input without saving it
+  --expect-manifest-sha256 HEX
+                Required for a stream. Use the 64 lowercase hex digits
+                of handoff.manifestSHA256 kept apart from the copy.
+  --manifest FILE
+                For a stream with archives before manifest.json, supply
+                that same manifest separately as a regular file.
   --config CONFIG  Also compare a config folder with the recorded digest
 
 Check a generation copied to another machine.
@@ -85,32 +110,38 @@ Check a generation copied to another machine.
 Before a restore, check that a config checkout is the one backed up.
   hive backup verify --input DIR --config CONFIG
 
+Check a tar with manifest.json before the archives.
+  hive backup verify --input - --expect-manifest-sha256 HEX
+
+The tar must contain manifest.json, manifest.sha256 and data/, even
+with --manifest. Check that the sending program also succeeded.
+Restore needs the generation on disk and checks its layout there.
+
 With --config, Hive only reads the folder, as hive validate does for a
-draft: its files and policies must match byte for byte. A difference or
+draft. Its files and policies must match byte for byte. A difference or
 a folder Hive cannot load fails. Links inside it are refused.
 
-External inputs, secrets and host settings are not in a generation and
-are not checked. Checksums detect damage, not tampering. Protect copies
-separately.
+Check external inputs, secrets and host settings separately. Authenticate
+the copy and the expected digest through your backup system.
 `
 
 const helpBackupRestore = `hive backup restore --input GENERATION --receipt FILE [--dry-run] [--json]
 
 Import one generation into a fresh machine that hive setup --recovery
-holds: no app starts until hive recovery release. Run it as the owner,
+holds. No app starts until hive recovery release. Run it as the owner,
 after your recovery restored the configuration, secrets and each
 external input. Hive verifies the generation and the receipt first,
 then the service checks them against the installed configuration.
 
-  --input GENERATION  The exact generation folder, not an output root
+  --input GENERATION  The exact generation folder on disk
   --receipt FILE      Your recovery's receipt for that generation
   --dry-run           Verify the inputs and check the target without importing
 
 Check what a restore would import and what is missing.
   hive backup restore --input DIR --receipt FILE --dry-run
 
-The receipt is JSON: schema 2, the generation, its manifest SHA-256, and
-the IDs of the external inputs it restored, exactly the generation's.
+The receipt is JSON with schema 2, the generation, its manifest SHA-256,
+and the IDs of the external inputs it restored, exactly the generation's.
 
 Hive creates new volumes and leaves disposable volumes empty. Provide
 an empty source for each disposable shared folder or bind mount. Cold
@@ -130,15 +161,25 @@ skips runs until release succeeds.
 Use hive backup restore --help to import a generation first.
 `
 
-const helpRecoveryRelease = `hive recovery release [--json]
+const helpRecoveryRelease = `hive recovery release [--dry-run] [--json]
 
 End the recovery hold, as the owner, after hive backup restore imported
-every store. The service applies the configuration and the apps start
-with their usual health checks. Without a complete restore, the hold
-stays.
+every store. The service mounts missing shared-folder views, applies the
+configuration and starts the apps with their usual health checks.
+Without a complete restore, the hold stays.
+
+  --dry-run  Check the release and list its mounts without changing anything
+
+Check what a release needs.
+  hive recovery release --dry-run
 
 Release a checked restore.
   hive recovery release
+
+Hive refuses a missing source folder, and a view or mount unit that is
+not the expected one. The phase is ready until a release begins to start
+apps, then releasing. If it fails, some apps may be running. Check hive
+status, fix the cause and run the same command again.
 
 Keep user traffic out until you have tested your data. Use hive status
 to check the apps. Run hive check once outbound networking is available.
@@ -151,7 +192,7 @@ program schedules hive backup prepare, copies generations and host paths
 off the host, and keeps them. Hive runs no backup scripts.
 
 Defaults
-  A named volume needs no line: it is cold. Hive stops every active app
+  A named volume needs no line. It is cold. Hive stops every active app
   of its zone together, copies each store once, and starts them again.
   The Hive socket at /run/hive is runtime state and needs no line.
 
@@ -183,9 +224,11 @@ Retained volumes, in zones/ZONE/backup.conf
 Generations
   Each run of hive backup prepare writes DIR/<time>-<id> with
   manifest.json, manifest.sha256 and one archive per store and image.
-  LATEST names the newest of any scope: pin the generation folder and
+  LATEST names the newest of any scope. Pin the generation folder and
   check its scope. The result names its manifest SHA-256 and the
   external inputs your backup program must capture in the same run.
+  A scheduled job can check hive backup plan --json first and pass its
+  planSHA256 to prepare --expect-plan-sha256 in the same run.
 
 Recovery
   On an isolated machine, restore the OS, configuration, secrets and
@@ -200,5 +243,6 @@ Recovery
   hive backup verify --input DIR --config CONFIG  Compare a config too
   hive backup restore --input DIR --receipt FILE --dry-run  Check it
   hive backup restore --input DIR --receipt FILE  Import it
+  hive recovery release --dry-run   Check the release and its mounts
   hive recovery release             Let the restored apps start
 `

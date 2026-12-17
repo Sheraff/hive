@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Sheraff/hive/internal/backup"
 	"github.com/Sheraff/hive/internal/client"
@@ -41,11 +42,15 @@ type backupFuncs struct {
 	stores  func(*config.Config, look.Storage) ([]backup.Store, error)
 	prepare func(ctx context.Context, p backup.Plan, output string, allowStop bool, remote backup.Remote, recheck func(backup.Plan) error) (backup.Result, error)
 	verify  func(context.Context, string) (backup.Result, error)
-	restore func(ctx context.Context, input, receipt string, dryRun bool, local backup.Local, remote backup.Remote) (backup.RecoveryResult, error)
+	// A nil separate manifest means the stream's manifest comes first.
+	verifyStream func(ctx context.Context, src, manifest io.Reader, expectedSHA256 string) (backup.Result, error)
+	restore      func(ctx context.Context, input, receipt string, dryRun bool, local backup.Local, remote backup.Remote) (backup.RecoveryResult, error)
 	// remote is the service, as the generation functions use it.
 	remote   func(*client.Client) backup.Remote
 	identity func() (identity, error)
 	ctx      context.Context // the parent of the command's context
+	// settle is the pause before an inconclusive plan is read again.
+	settle time.Duration
 }
 
 // identity is who runs this process, as the kernel says, never as the
@@ -78,6 +83,9 @@ func (f backupFuncs) withDefaults() backupFuncs {
 	if f.verify == nil {
 		f.verify = backup.Verify
 	}
+	if f.verifyStream == nil {
+		f.verifyStream = backup.VerifyStream
+	}
 	if f.restore == nil {
 		f.restore = backup.Restore
 	}
@@ -89,6 +97,9 @@ func (f backupFuncs) withDefaults() backupFuncs {
 	}
 	if f.ctx == nil {
 		f.ctx = context.Background()
+	}
+	if f.settle == 0 {
+		f.settle = time.Second
 	}
 	return f
 }
@@ -248,6 +259,34 @@ func gatherPlan(ctx context.Context, env Env, f backupFuncs, scope backup.Scope)
 	return g, nil
 }
 
+// gatherReviewed is gatherPlan with one retry for an inconclusive read. When
+// the state of an app or zone could not be read, it reads every input
+// again, once, and only that second reading counts. It never repeats a
+// refusal that rests on a fact, nor an error.
+func gatherReviewed(ctx context.Context, env Env, f backupFuncs, scope backup.Scope) (gathered, error) {
+	g, err := gatherPlan(ctx, env, f, scope)
+	if err != nil || !g.plan.Inconclusive() {
+		return g, err
+	}
+	retry, cancel := context.WithTimeout(ctx, backup.ObservationRetry)
+	defer cancel()
+	pause := time.NewTimer(f.settle)
+	defer pause.Stop()
+	select {
+	case <-retry.Done():
+		if ctx.Err() != nil {
+			return gathered{}, fmt.Errorf("Interrupted while planning: %w", ctx.Err())
+		}
+		return g, nil
+	case <-pause.C:
+	}
+	again, err := gatherPlan(retry, env, f, scope)
+	if retry.Err() != nil && ctx.Err() == nil {
+		return g, nil // keep the original observation and its diagnosis
+	}
+	return again, err
+}
+
 // hostStorage lists the storage of every app, whatever the scope: the
 // sources and views of its mounts, and the folders it shares, used or not.
 func hostStorage(cfg *config.Config, declared look.Storage, p backup.Plan) [][2]string {
@@ -299,15 +338,33 @@ func firstLine(s, fallback string) string {
 // fields stay at the top level.
 type planDocument struct {
 	backup.Plan
-	Outcome string       `json:"outcome"`
-	Config  string       `json:"config"`
-	Next    []suggestion `json:"next,omitempty"`
+	// PlanSHA256 is the digest that prepare --expect-plan-sha256 takes.
+	// A refused plan has none.
+	PlanSHA256 string `json:"planSHA256,omitempty"`
+	Outcome    string `json:"outcome"`
+	// Code, Phase, Zone and App say which observed state refused the plan.
+	Code   string       `json:"code,omitempty"`
+	Phase  string       `json:"phase,omitempty"`
+	Zone   string       `json:"zone,omitempty"`
+	App    string       `json:"app,omitempty"`
+	Config string       `json:"config"`
+	Next   []suggestion `json:"next,omitempty"`
 }
 
 // backupRefusal is the one shape of every refusal and failure of the
 // backup and recovery commands, before or after a plan exists.
 type backupRefusal struct {
-	Outcome string        `json:"outcome"`
+	Outcome       string `json:"outcome"`
+	RecoveryPhase string `json:"recoveryPhase,omitempty"`
+	// Code and Phase classify the refusal, when it has a known reason.
+	// Zone, App and Artifact say what it concerns.
+	Code     string          `json:"code,omitempty"`
+	Phase    string          `json:"phase,omitempty"`
+	Zone     string          `json:"zone,omitempty"`
+	App      string          `json:"app,omitempty"`
+	Artifact string          `json:"artifact,omitempty"`
+	Timings  *backup.Timings `json:"timings,omitempty"`
+
 	Scope   *backup.Scope `json:"scope,omitempty"`
 	Input   string        `json:"input,omitempty"`
 	Receipt string        `json:"receipt,omitempty"`
@@ -339,18 +396,42 @@ func refuse(env Env, o options, r backupRefusal) int {
 	if len(r.Stops) > 0 {
 		writeStops(env.Stderr, r.Stops, nil)
 	}
+	writeBackupTimings(env.Stderr, r.Timings)
 	printSuggestions(env.Stderr, r.Next)
 	return exitRefused
 }
 
-// prepareCommand is the prepare a plan leads to, with --allow-stop when
-// its cold stores stop apps.
-func prepareCommand(p backup.Plan) string {
+// inspectFailure is the read-only command that shows the state behind a
+// failure to plan.
+func inspectFailure(f *backup.Failure) suggestion {
+	cmd, what := "hive status", "the host"
+	switch {
+	case f.App != "":
+		cmd, what = cmd+" --app "+f.App, "app "+f.App
+	case f.Zone != "":
+		cmd, what = cmd+" --zone "+f.Zone, "zone "+f.Zone
+	}
+	return suggestion{"See the current state of " + what + ".", cmd}
+}
+
+// A one-off command suggested after a review must keep the review's
+// guard, including when the owner supplied it but forgot --allow-stop.
+func prepareCommand(p backup.Plan, output, digest string) string {
 	cmd := "hive backup prepare " + scopeFlags(p.Scope)
 	if len(p.Stops) > 0 {
 		cmd += " --allow-stop"
 	}
-	return cmd + " --output DIR"
+	return cmd + " --output " + backupPathArg(output) + " --expect-plan-sha256 " + digest
+}
+
+var plainBackupPath = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
+
+// backupPathArg keeps a path in a suggested command one shell argument.
+func backupPathArg(path string) string {
+	if plainBackupPath.MatchString(path) {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 func stoppedApps(stops []backup.Stop) int {
@@ -382,12 +463,12 @@ func backupPlan(env Env, o options, _ []string) int {
 	f := env.backup.withDefaults()
 	ctx, stop := f.signalContext()
 	defer stop()
-	g, err := gatherPlan(ctx, env, f, scope)
+	g, err := gatherReviewed(ctx, env, f, scope)
 	if err != nil {
-		return refuse(env, o, backupRefusal{Scope: &scope, Error: err.Error(),
+		return refuse(env, o, backupRefusal{Scope: &scope, Error: err.Error(), Code: "plan_blocked", Phase: backup.PhasePlan,
 			Next: []suggestion{{"Check that the service runs and the configuration is valid.", "hive status"}}})
 	}
-	d := planDocument{Plan: g.plan, Outcome: "planned", Config: g.folder}
+	d := planDocument{Plan: g.plan, PlanSHA256: g.plan.SHA256(), Outcome: "planned", Config: g.folder}
 	// Stable shapes for readers: an empty list, never null.
 	d.Apps, d.Mounts, d.Stores, d.Stops, d.Problems = nonNil(d.Apps), nonNil(d.Mounts), nonNil(d.Stores), nonNil(d.Stops), nonNil(d.Problems)
 	code := exitDone
@@ -395,11 +476,16 @@ func backupPlan(env Env, o options, _ []string) int {
 	case len(d.Problems) > 0:
 		// Each problem names its own check. Only the plan applies to all.
 		d.Outcome, code = "refused", exitRefused
+		d.Code, d.Phase = "plan_blocked", backup.PhasePlan
 		d.Next = []suggestion{{"Fix each problem as it says, then plan again.", "hive backup plan " + scopeFlags(scope)}}
+		if why := d.Failure; why != nil {
+			d.Code, d.Phase, d.Zone, d.App = why.Code, why.Phase, why.Zone, why.App
+			d.Next = append([]suggestion{inspectFailure(why)}, d.Next...)
+		}
 	case len(d.Stops) > 0:
-		d.Next = []suggestion{{fmt.Sprintf("Copy this data into a new generation. This stops %d app(s) in zone(s) %s until the copy ends.", stoppedApps(d.Stops), stoppedZones(d.Stops)), prepareCommand(d.Plan)}}
+		d.Next = []suggestion{{fmt.Sprintf("Run this plan once. This stops %d app(s) in zone(s) %s until the copy ends.", stoppedApps(d.Stops), stoppedZones(d.Stops)), prepareCommand(d.Plan, "DIR", d.PlanSHA256)}}
 	default:
-		d.Next = []suggestion{{"Archive this data and every running image into a new generation. No app stops.", prepareCommand(d.Plan)}}
+		d.Next = []suggestion{{"Run this plan once to archive the data and images. No app stops.", prepareCommand(d.Plan, "DIR", d.PlanSHA256)}}
 	}
 	if o.json {
 		if document(env, d) != exitDone {
@@ -487,6 +573,9 @@ func writePlan(w io.Writer, d planDocument, scope backup.Scope) {
 	fields := [][2]string{{"config", d.Config}, {"config sha256", d.ConfigSHA256}}
 	if d.ConfigRevision != "" {
 		fields = append(fields, [2]string{"git revision", d.ConfigRevision + look.Muted(w, " (may not include uncommitted edits)")})
+	}
+	if d.PlanSHA256 != "" {
+		fields = append(fields, [2]string{"plan sha256", d.PlanSHA256})
 	}
 	look.Fields(w, fields)
 	if len(d.Apps) > 0 {
@@ -615,11 +704,14 @@ type prepareDocument struct {
 	Config         string       `json:"config"`
 	ConfigSHA256   string       `json:"configSHA256"`
 	ConfigRevision string       `json:"configRevision,omitempty"`
+	// PlanSHA256 is the digest of the plan as it was before the stops.
+	PlanSHA256 string `json:"planSHA256"`
 	// Stops are the zones whose apps were stopped and started again.
-	Stops   []backup.Stop `json:"stops"`
-	Result  backup.Result `json:"result"`
-	Handoff handoff       `json:"handoff"`
-	Next    []suggestion  `json:"next"`
+	Stops   []backup.Stop   `json:"stops"`
+	Timings *backup.Timings `json:"timings"`
+	Result  backup.Result   `json:"result"`
+	Handoff handoff         `json:"handoff"`
+	Next    []suggestion    `json:"next"`
 }
 
 // onlyRestarted reports whether expected is before, except for the new
@@ -645,6 +737,7 @@ func onlyRestarted(before, expected backup.Plan) bool {
 }
 
 func backupPrepare(env Env, o options, _ []string) int {
+	started := time.Now()
 	scope, ok := backupScope(env, o, true)
 	if !ok {
 		return exitUsage
@@ -652,18 +745,27 @@ func backupPrepare(env Env, o options, _ []string) int {
 	if o.output == "" {
 		return usage(env, "hive backup prepare needs --output DIR: a folder you own, outside the config and the app data.")
 	}
+	if slices.Contains(o.given, "--expect-plan-sha256") && !sha256Hex.MatchString(o.expectPlan) {
+		return usage(env, "--expect-plan-sha256 needs the planSHA256 of hive backup plan: 64 lowercase hexadecimal digits.")
+	}
 	f := env.backup.withDefaults()
-	fail := func(err error, next ...suggestion) int {
-		return refuse(env, o, backupRefusal{Scope: &scope, Output: o.output, Error: err.Error(), Next: next})
+	beforeCapture := func(r backupRefusal) int {
+		ms := time.Since(started).Milliseconds()
+		r.Timings = &backup.Timings{PlanMS: ms, TotalMS: ms, Zones: []backup.ZoneTiming{}}
+		r.Scope, r.Output, r.Phase = &scope, o.output, backup.PhasePlan
+		return refuse(env, o, r)
+	}
+	fail := func(code string, err error, next ...suggestion) int {
+		return beforeCapture(backupRefusal{Code: code, Error: err.Error(), Next: next})
 	}
 	output, err := filepath.Abs(o.output)
 	if err != nil {
-		return fail(err)
+		return fail("invalid_output", err)
 	}
 	// Who runs it is checked before anything is asked or read.
 	id, err := ownerProcess(env, f, "backup prepare")
 	if err != nil {
-		return fail(err)
+		return fail("permission_required", err)
 	}
 	c := env.service()
 	if c == nil && !o.json {
@@ -672,25 +774,38 @@ func backupPrepare(env Env, o options, _ []string) int {
 	}
 	ctx, stop := f.signalContext()
 	defer stop()
-	before, err := gatherPlan(ctx, env, f, scope)
+	before, err := gatherReviewed(ctx, env, f, scope)
 	if err != nil {
-		return fail(err, suggestion{"Check that the service runs and the configuration is valid.", "hive status"})
+		return fail("plan_blocked", err, suggestion{"Check that the service runs and the configuration is valid.", "hive status"})
 	}
 	if err := isOwner(id, before.owner, "backup prepare"); err != nil {
-		return fail(err)
+		return fail("permission_required", err)
 	}
 	planCmd := suggestion{"Review the plan and its problems.", "hive backup plan " + scopeFlags(scope)}
 	if len(before.plan.Problems) > 0 {
-		return refuse(env, o, backupRefusal{Scope: &scope, Output: o.output, Error: "The backup plan has problems. Nothing was stopped or copied.",
-			Problems: before.plan.Problems, Next: []suggestion{planCmd}})
+		r := backupRefusal{Code: "plan_blocked", Error: "The backup plan has problems. Nothing was stopped or copied.",
+			Problems: before.plan.Problems, Next: []suggestion{planCmd}}
+		if why := before.plan.Failure; why != nil {
+			r.Code, r.Phase, r.Zone, r.App = why.Code, why.Phase, why.Zone, why.App
+			r.Next = append([]suggestion{inspectFailure(why)}, r.Next...)
+		}
+		return beforeCapture(r)
+	}
+	// Extra to every later comparison: it binds this run to the plan the
+	// user reviewed. The stops it shows may differ, so it comes first.
+	digest := before.plan.SHA256()
+	if o.expectPlan != "" && digest != o.expectPlan {
+		return beforeCapture(backupRefusal{Code: backup.CodePlanChanged,
+			Error: "The backup plan is not the one with the SHA-256 given to --expect-plan-sha256. Configuration, images, containers or storage changed since, or the target differs. Nothing was stopped or copied.",
+			Next:  []suggestion{{"Review the current plan and use its SHA-256.", planCmd.Command}}})
 	}
 	if len(before.plan.Stops) > 0 && !o.allowStop {
-		return refuse(env, o, backupRefusal{Scope: &scope, Output: o.output, Stops: before.plan.Stops,
+		return beforeCapture(backupRefusal{Code: "permission_required", Stops: before.plan.Stops,
 			Error: fmt.Sprintf("This backup stops %d app(s) in zone(s) %s while it copies cold data. Nothing was stopped or copied. Add --allow-stop to allow it.", stoppedApps(before.plan.Stops), stoppedZones(before.plan.Stops)),
-			Next:  []suggestion{{"Allow the stops, once, in the scheduled command.", "hive backup prepare " + scopeFlags(scope) + " --allow-stop --output " + output}, planCmd}})
+			Next:  []suggestion{{"Allow these stops for this run.", prepareCommand(before.plan, output, digest)}, planCmd}})
 	}
 	if output, err = checkOutput(output, before.folder, env.SettingsPath, before.storage); err != nil {
-		return fail(err)
+		return fail("invalid_output", err)
 	}
 	recheck := func(expected backup.Plan) (err error) {
 		// Fail closed, whatever happens here.
@@ -705,14 +820,18 @@ func backupPrepare(env Env, o options, _ []string) int {
 		if !onlyRestarted(before.plan, expected) {
 			return errors.New("The expected plan after the capture differs from the prepared one in more than the restarted apps.")
 		}
-		after, err := gatherPlan(ctx, env, f, scope)
+		after, err := gatherReviewed(ctx, env, f, scope)
 		switch {
 		case err != nil:
-			return fmt.Errorf("Cannot recheck the plan: %w", err)
+			return &backup.Failure{Code: backup.CodeObservationFailed, Phase: "recheck", Cause: fmt.Errorf("Cannot recheck the plan: %w", err)}
+		case after.plan.Failure != nil:
+			why := *after.plan.Failure
+			why.Phase = "recheck"
+			return &why
 		case len(after.plan.Problems) > 0:
 			return fmt.Errorf("The plan has new problems: %s", after.plan.Problems[0])
 		case after.folder != before.folder || after.owner != before.owner || !expected.SameInputs(after.plan):
-			return errors.New("Configuration, images, containers or storage changed during the backup.")
+			return expected.ChangeFailure(after.plan, "recheck", "Configuration, images, containers or storage changed during the backup")
 		}
 		if _, err := checkOutput(output, after.folder, env.SettingsPath, after.storage); err != nil {
 			return err
@@ -722,25 +841,35 @@ func backupPrepare(env Env, o options, _ []string) int {
 		}
 		return nil
 	}
+	planMS := time.Since(started).Milliseconds()
+	var finishProgress func()
 	if !o.json {
 		msg := "No app stops: archiving data and images while apps run. Ctrl-C cancels."
 		if len(before.plan.Stops) > 0 {
-			msg = fmt.Sprintf("Stopping %d app(s) in zone(s) %s while cold data is copied. The service starts them again, also after a failure. Ctrl-C cancels.", stoppedApps(before.plan.Stops), stoppedZones(before.plan.Stops))
+			msg = fmt.Sprintf("Hive will stop %d app(s) in zone(s) %s for the cold copy and request a restart even if the copy fails. Ctrl-C cancels.", stoppedApps(before.plan.Stops), stoppedZones(before.plan.Stops))
 		}
 		fmt.Fprintln(env.Stderr, look.Muted(env.Stderr, look.Prose(env.Stderr, msg, 0)))
+		ctx, finishProgress = prepareProgress(ctx, env.Stderr)
 	}
 	result, err := f.prepare(ctx, before.plan, output, o.allowStop, f.remote(c), recheck)
+	if result.Timings == nil {
+		result.Timings = &backup.Timings{}
+	}
+	result.Timings.PlanMS, result.Timings.TotalMS = planMS, time.Since(started).Milliseconds()
+	if finishProgress != nil {
+		finishProgress()
+	}
 	if err != nil {
-		return refuse(env, o, prepareFailure(ctx, scope, output, result.Directory, len(before.plan.Stops) > 0, err, planCmd))
+		return refuse(env, o, prepareFailure(ctx, scope, output, result, err, planCmd))
 	}
 	result.Artifacts, result.External = nonNil(result.Artifacts), nonNil(result.External)
 	h, err := handoffOf(result, before.plan.Stores)
 	if err != nil {
-		return refuse(env, o, prepareFailure(ctx, scope, output, result.Directory, false, err, planCmd))
+		return refuse(env, o, prepareFailure(ctx, scope, output, result, &backup.Failure{Code: "handoff_failed", Phase: "publish", Cause: err}, planCmd))
 	}
 	d := prepareDocument{Outcome: "prepared", Scope: scope, Config: before.folder, ConfigSHA256: before.plan.ConfigSHA256,
-		ConfigRevision: before.plan.ConfigRevision, Stops: nonNil(before.plan.Stops), Result: result, Handoff: h,
-		Next: []suggestion{{"Check this generation again later, offline.", "hive backup verify --input " + result.Directory}}}
+		ConfigRevision: before.plan.ConfigRevision, PlanSHA256: digest, Stops: nonNil(before.plan.Stops), Timings: result.Timings, Result: result, Handoff: h,
+		Next: []suggestion{{"Check this generation again later, offline.", "hive backup verify --input " + backupPathArg(result.Directory)}}}
 	if o.json {
 		return document(env, d)
 	}
@@ -748,7 +877,7 @@ func backupPrepare(env Env, o options, _ []string) int {
 	summary := "Copy this generation off the host, with the external inputs of the same run."
 	look.Headline(w, "PREPARED", result.Directory, summary)
 	fields := [][2]string{{"scope", scopeName(scope)}, {"generation", result.Generation}, {"manifest sha256", result.ManifestSHA256},
-		{"config sha256", d.ConfigSHA256}}
+		{"config sha256", d.ConfigSHA256}, {"plan sha256", d.PlanSHA256}}
 	if d.ConfigRevision != "" {
 		fields = append(fields, [2]string{"git revision", d.ConfigRevision})
 	}
@@ -758,6 +887,7 @@ func backupPrepare(env Env, o options, _ []string) int {
 		fields = append(fields, [2]string{"stopped", fmt.Sprintf("%d app(s) in zone(s) %s, started again", stoppedApps(d.Stops), stoppedZones(d.Stops))})
 	}
 	look.Fields(w, fields)
+	writeBackupTimings(w, d.Timings)
 	writeExternal(w, h.External)
 	fmt.Fprintln(w, look.Muted(w, look.Prose(w, "Pin this folder, not LATEST, which a later run moves. A restore needs a receipt that names this generation, its manifest SHA-256 and every external input above, once restored.", 0)))
 	printSuggestions(w, d.Next)
@@ -768,8 +898,15 @@ func backupPrepare(env Env, o options, _ []string) int {
 // generations are never touched. A run can still leave a complete
 // generation when only moving LATEST failed: it is named for inspection,
 // never recommended for use, since this run did not succeed.
-func prepareFailure(ctx context.Context, scope backup.Scope, output, directory string, stopped bool, err error, planCmd suggestion) backupRefusal {
-	r := backupRefusal{Outcome: "failed", Scope: &scope, Output: output, Directory: directory, Next: []suggestion{planCmd}}
+func prepareFailure(ctx context.Context, scope backup.Scope, output string, result backup.Result, err error, planCmd suggestion) backupRefusal {
+	directory := result.Directory
+	r := backupRefusal{Outcome: "failed", Scope: &scope, Output: output, Directory: directory, Timings: result.Timings, Next: []suggestion{planCmd}}
+	why, _ := errors.AsType[*backup.Failure](err)
+	if why != nil {
+		r.Code, r.Phase, r.Zone, r.App, r.Artifact = why.Code, why.Phase, why.Zone, why.App, why.Artifact
+	} else if ctx.Err() == nil {
+		r.Code, r.Phase = "capture_failed", "capture"
+	}
 	msg := sentence(err.Error())
 	if ctx.Err() != nil {
 		r.Outcome = "interrupted"
@@ -789,10 +926,18 @@ func prepareFailure(ctx context.Context, scope backup.Scope, output, directory s
 		msg += " Earlier generations are kept."
 	} else {
 		msg += " Earlier generations are kept."
-		r.Next = []suggestion{{"Inspect what this failed run left. It is not a successful backup.", "hive backup verify --input " + directory}, planCmd}
+		r.Next = []suggestion{{"Inspect what this failed run left. It is not a successful backup.", "hive backup verify --input " + backupPathArg(directory)}, planCmd}
 	}
-	if stopped {
+	if why != nil && (why.App != "" || why.Zone != "") {
+		r.Next = append([]suggestion{inspectFailure(why)}, r.Next...)
+	}
+	switch {
+	case r.Timings == nil || r.Timings.Zones == nil:
 		r.Next = append([]suggestion{{"Check that every stopped app runs again.", "hive status"}}, r.Next...)
+	case len(r.Timings.Zones) == 0:
+		if !strings.Contains(strings.ToLower(msg), "nothing was stopped") && !strings.Contains(strings.ToLower(msg), "nothing was copied or stopped") {
+			msg += " Hive did not stop any apps."
+		}
 	}
 	r.Error = msg
 	return r
@@ -837,19 +982,33 @@ type configCheck struct {
 // backupVerify checks a generation on its own: no service, no installed
 // settings, nothing run from the backup or from any configuration. With
 // --config it also compares a config folder, read passively, with the
-// digest the generation records.
+// digest the generation records. With --input - the generation is a tar on
+// standard input, and nothing of it is written.
 func backupVerify(env Env, o options, _ []string) int {
 	if o.input == "" {
-		return usage(env, "hive backup verify needs --input DIR: a generation or the output root of hive backup prepare.")
+		return usage(env, "hive backup verify needs --input DIR for a generation or output root, or --input - for a tar stream.")
 	}
-	input, err := filepath.Abs(o.input)
-	if err != nil {
-		return refuse(env, o, backupRefusal{Input: o.input, Error: err.Error()})
+	if problem := streamProblem(o); problem != "" {
+		return usage(env, problem)
+	}
+	stream := o.input == streamInput
+	input := o.input
+	if !stream {
+		var err error
+		if input, err = filepath.Abs(o.input); err != nil {
+			return refuse(env, o, backupRefusal{Input: o.input, Error: err.Error()})
+		}
 	}
 	f := env.backup.withDefaults()
 	ctx, stop := f.signalContext()
 	defer stop()
-	result, err := f.verify(ctx, input)
+	var result backup.Result
+	var err error
+	if stream {
+		result, err = verifyInput(ctx, env, f, o)
+	} else {
+		result, err = f.verify(ctx, input)
+	}
 	if err != nil {
 		outcome := "failed"
 		if ctx.Err() != nil {
@@ -858,7 +1017,7 @@ func backupVerify(env Env, o options, _ []string) int {
 		return refuse(env, o, backupRefusal{Outcome: outcome, Input: input, Error: err.Error()})
 	}
 	result.Artifacts, result.External = nonNil(result.Artifacts), nonNil(result.External)
-	d := verifyDocument{Outcome: "verified", Input: input, Result: result, ViaLatest: filepath.Clean(result.Directory) != resolveExisting(input)}
+	d := verifyDocument{Outcome: "verified", Input: input, Result: result, ViaLatest: !stream && filepath.Clean(result.Directory) != resolveExisting(input)}
 	if o.config != "" {
 		check, problems, err := compareConfig(o.config, result.ConfigSHA256)
 		if err != nil {
@@ -874,11 +1033,14 @@ func backupVerify(env Env, o options, _ []string) int {
 		return document(env, d)
 	}
 	w := env.Stdout
-	summary := "The manifest and every archive match."
+	title, summary := result.Directory, "The manifest and every archive match."
 	if d.ConfigCheck != nil {
 		summary = "The manifest and every archive match, and so does the config folder."
 	}
-	look.Headline(w, "VERIFIED", result.Directory, summary)
+	if stream {
+		title = "standard input"
+	}
+	look.Headline(w, "VERIFIED", title, summary)
 	fields := [][2]string{{"scope", scopeName(result.Scope)}, {"generation", result.Generation},
 		{"archives", fmt.Sprintf("%d, %d of them images", len(result.Artifacts), countImages(result.Artifacts))},
 		{"files", strconv.Itoa(result.Files)}, {"bytes", strconv.FormatInt(result.Bytes, 10)},
@@ -903,8 +1065,58 @@ func backupVerify(env Env, o options, _ []string) int {
 	if d.ViaLatest {
 		fmt.Fprintln(w, look.Prose(w, "LATEST named this generation when it was read. Other generations of "+input+" were not checked.", 0))
 	}
-	fmt.Fprintln(w, look.Muted(w, look.Prose(w, "Not checked: the external inputs your backup tool holds, secrets and host settings. Nothing ran. Checksums detect damage, not tampering.", 0)))
+	limits := "Not checked: the external inputs your backup tool holds, secrets and host settings. Nothing ran. Checksums detect damage, not tampering."
+	if stream {
+		fmt.Fprintln(w, look.Prose(w, "The manifest has the SHA-256 you expected. Nothing from the stream was saved.", 0))
+		limits = "Not checked: the external inputs your backup tool holds, secrets and host settings. Nothing ran. This result is only as trustworthy as the source of that SHA-256."
+	}
+	fmt.Fprintln(w, look.Muted(w, look.Prose(w, limits, 0)))
 	return exitDone
+}
+
+// verifyInput checks the generation on standard input. The separate
+// manifest, when there is one, is opened before anything of it is read.
+func verifyInput(ctx context.Context, env Env, f backupFuncs, o options) (backup.Result, error) {
+	if env.Stdin == nil {
+		return backup.Result{}, errors.New("There is no standard input to read.")
+	}
+	var manifest io.Reader // stays nil, not a nil *os.File, without one
+	var file *os.File
+	if o.manifest != "" {
+		var err error
+		if file, err = openPlain(o.manifest); err != nil {
+			return backup.Result{}, fmt.Errorf("Cannot read --manifest %s: %w. Save the manifest in a regular file first.", o.manifest, err)
+		}
+		manifest = file
+	}
+	return untilDone(ctx, func() (backup.Result, error) {
+		if file != nil {
+			defer file.Close()
+		}
+		return f.verifyStream(ctx, env.Stdin, manifest, o.expectManifest)
+	})
+}
+
+// openPlain opens a regular file for reading. It never follows a final
+// link, or waits on a pipe or device.
+func openPlain(name string) (*os.File, error) {
+	file, err := os.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		// Only the wording: the open itself refused the link.
+		if info, lerr := os.Lstat(name); lerr == nil && info.Mode()&fs.ModeSymlink != 0 {
+			return nil, errors.New("it is a symbolic link")
+		}
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("it is not a regular file")
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 // checkOutput refuses an output root that overlaps the config, the
@@ -990,6 +1202,9 @@ func compareConfig(folder, recorded string) (*configCheck, []string, error) {
 	check.Match = true
 	return check, nil, nil
 }
+
+// sha256Hex matches the digests printed in the plan and handoff.
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 var gitHash = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 

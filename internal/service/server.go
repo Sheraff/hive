@@ -343,6 +343,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST", wire.Prune, rights.Prune, s.prune)
 	route("POST", wire.BackupCapture, rights.Backup, s.backupCapture)
 	route("POST", wire.BackupRestore, rights.Backup, s.backupRestore)
+	route("GET", wire.RecoveryRelease, rights.Backup, s.recoveryPreview)
 	route("POST", wire.RecoveryRelease, rights.Backup, s.recoveryRelease)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

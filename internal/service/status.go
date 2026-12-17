@@ -31,9 +31,12 @@ const separator = "----hive----"
 
 // Read the unit and container snapshots even when the caller has no
 // use for resource counters. Preserve the final separator in both modes.
-const stateScript = `systemctl --user show --timestamp=unix --property=` + look.UnitProperties + ` -- "$@"
+// The script's exit status says which of the two failed: 1 for the units,
+// 2 for the containers, 3 for both. The counters never change it.
+const stateScript = `failed=0
+systemctl --user show --timestamp=unix --property=` + look.UnitProperties + ` -- "$@" || failed=1
 echo ` + separator + `
-podman ps --all --format json
+podman ps --all --format json || failed=$((failed + 2))
 echo ` + separator + `
 `
 
@@ -49,7 +52,8 @@ const statusScript = `pause=$1; shift
 measure() { podman stats --no-stream --format '` + look.StatsFormat + `' 2>/dev/null; echo ` + separator + `; }
 [ "$pause" = 0 ] || measure
 ` + stateScript + `[ "$pause" = 0 ] || sleep "$pause"
-measure`
+measure
+exit "$failed"`
 
 // detailScript asks a zone what "hive status --app APP" shows on top. Its
 // arguments are the app and the immutable container and image IDs from
@@ -64,7 +68,7 @@ journalctl --user --no-pager --quiet -o json --output-fields=` + look.JournalFie
 func statusCommand(pause string, units []string) []string {
 	script := statusScript
 	if pause == "none" {
-		script = "shift\n" + stateScript
+		script = "shift\n" + stateScript + `exit "$failed"`
 	}
 	return append([]string{"sh", "-c", script, "hive-status", pause}, units...)
 }
@@ -284,7 +288,7 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 		for _, v := range only.Volumes {
 			d.Volumes = append(d.Volumes, look.VolumeOf(&zones[0], only, v))
 		}
-		if sample, ok := l.lastOf(zones[0].Name)[only.Name]; ok {
+		if sample, ok := l.lastOf(zones[0].Name)[only.Name]; ok && app.MemoryBytes != nil {
 			d.MemoryLimit, d.Processes = sample.MemoryLimit, sample.Processes
 		}
 		// What the kernel holds the whole zone to; "max" is no number.
@@ -327,10 +331,27 @@ func (l *looker) zone(ctx context.Context, z *plan.Zone) look.ZoneAnswers {
 	if !first {
 		parts = append([]string{""}, parts...)
 	}
-	if len(parts) < 4 {
-		return look.ZoneAnswers{State: look.ZoneUnknown, Note: fmt.Sprintf("its answer cannot be read (status %d): %s", status, strings.TrimSpace(errOut))}
+	// A sample counts only as a whole: without its units or containers, an
+	// app could look absent when nobody could ask about it.
+	unknown := func(note string) look.ZoneAnswers {
+		l.s.Log.Printf("status of zone %s: %s Exit status %d: %q", z.Name, note, status, short(strings.TrimSpace(errOut), 500))
+		return look.ZoneAnswers{State: look.ZoneUnknown, Note: note}
 	}
-	a := look.ZoneAnswers{State: look.ZoneRunning, Units: look.ParseUnits(parts[1])}
+	if len(parts) < 4 || status < 0 || status > 3 {
+		return unknown("The zone's answer is incomplete.")
+	}
+	observed, ok := readUnits(parts[1], units, status&1 != 0)
+	if !ok {
+		return unknown("systemd did not report the state of every app's unit.")
+	}
+	if status&2 != 0 {
+		return unknown("Podman could not list the containers.")
+	}
+	containers, err := look.ParseContainers(parts[2])
+	if err != nil {
+		return unknown(err.Error())
+	}
+	a := look.ZoneAnswers{State: look.ZoneRunning, Units: observed, Containers: containers}
 	if !l.unmeasured {
 		if first {
 			before = look.ParseSamples(parts[0])
@@ -338,10 +359,24 @@ func (l *looker) zone(ctx context.Context, z *plan.Zone) look.ZoneAnswers {
 		a.Before, a.After = before, look.ParseSamples(parts[3])
 		l.keep(z.Name, a.After)
 	}
-	if a.Containers, err = look.ParseContainers(parts[2]); err != nil {
-		a.State, a.Note = look.ZoneUnknown, err.Error()
-	}
 	return a
+}
+
+// readUnits reads what systemd said about the named units, and reports
+// whether it said enough about each. "systemctl show" can fail because a
+// unit is not installed. Its answer then holds if it names such a unit.
+func readUnits(text string, names []string, failed bool) (units map[string]look.Unit, ok bool) {
+	units = look.ParseUnits(text)
+	absent := false
+	for _, name := range names {
+		u := units[name]
+		if u.Load == "not-found" {
+			absent = true
+		} else if u.Load == "" || u.Active == "" || u.Sub == "" {
+			return nil, false
+		}
+	}
+	return units, !failed || absent
 }
 
 // detail asks a zone for the extra facts shown by "hive status --app APP".
@@ -390,7 +425,9 @@ func (s *Server) noteRecovery(status *look.Status) {
 	case phaseImporting:
 		note = "Recovery is importing. If the import was interrupted, restore again on a fresh target."
 	case phaseReady:
-		note = "Recovery is ready. Check the restored data and keep the host isolated until hive recovery release succeeds."
+		note = "Recovery is ready and no app has started. Check the restored data, then review hive recovery release --dry-run. Keep the host isolated until hive recovery release succeeds."
+	case phaseReleasing:
+		note = "Recovery is releasing. Some apps may have started. Keep the host isolated, fix what failed and run hive recovery release again."
 	case "unknown":
 		note = "Recovery is held but its state cannot be read. Inspect the Hive service log before continuing."
 	default:

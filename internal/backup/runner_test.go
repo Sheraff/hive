@@ -52,7 +52,7 @@ func (f *fixture) Restore(ctx context.Context, req RestoreRequest, src Source) (
 	return f.restore(ctx, req, src)
 }
 
-func (f *fixture) ReleaseRecovery(context.Context) (RecoveryResult, error) {
+func (f *fixture) ReleaseRecovery(context.Context, bool) (RecoveryResult, error) {
 	return RecoveryResult{}, errors.New("not in these tests")
 }
 

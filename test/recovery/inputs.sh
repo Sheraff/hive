@@ -2,7 +2,8 @@
 # Capture two cold points on machine A, discard it, then recover the older
 # point on blank, offline machines: B1 refuses bad inputs and stays held
 # through an interrupted import and a reboot; B2 imports, reboots held,
-# releases, checks the data, rolls back, reboots and captures again.
+# fails one release halfway and retries it, checks the data, rolls back,
+# reboots and captures again.
 # See inputs.md.
 set -euo pipefail
 umask 077

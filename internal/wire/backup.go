@@ -21,8 +21,10 @@ package wire
 // reads to FrameEnd or FrameAbort. A FrameLocal is answered the same way.
 // No error text crosses for an artifact: each end keeps its own.
 //
-// Last, the service sends its result as one JSON document, or
-// FrameRefusal with a sentence, and closes when the command has closed.
+// Last, the service sends its result as one JSON document. A failed
+// capture includes its reason and any observed interruptions in this
+// document. Other refusals use FrameRefusal with a sentence. The
+// service closes when the command has closed.
 //
 // Both ends send FramePing while idle, and give up on a peer that sends
 // nothing, or takes nothing, for BackupStall: a peer that died, or hangs.
@@ -88,7 +90,7 @@ const (
 
 var (
 	ErrProtocol = errors.New("the backup connection did not follow its protocol")
-	ErrStalled  = errors.New("the other end of the backup connection stopped answering")
+	ErrStalled  = errors.New("the backup connection missed its deadline")
 	ErrClosed   = errors.New("the other end closed the backup connection")
 	// ErrAborted: the sender of an artifact failed while sending it.
 	ErrAborted = errors.New("the artifact was abandoned by its sender")
@@ -537,6 +539,9 @@ func (in *Incoming) Close(err error) error {
 		}
 	}
 	if in.err != nil {
+		if errors.Is(err, in.err) {
+			return err
+		}
 		return errors.Join(err, in.err)
 	}
 	if err == nil && in.aborted {

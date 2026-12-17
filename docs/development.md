@@ -132,6 +132,15 @@ go test -tags vm -count=1 -v -run '^(TestDiagnosis|TestLiveStorage)$' ./test/vm
 
 For backup changes, exercise the archive formats, policy, protocol and service before running the [backup and restore drill](../test/recovery/inputs.md) on disposable guests.
 
+The ordinary tests include the [schema 2 compatibility check](../internal/backup/compatibility_test.go).
+It uses a fixed synthetic manifest, receipt and configuration from the
+format in `e95c983`. No images or app data are stored. Keep the fixture
+unchanged when editing Hive. If the check fails, check the
+[stored types](../internal/backup/schema2.go), config digest and store
+IDs before publishing. See the [compatibility commitment](backup.md#compatibility).
+To exercise the CLI with a local Restic dump, run the optional
+[stream test](../test/recovery/stream-verify/README.md#reproduce).
+
 ```sh
 go test ./internal/backup ./internal/portable ./internal/imagearchive ./internal/zonevol \
   ./internal/config ./internal/cli ./internal/wire ./internal/client ./internal/service ./internal/execute

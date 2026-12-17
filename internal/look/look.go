@@ -144,6 +144,13 @@ func (a App) Up() bool {
 	return a.State == Running && a.Container != nil && a.Container.State == "running" && a.Health != "unhealthy"
 }
 
+// Ready reports whether the app is up and settled: Podman confirms its
+// container and image, and its health check, if it has one, has passed. Up
+// also accepts a check that has not passed yet.
+func (a App) Ready() bool {
+	return a.Up() && a.Container.ID != "" && a.ImageID != "" && (a.Health == "" || a.Health == "healthy")
+}
+
 // Sample is what Podman measured of one container at one moment.
 type Sample struct {
 	Name        string
@@ -192,7 +199,7 @@ type AppOf struct {
 
 // Build makes the picture: every zone and app of the config, in the config's
 // order, each with what its zone answered. An app the machine knows nothing
-// about is still there, as missing or stopped.
+// about is still there, as unknown.
 func Build(now time.Time, folder string, zones []ZoneOf, answers map[string]ZoneAnswers) Status {
 	s := Status{Time: now, Config: folder}
 	for _, z := range zones {
@@ -238,10 +245,7 @@ func buildApp(now time.Time, z ZoneOf, of AppOf, a ZoneAnswers) App {
 		app.State = Unknown
 		return app
 	}
-	unit, ok := a.Units[of.Unit]
-	if !ok {
-		unit = Unit{Load: "not-found", Active: "inactive", Sub: "dead"}
-	}
+	unit := a.Units[of.Unit]
 	app.Systemd = unit
 	app.Restarts = unit.Restarts
 	for i := range a.Containers {
@@ -303,6 +307,8 @@ const lostReadyMargin = 5
 func Verdict(now time.Time, start config.Start, u Unit, c *Container) (state string, notes []string) {
 	up := c != nil && c.State == "running"
 	switch {
+	case u == (Unit{}):
+		return Unknown, []string{"systemd did not report its unit."}
 	case u.Load == "not-found":
 		note := "its unit is not installed."
 		if up {

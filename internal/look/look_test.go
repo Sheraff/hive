@@ -86,8 +86,10 @@ func TestParseContainers(t *testing.T) {
 	if got, err := ParseContainers("[]\n"); err != nil || len(got) != 0 {
 		t.Errorf("an empty list gave %v, %v", got, err)
 	}
-	if _, err := ParseContainers("Error: no such thing"); err == nil {
-		t.Error("an answer that is not JSON was read")
+	for _, text := range []string{"", "\n", "null", "{}", "SECRET: no such thing", `[{"Names":["SECRET"]`, `[{"Names":"SECRET"}]`, `[{"Id":"SECRET"}]`, `[{"Names":[""]}]`} {
+		if got, err := ParseContainers(text); err == nil || got != nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("the answer %q gave %v, %v", text, got, err)
+		}
 	}
 	// The health is read from Podman's sentence, whatever stands before.
 	for status, want := range map[string]string{
@@ -379,8 +381,10 @@ func picture(t *testing.T) Status {
 		{Name: "beta", User: "hive-beta", UID: 2001, Apps: []AppOf{{Name: "site", Unit: "site.service", Ports: port(20100)}}},
 		{Name: "gamma", User: "hive-gamma", UID: 2002, Apps: []AppOf{{Name: "later", Unit: "later.service", Ports: port(20200)}}},
 	}
+	units := ParseUnits(sample(t, "units.txt"))
+	units["new.service"] = Unit{Load: "not-found", Active: "inactive", Sub: "dead"}
 	answers := map[string]ZoneAnswers{
-		"alpha": {State: ZoneRunning, Units: ParseUnits(sample(t, "units.txt")), Containers: containers, Before: before, After: after},
+		"alpha": {State: ZoneRunning, Units: units, Containers: containers, Before: before, After: after},
 		"beta":  {State: ZoneStopped, Note: `The user manager user@2001.service is not running.`},
 		"gamma": {State: ZoneMissing},
 	}

@@ -34,6 +34,9 @@ func backupRestore(env Env, o options, _ []string) int {
 	if o.input == "" || o.receipt == "" {
 		return usage(env, "hive backup restore needs --input GENERATION, the generation folder your recovery pinned, and --receipt FILE, its receipt.")
 	}
+	if o.input == streamInput {
+		return usage(env, "hive backup restore cannot read a generation from standard input. Extract it, then name its folder with --input GENERATION.")
+	}
 	f := env.backup.withDefaults()
 	r := backupRefusal{Input: o.input, Receipt: o.receipt}
 	fail := func(err error, next ...suggestion) int {
@@ -76,7 +79,7 @@ func backupRestore(env Env, o options, _ []string) int {
 	stores = nonNil(stores)
 	ctx, stop := f.signalContext()
 	defer stop()
-	dry := "hive backup restore --input " + input + " --receipt " + receipt + " --dry-run"
+	dry := "hive backup restore --input " + backupPathArg(input) + " --receipt " + backupPathArg(receipt) + " --dry-run"
 	result, err := f.restore(ctx, input, receipt, o.dryRun, backup.Local{Stores: stores}, f.remote(c))
 	if err != nil {
 		r.Outcome = "failed"
@@ -92,7 +95,7 @@ func backupRestore(env Env, o options, _ []string) int {
 	}
 	result.Stores, result.Apps = nonNil(result.Stores), nonNil(result.Apps)
 	d := restoreDocument{Outcome: "restored", DryRun: o.dryRun, Input: input, Receipt: receipt, Config: in.model.Folder, Stores: stores, Result: result,
-		Next: []suggestion{{"Allow the apps to start, once you have checked the restored data. Keep the machine isolated.", "hive recovery release"}}}
+		Next: []suggestion{{"Preview the mounts and apps before starting anything. Keep the machine isolated.", "hive recovery release --dry-run"}}}
 	if o.dryRun {
 		d.Outcome = "checked"
 		d.Next = []suggestion{{"Import every store. Apps stay stopped until the release.", strings.TrimSuffix(dry, " --dry-run")}}
@@ -131,6 +134,7 @@ func writeRestore(w io.Writer, d restoreDocument) {
 // releaseDocument reports the end of a recovery hold.
 type releaseDocument struct {
 	Outcome string                `json:"outcome"`
+	DryRun  bool                  `json:"dryRun"`
 	Result  backup.RecoveryResult `json:"result"`
 	Next    []suggestion          `json:"next"`
 }
@@ -169,23 +173,49 @@ func recoveryRelease(env Env, o options, _ []string) int {
 	}
 	ctx, stop := f.signalContext()
 	defer stop()
-	result, err := f.remote(c).ReleaseRecovery(ctx)
+	result, err := f.remote(c).ReleaseRecovery(ctx, o.dryRun)
 	if err != nil {
 		outcome := "failed"
+		if o.dryRun {
+			outcome = "refused"
+		}
 		if ctx.Err() != nil {
 			outcome = "interrupted"
 		}
-		return fail(outcome, errors.New(sentence(err.Error())+" Check the recovery state before trying again."), suggestion{"See what runs now.", "hive status"})
+		msg := sentence(err.Error())
+		if result.Phase == "releasing" {
+			msg += " Some apps may already be running. Keep the host isolated."
+		}
+		return refuse(env, o, backupRefusal{Outcome: outcome, RecoveryPhase: result.Phase, Error: msg + " Check the recovery state before trying again.",
+			Next: []suggestion{{"See what runs now.", "hive status"}}})
 	}
 	result.Stores, result.Apps = nonNil(result.Stores), nonNil(result.Apps)
-	d := releaseDocument{Outcome: "released", Result: result,
-		Next: []suggestion{{"Watch the apps start.", "hive status"}, {"Test the host once they run.", "hive check"}}}
+	d := releaseDocument{Outcome: "released", DryRun: o.dryRun, Result: result,
+		Next: []suggestion{{"Inspect the running apps.", "hive status"}, {"Test the host once they run.", "hive check"}}}
+	if o.dryRun {
+		d.Outcome = "checked"
+		d.Next = []suggestion{{"Release the apps after checking the data and keeping the host isolated.", "hive recovery release"}}
+	}
 	if o.json {
 		return document(env, d)
 	}
 	w := env.Stdout
-	look.Headline(w, "RELEASED", orUnknown(result.Generation), "The recovery hold is over. The apps start with their usual checks.")
+	title, summary := "RELEASED", "Hive confirmed the running images and app health. The recovery hold is over."
+	if o.dryRun {
+		title, summary = "CHECKED", "Nothing was changed. The restored apps remain held."
+		if result.Phase == "releasing" {
+			summary = "Nothing was changed. A previous release began and some apps may already be running."
+		}
+	}
+	look.Headline(w, title, orUnknown(result.Generation), summary)
 	fields := [][2]string{{"manifest sha256", orUnknown(result.ManifestSHA256)}, {"recovery", orUnknown(result.Phase)}}
+	if len(result.Mounts) > 0 {
+		label := "mounted"
+		if o.dryRun {
+			label = "would mount"
+		}
+		fields = append(fields, [2]string{label, strings.Join(result.Mounts, ", ")})
+	}
 	if len(result.Apps) > 0 {
 		fields = append(fields, [2]string{"apps", strings.Join(result.Apps, ", ")})
 	}

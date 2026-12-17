@@ -60,6 +60,7 @@ type operations struct {
 	capture func(context.Context, backup.CaptureRequest, backup.Sink) (backup.CaptureReport, error)
 	restore func(context.Context, backup.RestoreRequest, backup.Source) (backup.RecoveryResult, error)
 	release func(context.Context) (backup.RecoveryResult, error)
+	preview func(context.Context) (backup.RecoveryResult, error)
 }
 
 type transport struct {
@@ -79,6 +80,9 @@ func serveTransport(t *testing.T, ops *operations) *transport {
 	mux.HandleFunc("POST "+wire.BackupCapture, func(w http.ResponseWriter, r *http.Request) { serveCapture(s, w, r, ops.capture) })
 	mux.HandleFunc("POST "+wire.BackupRestore, func(w http.ResponseWriter, r *http.Request) { serveRestore(s, w, r, ops.restore) })
 	mux.HandleFunc("POST "+wire.RecoveryRelease, func(w http.ResponseWriter, r *http.Request) { serveRelease(w, r, ops.release) })
+	if ops.preview != nil {
+		mux.HandleFunc("GET "+wire.RecoveryRelease, func(w http.ResponseWriter, r *http.Request) { serveRelease(w, r, ops.preview) })
+	}
 	socket := filepath.Join(t.TempDir(), "hive.sock")
 	l, err := net.Listen("unix", socket)
 	if err != nil {
@@ -375,6 +379,30 @@ func TestAFailureOfTheOwnersStaysTheOwners(t *testing.T) {
 	}
 }
 
+func TestCaptureFailureIncludesTheObservedInterruptions(t *testing.T) {
+	timings := &backup.Timings{ImagesMS: 103, ImageBytes: 326, Zones: []backup.ZoneTiming{{
+		Zone: "media", Apps: []string{"gallery", "tunes"}, Stop: "confirmed", StopMS: 3, Restart: "pending", StartMS: 201,
+	}}}
+	tr := serveTransport(t, &operations{capture: func(context.Context, backup.CaptureRequest, backup.Sink) (backup.CaptureReport, error) {
+		return backup.CaptureReport{Timings: timings, Restarted: transferPlan().Apps}, &backup.Failure{
+			Code: "restart_pending", Phase: "start", Zone: "media", App: "gallery",
+			Cause: fmt.Errorf("the zone's manager could not be reached"),
+		}
+	}})
+	report, err := tr.client.Capture(t.Context(), backup.CaptureRequest{Plan: transferPlan()}, func(string, func(io.Writer) error) error {
+		t.Fatal("unexpected artifact")
+		return nil
+	})
+	fail, ok := errors.AsType[*backup.Failure](err)
+	if !ok || fail.Code != "restart_pending" || fail.Phase != "start" || fail.Zone != "media" || fail.App != "gallery" ||
+		!strings.Contains(err.Error(), "manager could not be reached") {
+		t.Fatal(fail, err)
+	}
+	if !reflect.DeepEqual(report.Timings, timings) || len(report.Restarted) != 0 {
+		t.Fatal(report)
+	}
+}
+
 // A producer of the service that fails: the owner keeps nothing, and is
 // told why by the service's answer.
 func TestAFailedProducerIsNotKept(t *testing.T) {
@@ -608,15 +636,55 @@ func TestASinkAfterTheSession(t *testing.T) {
 func TestRelease(t *testing.T) {
 	want := backup.RecoveryResult{Phase: "released", Generation: "g1", ManifestSHA256: strings.Repeat("b", 64), Apps: []string{"media/tunes"}}
 	tr := serveTransport(t, &operations{release: func(context.Context) (backup.RecoveryResult, error) { return want, nil }})
-	if got, err := tr.client.ReleaseRecovery(t.Context()); err != nil || !reflect.DeepEqual(got, want) {
+	if got, err := tr.client.ReleaseRecovery(t.Context(), false); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal(got, err)
 	}
 	tr = serveTransport(t, &operations{release: func(context.Context) (backup.RecoveryResult, error) {
 		return backup.RecoveryResult{}, &problem{http.StatusConflict, "No recovery is held."}
 	}})
 	var refused *client.Refused
-	if _, err := tr.client.ReleaseRecovery(t.Context()); !errors.As(err, &refused) || refused.Message != "No recovery is held." {
+	if _, err := tr.client.ReleaseRecovery(t.Context(), false); !errors.As(err, &refused) || refused.Message != "No recovery is held." {
 		t.Fatal(err)
+	}
+}
+
+func TestReleasePreviewHasNoFallbackToRelease(t *testing.T) {
+	ops := &operations{release: func(context.Context) (backup.RecoveryResult, error) {
+		t.Error("preview requested a real release")
+		return backup.RecoveryResult{}, errors.New("unexpected release")
+	}}
+	// A service with no preview must fail without falling back to POST.
+	old := serveTransport(t, ops)
+	if _, err := old.client.ReleaseRecovery(t.Context(), true); err == nil {
+		t.Fatal("preview was accepted on a service without preview support")
+	}
+	for _, phase := range []string{"ready", "releasing", "released", ""} {
+		want := backup.RecoveryResult{Phase: phase, Mounts: []string{"notes/inbox"}, Generation: "g1"}
+		tr := serveTransport(t, &operations{release: ops.release, preview: func(context.Context) (backup.RecoveryResult, error) { return want, nil }})
+		got, err := tr.client.ReleaseRecovery(t.Context(), true)
+		if phase == "ready" || phase == "releasing" {
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal(got, err)
+			}
+		} else if err == nil {
+			t.Errorf("preview accepted phase %q", phase)
+		}
+	}
+}
+
+func TestReleaseFailureReturnsTheRecoveryPhase(t *testing.T) {
+	for _, phase := range []string{"ready", "releasing"} {
+		op := func(context.Context) (backup.RecoveryResult, error) {
+			return backup.RecoveryResult{Phase: phase}, &problem{http.StatusConflict, "a view is missing"}
+		}
+		tr := serveTransport(t, &operations{release: op, preview: op})
+		for _, dryRun := range []bool{false, true} {
+			res, err := tr.client.ReleaseRecovery(t.Context(), dryRun)
+			why, ok := errors.AsType[*client.Refused](err)
+			if !ok || why.Status != http.StatusConflict || why.Message != "a view is missing" || res.Phase != phase {
+				t.Fatal(res, err)
+			}
+		}
 	}
 }
 
@@ -634,8 +702,9 @@ func TestABackupIsTheOwnersAlone(t *testing.T) {
 		sinkCalled := false
 		_, errCapture := c.Capture(t.Context(), plan, func(string, func(io.Writer) error) error { sinkCalled = true; return nil })
 		_, errRestore := c.Restore(t.Context(), backup.RestoreRequest{Manifest: backup.Manifest{Plan: plan.Plan}}, func(string, func(io.Reader) error) error { sinkCalled = true; return nil })
-		_, errRelease := c.ReleaseRecovery(t.Context())
-		for _, err := range []error{errCapture, errRestore, errRelease} {
+		_, errRelease := c.ReleaseRecovery(t.Context(), false)
+		_, errPreview := c.ReleaseRecovery(t.Context(), true)
+		for _, err := range []error{errCapture, errRestore, errRelease, errPreview} {
 			var refused *client.Refused
 			if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || !strings.Contains(refused.Message, "hive refuses") {
 				t.Errorf("ID %d: %v", uid, err)

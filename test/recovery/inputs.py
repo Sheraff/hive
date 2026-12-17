@@ -9,8 +9,9 @@ and an external files folder hold real data while clients keep writing.
 `hive backup prepare --all --allow-stop` captures two points. Machine B
 has no Podman state, another owner UID and no network. It refuses wrong
 inputs, holds every app through an interrupted import and reboots, imports
-the older point with `hive backup restore`, releases only then and proves
-the older point's data, rollback, reboot and a new capture.
+the older point with `hive backup restore`, releases only then, finishes a
+release that failed halfway and proves the older point's data, rollback,
+reboot and a new capture.
 """
 from pathlib import Path
 import hashlib
@@ -20,6 +21,7 @@ import os
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -416,12 +418,12 @@ def status():
     return {(a["zone"], a["name"]): a for z in doc["zones"] for a in z["apps"]}
 
 
-def wait_healthy(timeout=300):
+def wait_healthy(timeout=300, apps=APPS):
     deadline = time.monotonic() + timeout
     while True:
         try:
             st = status()
-            if all(st.get(k, {}).get("state") == "running" and st[k].get("health") == "healthy" for k in APPS):
+            if all(st.get(k, {}).get("state") == "running" and st[k].get("health") == "healthy" for k in apps):
                 return st
         except (RuntimeError, json.JSONDecodeError, KeyError):
             st = None
@@ -1152,8 +1154,68 @@ def restore():
     print("PASS imported the older point; every app stays held")
 
 
+def stores_made():
+    """Each volume with its creation time: a volume made again differs."""
+    return {zone: sorted(run("in-zone", zone, "podman", "volume", "inspect", "--format",
+                             "{{.Name}} {{.CreatedAt}}", *vols, timeout=60).splitlines())
+            for zone, vols in VOLUMES.items()}
+
+
+def held_journal():
+    """The peer's journal while the hold refuses `hive shell`."""
+    return run("in-zone", "books", "podman", "exec", "peer", "cat", "/data/journal", timeout=60)
+
+
+def preview(p1, phase):
+    doc = owner_json("recovery", "release", "--dry-run")
+    r = doc["result"]
+    assert doc["outcome"] == "checked" and doc["dryRun"] is True and r["phase"] == phase, doc
+    assert r["generation"] == p1["generation"] and r["manifestSHA256"] == p1["manifestSHA256"], r
+    assert not r.get("mounts"), r
+    return " ".join(owner("recovery", "release", "--dry-run").split())
+
+
+def partial_release(p1, gen):
+    """One app cannot start: the release fails after the hold has moved to
+    releasing, with the other zone's apps running. Returns what the retry
+    must leave as it is."""
+    marker = Path("/var/lib/hive/restore.json")
+    made = stores_made()
+    assert "The restored apps remain held." in preview(p1, "ready")
+    # Bound and never listening: ntfy cannot publish its port, and whoever
+    # connects is refused at once. The port is free again after the block.
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 20000))
+        p = refused("release while ntfy's port is taken", "recovery", "release", reason="alerts/notify")
+        fault = json.loads(p.stdout)
+        assert fault["outcome"] == "failed" and fault["recoveryPhase"] == "releasing", fault
+        assert run("journalctl", "-b", "-q", "-o", "cat", "-g", "address already in use"), "another fault"
+        held = marker.read_bytes()
+        assert json.loads(held)["phase"] == "releasing"
+        st = wait_healthy(apps=APPS[1:])  # books runs
+        assert st[APPS[0]].get("health") != "healthy", st[APPS[0]]
+        doc = owner_json("status")
+        assert doc["recoveryPhase"] == "releasing", doc
+        assert any("Some apps may have started" in n for n in doc["notes"]), doc["notes"]
+        running = {k: st[k]["container"]["id"] for k in APPS[1:]}
+        text = preview(p1, "releasing")
+        assert "some apps may already be running" in text and "remain held" not in text, text
+        for args in (("apply", "--all"), ("restart", "--app", "peer"), ("release", "rollback", "--app", "peer")):
+            msg = " ".join(run(*HIVE, *args, ok=False).split())
+            assert "Recovery is held" in msg, (args, msg)
+            print(f"refused {' '.join(args)} during a partial release: {msg[:120]}")
+        refused("an import over a partial release", *restore_args(gen, RECEIPTS / "good.json", False))
+        st = status()
+        assert {k: st[k]["container"]["id"] for k in running} == running, (running, st)
+        assert marker.read_bytes() == held and stores_made() == made
+        lines = held_journal()
+    print("partial release: books runs, notify does not, ordinary changes stay blocked")
+    return made, running, lines
+
+
 def held_reboot():
-    """Still held after a reboot; release, then the older point's data."""
+    """Still held after a reboot; a release that fails halfway, its retry,
+    then the older point's data."""
     guard(False)
     step("held-reboot", "restore")
     booted()
@@ -1163,12 +1225,18 @@ def held_reboot():
     assert owner_json("status")["recoveryPhase"] == "ready"
     e = load_expect()
     p1 = e["p1"]
+    made, running, lines = partial_release(p1, RESTORE / p1["generation"])
     doc = owner_json("recovery", "release")
     assert doc["outcome"] == "released" and doc["result"]["generation"] == p1["generation"], doc
     assert doc["result"]["phase"] == "released", doc["result"]
     assert "recoveryPhase" not in owner_json("status")
     st = wait_healthy()
     ntfy_wait()
+    # The retry went on from there: the same volumes, the apps that ran
+    # still run, and the peer only appended to its journal.
+    assert stores_made() == made and {k: containers(st)[k] for k in running} == running, (made, running, st)
+    assert shell("peer", "cat", "/data/journal").startswith(lines + "\n")
+    print("retried release: notify started, books kept its containers, every volume is the restored one")
     check_point(e, st)
     # New writes, then roll the peer back to its previous release offline.
     send("restored-text")
@@ -1184,7 +1252,7 @@ def held_reboot():
     assert journal()[-1][1] == "v1"
     print("rolled back the peer offline to", st[("books", "peer")]["imageId"][:12])
     done("held-reboot")
-    print("PASS released only after the import; older point, new writes and rollback")
+    print("PASS released only after the import, through a failed release; older point, new writes and rollback")
 
 
 def check_point(e, st):

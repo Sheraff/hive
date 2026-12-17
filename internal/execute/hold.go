@@ -74,8 +74,10 @@ func emptyRecoveryTarget(homes, quadlets, views string) error {
 
 // RecoveryHold persists across service restarts and reboots. During import
 // there are no installed app units. Only an explicit release of a ready
-// generation can install them. Losing an import never grants permission to
-// start with whatever happened to make it to disk.
+// generation can install them, and it records that it began (releasing)
+// before it does: a ready machine has never started an app. Losing an
+// import never grants permission to start with whatever happened to make it
+// to disk.
 type RecoveryHold struct {
 	// Path is set by tests. A service request never supplies a path.
 	Path string
@@ -152,7 +154,7 @@ func (st RecoveryState) check() error {
 		if st.ManifestSHA256 == "" && st.Manifest.Schema == 0 {
 			return nil
 		}
-	case "ready":
+	case "ready", "releasing":
 		if sum, err := backup.ManifestSum(st.Manifest); err == nil && sum == st.ManifestSHA256 {
 			if st.Manifest.Plan.Scope == (backup.Scope{}) {
 				return backup.ValidateManifest(st.Manifest)
@@ -177,8 +179,14 @@ func (h RecoveryHold) Ready(m backup.Manifest, sum string) error {
 	return h.transition("importing", RecoveryState{Phase: "ready", Manifest: m, ManifestSHA256: sum})
 }
 
+// Releasing must be durable before the first app can be installed or
+// started. A release that fails later stays here, and goes on from here.
+func (h RecoveryHold) Releasing(m backup.Manifest, sum string) error {
+	return h.transition("ready", RecoveryState{Phase: "releasing", Manifest: m, ManifestSHA256: sum})
+}
+
 func (h RecoveryHold) Clear() error {
-	return h.transition("ready", RecoveryState{})
+	return h.transition("releasing", RecoveryState{})
 }
 
 func (h RecoveryHold) transition(from string, next RecoveryState) error {
@@ -225,6 +233,9 @@ func (h RecoveryHold) transition(from string, next RecoveryState) error {
 			return nil // setup was interrupted before any import
 		}
 		return fmt.Errorf("cannot change the recovery hold from %q to %q", st.Phase, next.Phase)
+	}
+	if next.Phase == "releasing" && next.ManifestSHA256 != st.ManifestSHA256 {
+		return errors.New("the recovery hold is ready for another generation")
 	}
 	if next.Phase == "" {
 		if err := os.Remove(h.path()); err != nil {

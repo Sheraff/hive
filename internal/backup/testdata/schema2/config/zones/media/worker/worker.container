@@ -1,0 +1,3 @@
+[Container]
+Image=registry.example/team/worker@sha256:d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3
+Volume=/srv/cache:/cache

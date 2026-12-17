@@ -123,6 +123,14 @@ func TestFolderNeedFailures(t *testing.T) {
 	}
 }
 
+func available(dir string) int64 {
+	_, free, _, err := fileSystem(dir)
+	if err != nil {
+		panic(err)
+	}
+	return free
+}
+
 func TestPrepareReservesTheSharedFolders(t *testing.T) {
 	f := newFixture(t)
 	root := privateDir(t)

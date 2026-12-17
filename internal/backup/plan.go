@@ -25,6 +25,9 @@ type problem struct {
 	zone string
 	apps []string
 	text string
+	// failure classifies a problem with the observed state of an app or
+	// zone, and is nil for any other.
+	failure *Failure
 }
 
 type builder struct {
@@ -32,6 +35,9 @@ type builder struct {
 	scope    Scope
 	problems []problem
 	mounts   []Mount
+	// unready says, by zone/app, why a running app is not fit to be
+	// interrupted.
+	unready map[string]problem
 }
 
 // Build classifies the storage of the whole host from local facts only and
@@ -44,12 +50,12 @@ func Build(cfg *config.Config, declared look.Storage, live look.LiveStorage, sta
 		p.Problems = append(p.Problems, "No valid configuration. Fix the problems that hive validate reports, then plan again.")
 		return p
 	}
-	b := &builder{cfg: cfg, scope: scope}
+	b := &builder{cfg: cfg, scope: scope, unready: map[string]problem{}}
 	p.ConfigSHA256 = cfg.BackupDigest()
 	b.checkScope()
 	b.collectMounts(declared, false)
 	b.checkPolicies()
-	b.checkVolumes(live)
+	b.checkVolumes(live, status)
 	b.checkViews(live)
 	b.checkNesting()
 	apps := b.apps(status)
@@ -72,22 +78,57 @@ func Build(cfg *config.Config, declared look.Storage, live look.LiveStorage, sta
 	for _, id := range slices.Sorted(maps.Keys(linked)) {
 		p.Stores = append(p.Stores, stores[id])
 	}
-	var late []string
-	p.Stops, late = b.stops(p.Mounts, apps)
+	stops, late := b.stops(p.Mounts, apps)
+	p.Stops = stops
 	seen := map[string]bool{}
-	for _, pr := range b.problems {
-		if b.relevant(pr) && !seen[pr.text] {
+	for _, pr := range append(slices.DeleteFunc(b.problems, func(pr problem) bool { return !b.relevant(pr) }), late...) {
+		if !seen[pr.text] {
 			seen[pr.text] = true
 			p.Problems = append(p.Problems, pr.text)
 		}
-	}
-	for _, text := range late {
-		if !seen[text] {
-			seen[text] = true
-			p.Problems = append(p.Problems, text)
+		// The first fact wins over any state that could not be read.
+		if pr.failure != nil && (p.Failure == nil || p.Inconclusive() && pr.failure.Code != CodeObservationFailed) {
+			p.Failure = pr.failure
 		}
 	}
 	return p
+}
+
+// observed is a problem with the state of a zone, or of one app of it.
+func observed(code, zone, app, format string, args ...any) problem {
+	pr := problem{zone: zone, text: fmt.Sprintf(format, args...)}
+	if app != "" {
+		pr.apps, pr.text = []string{app}, zone+"/"+app+": "+pr.text
+	}
+	pr.failure = &Failure{Code: code, Phase: PhasePlan, Zone: zone, App: app, Cause: errors.New(pr.text)}
+	return pr
+}
+
+// unsettledCode classifies an app by a state that lacks something.
+func unsettledCode(state string) string {
+	switch state {
+	case look.Starting:
+		return CodeAppStarting
+	case look.Running, look.Unknown:
+		// It counts as running, or as nothing: what is missing is the
+		// confirmation.
+		return CodeObservationFailed
+	}
+	return CodeAppNotRunning
+}
+
+// unreadiness says why a running app is not look.App.Ready: its problem is
+// reported only if a capture would interrupt it.
+func unreadiness(zone string, s look.App) (problem, bool) {
+	switch {
+	case s.State != look.Running || s.Ready():
+		return problem{}, false
+	case s.Health == "unhealthy":
+		return observed(CodeAppUnhealthy, zone, s.Name, "its health check fails. Hive stops only healthy apps, since it must confirm that they come back. Check hive status --app %s, then plan again.", s.Name), true
+	case s.Health == "starting":
+		return observed(CodeAppStarting, zone, s.Name, "its health check has not passed yet. Back up once it is healthy. Check hive status --app %s, then plan again.", s.Name), true
+	}
+	return observed(CodeObservationFailed, zone, s.Name, "Podman did not confirm its running container, image and health. Check hive status --app %s, then plan again.", s.Name), true
 }
 
 func (b *builder) selected(zone, app string) bool {
@@ -468,7 +509,7 @@ func (b *builder) app(zone, name string) *config.App {
 	return &z.Apps[i]
 }
 
-func (b *builder) checkVolumes(live look.LiveStorage) {
+func (b *builder) checkVolumes(live look.LiveStorage, status look.Status) {
 	if live.App != "" || live.Zone != "" {
 		b.hostProblem("The live storage inventory is filtered. Plan from the inventory of the whole host.")
 	}
@@ -490,7 +531,15 @@ func (b *builder) checkVolumes(live look.LiveStorage) {
 			continue
 		}
 		if lz.Problem != "" {
-			b.zoneProblem(z.Name, appNames(z), "No complete storage inventory for zone %s: %s", z.Name, strings.TrimSpace(lz.Problem))
+			pr := observed(CodeObservationFailed, z.Name, "", "No complete storage inventory for zone %s: %s", z.Name, strings.TrimSpace(lz.Problem))
+			pr.apps = appNames(z)
+			// A zone known to be down has no inventory to read.
+			if slices.ContainsFunc(status.Zones, func(s look.Zone) bool {
+				return s.Name == z.Name && (s.State == look.ZoneStopped || s.State == look.ZoneMissing)
+			}) {
+				pr.failure = nil
+			}
+			b.problems = append(b.problems, pr)
 			continue
 		}
 		claimed := map[string]bool{}
@@ -711,6 +760,10 @@ func (b *builder) apps(status look.Status) []App {
 			case look.ZoneRunning:
 			case look.ZoneMissing:
 				b.zoneProblem(z.Name, all, "Zone %s is not installed. %s", z.Name, look.MissingZoneAdvice(z.Name).Inline())
+			case look.ZoneUnknown:
+				pr := observed(CodeObservationFailed, z.Name, "", "Zone %s is %s. Check hive status --zone %s.", z.Name, sz.State, z.Name)
+				pr.apps = all
+				b.problems = append(b.problems, pr)
 			default:
 				b.zoneProblem(z.Name, all, "Zone %s is %s. Check hive status --zone %s.", z.Name, sz.State, z.Name)
 			}
@@ -782,17 +835,20 @@ func (b *builder) status(r *App, s look.App) {
 			b.appProblem(r.Zone, r.Name, "%s Back up after the release settles. Check hive release status --app %s.", rel.Description(), r.Name)
 		}
 	}
+	if pr, ok := unreadiness(r.Zone, s); ok {
+		b.unready[r.Zone+"/"+r.Name] = pr
+	}
 	switch {
 	case s.Quadlet != look.QuadletMatching:
 		b.appProblem(r.Zone, r.Name, "the installed .container file is %s. Preview with hive apply --app %s --dry-run.", cmp.Or(s.Quadlet, "unverified"), r.Name)
 	case r.ContainerID == "":
-		b.appProblem(r.Zone, r.Name, "has no container. Start it with hive apply --app %s, then plan again.", r.Name)
+		b.problems = append(b.problems, observed(unsettledCode(s.State), r.Zone, r.Name, "has no container. Start it with hive apply --app %s, then plan again.", r.Name))
 	case r.ImageID == "":
-		b.appProblem(r.Zone, r.Name, "the image of its container is unknown, so a restore could not use the same one. Check hive status --app %s, then plan again.", r.Name)
+		b.problems = append(b.problems, observed(CodeObservationFailed, r.Zone, r.Name, "the image of its container is unknown, so a restore could not use the same one. Check hive status --app %s, then plan again.", r.Name))
 	case (s.State == look.Stopped || s.State == look.Failed) && !CleanStop(s) && slices.ContainsFunc(b.mounts, func(m Mount) bool {
 		return m.Zone == r.Zone && m.App == r.Name && m.Policy == PolicyCold
 	}):
-		b.appProblem(r.Zone, r.Name, "a cold copy needs a clean stop. Check hive status --app %s and bring it back up before backing up.", r.Name)
+		b.problems = append(b.problems, observed(CodeAppNotRunning, r.Zone, r.Name, "a cold copy needs a clean stop. Check hive status --app %s and bring it back up before backing up.", r.Name))
 	}
 }
 
@@ -894,37 +950,48 @@ func active(a App) bool { return a.State == look.Running }
 // stops lists the zones that a capture of mounts stops: each zone where an
 // app mounts a cold store, with every active app of the zone. apps are the
 // apps of the whole host, since a scoped plan stops apps out of its scope
-// too: that is refused. The problems returned concern the selection only.
-func (b *builder) stops(mounts []Mount, apps []App) ([]Stop, []string) {
+// too: that is refused. So is an app to stop that is not ready: it would
+// fail the capture after its slow exports. The problems returned concern
+// the selection only.
+func (b *builder) stops(mounts []Mount, apps []App) ([]Stop, []problem) {
 	cold := map[string]bool{}
 	for _, m := range mounts {
 		if m.App != "" && m.Policy == PolicyCold {
 			cold[m.Zone] = true
 		}
 	}
-	out, problems := []Stop{}, []string{}
+	out, problems := []Stop{}, []problem{}
 	for _, zone := range slices.Sorted(maps.Keys(cold)) {
 		names, unsettled := []string{}, []string{}
+		var failures []*Failure
 		for _, a := range apps {
 			switch {
 			case a.Zone != zone:
 			case active(a):
 				names = append(names, a.Name)
+				if pr, ok := b.unready[zone+"/"+a.Name]; ok {
+					problems = append(problems, pr)
+				}
 			case a.State != "" && a.State != look.Stopped && a.State != look.Failed && a.State != look.Missing:
 				unsettled = append(unsettled, a.Name+" is "+a.State)
+				failures = append(failures, &Failure{Code: unsettledCode(a.State), Phase: PhasePlan, Zone: zone, App: a.Name})
 			}
 		}
 		slices.Sort(names)
 		if len(unsettled) > 0 {
-			problems = append(problems, fmt.Sprintf("A cold copy stops zone %s, but %s. Back up once it settles. Check hive status --zone %s.",
-				zone, strings.Join(unsettled, ", "), zone))
+			text := fmt.Sprintf("A cold copy stops zone %s, but %s. Back up once it settles. Check hive status --zone %s.",
+				zone, strings.Join(unsettled, ", "), zone)
+			for _, f := range failures {
+				f.Cause = errors.New(text)
+				problems = append(problems, problem{text: text, failure: f})
+			}
 		}
 		if len(names) == 0 {
 			continue
 		}
 		if b.scope.App != "" && !slices.Equal(names, []string{b.scope.App}) {
-			problems = append(problems, fmt.Sprintf("%s/%s: a cold copy of its data stops every active app of zone %s (%s). Use --zone %s to back them up together.",
-				zone, b.scope.App, zone, strings.Join(names, ", "), zone))
+			problems = append(problems, problem{text: fmt.Sprintf("%s/%s: a cold copy of its data stops every active app of zone %s (%s). Use --zone %s to back them up together.",
+				zone, b.scope.App, zone, strings.Join(names, ", "), zone)})
 		}
 		out = append(out, Stop{Zone: zone, Apps: names})
 	}

@@ -193,7 +193,7 @@ func (r Real) Do(c diff.Change) error {
 	case diff.RemoveSecret:
 		return removeSecret(c.Zone, c.Secret.Name)
 	case diff.MountFolder:
-		return mountFolder(c.Folder)
+		return mountFolder(c.Folder, c.Creates)
 	case diff.UnmountFolder:
 		return unmountFolder(c.Unit, c.Path)
 	case diff.RemoveFolder:

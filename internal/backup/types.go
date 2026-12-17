@@ -8,6 +8,8 @@ package backup
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 
 	"github.com/Sheraff/hive/internal/config"
@@ -62,6 +64,33 @@ type Plan struct {
 	// stops together and starts again.
 	Stops    []Stop   `json:"stops"`
 	Problems []string `json:"problems"`
+	// Failure names the app or zone whose observed state blocks the plan,
+	// when Problems has such a reason. It adds no refusal of its own, is
+	// never serialized, and takes no part in SameInputs or SHA256.
+	Failure *Failure `json:"-"`
+}
+
+// PhasePlan is the phase of every failure found before any export.
+const PhasePlan = "plan"
+
+// The codes of a Failure found while planning. The first three say what
+// was observed; CodeObservationFailed says that the state could not be
+// read, so another look may settle it.
+const (
+	CodeAppUnhealthy      = "app_unhealthy"
+	CodeAppStarting       = "app_starting"
+	CodeAppNotRunning     = "app_not_running"
+	CodeObservationFailed = "observation_failed"
+	// CodePlanChanged: the plan is not the one the caller reviewed.
+	CodePlanChanged = "plan_changed"
+)
+
+// Inconclusive reports whether the plan is blocked by a state that could
+// not be read, with no app observed to be down. Reading every input again
+// once may then give a plan. Any other refusal is a fact: retrying it only
+// hides it.
+func (p Plan) Inconclusive() bool {
+	return p.Failure != nil && p.Failure.Code == CodeObservationFailed
 }
 
 // App records the identity a restore needs to rebuild the same app, and
@@ -176,4 +205,40 @@ func (p Plan) SameInputs(other Plan) bool {
 	a, errA := json.Marshal(p)
 	b, errB := json.Marshal(other)
 	return errA == nil && errB == nil && bytes.Equal(a, b)
+}
+
+// SHA256 identifies what an approval of the plan covers, in lowercase hex:
+// everything that SameInputs compares, except ConfigRevision, which only
+// names a commit (ConfigSHA256 covers the content). An absent list counts
+// as an empty one. A plan with problems cannot be approved and has no
+// digest: "".
+func (p Plan) SHA256() string {
+	if len(p.Problems) > 0 || p.Failure != nil {
+		return ""
+	}
+	stops := make([]Stop, len(p.Stops))
+	for i, s := range p.Stops {
+		stops[i] = Stop{Zone: s.Zone, Apps: list(s.Apps)}
+	}
+	data, err := json.Marshal(struct {
+		Kind         string  `json:"kind"`
+		Scope        Scope   `json:"scope"`
+		ConfigSHA256 string  `json:"configSHA256"`
+		Apps         []App   `json:"apps"`
+		Mounts       []Mount `json:"mounts"`
+		Stores       []Store `json:"stores"`
+		Stops        []Stop  `json:"stops"`
+	}{"hive-backup-plan-1", p.Scope, p.ConfigSHA256, list(p.Apps), list(p.Mounts), list(p.Stores), stops})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func list[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
 }

@@ -106,6 +106,7 @@ const callersTerminal = "internal/client/terminal.go"
 const (
 	backupPackage  = "github.com/Sheraff/hive/internal/backup"
 	backupCommand  = "internal/cli/backup.go"
+	backupReport   = "internal/cli/backup_report.go"
 	backupRunner   = "internal/backup/runner.go"
 	backupRestore  = "internal/backup/restore.go"
 	cliRestore     = "internal/cli/backup_restore.go"
@@ -144,7 +145,7 @@ var allowed = map[string][]string{
 	"crypto/tls":            {"internal/probe/"},
 	"net/http":              {"internal/service/", "internal/client/"},
 	backupPackage: {
-		"internal/backup/", backupCommand, cliRestore, "internal/client/backup.go",
+		"internal/backup/", backupCommand, backupReport, cliRestore, "internal/client/backup.go",
 		"internal/service/backup_transport.go", "internal/service/backup_capture.go", "internal/service/backup_capture_live.go",
 		"internal/service/backup_restore.go", "internal/service/backup_image.go",
 	},
@@ -359,7 +360,7 @@ func TestOnlyTheOwnersCommandBacksUp(t *testing.T) {
 			}
 		}
 		passive := (strings.HasPrefix(path, "internal/backup/") || strings.HasPrefix(path, "internal/portable/") ||
-			strings.HasPrefix(path, "internal/imagearchive/") || path == backupCommand || path == cliRestore) &&
+			strings.HasPrefix(path, "internal/imagearchive/") || path == backupCommand || path == backupReport || path == cliRestore) &&
 			path != backupRunner && path != backupRestore && path != portableImport
 		ast.Inspect(file, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok && passive {

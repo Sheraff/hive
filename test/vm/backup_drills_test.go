@@ -153,7 +153,8 @@ func drillSpace(t *testing.T, m *machine) {
 	// Not enough room: refused before anything stops.
 	bulkStart := m.started(t, "drill", "bulk")
 	m.must(t, "fallocate -l "+itoa(free()-(32<<20))+" "+drillFS+"/filler")
-	m.backupCmd(t, whenIdle("hive backup prepare "+drillScope+" --output "+drillOut+" --json"), refused, "Nothing was copied or stopped")
+	m.backupCmd(t, whenIdle("hive backup prepare "+drillScope+" --output "+drillOut+" --json"), refused,
+		"Nothing was copied or stopped", `"code": "insufficient_space"`, `"phase": "preflight"`, `"zones": []`)
 	if m.started(t, "drill", "bulk") != bulkStart {
 		t.Error("a capture without room stopped the zone")
 	}
@@ -164,7 +165,8 @@ func drillSpace(t *testing.T, m *machine) {
 	pid := m.holdCapture(t, drillScope)
 	m.must(t, "fallocate -l $(( $(df --output=avail -B1 "+drillFS+" | tail -1) - 4096 )) "+drillFS+"/filler")
 	out := m.resume(t, pid)
-	testkit.Wants(t, "a full disk", out, "no space left on device")
+	testkit.Wants(t, "a full disk", out, "no space left on device", `"code": "insufficient_space"`, `"phase": "copy"`,
+		`"artifact": "drill/volume/bulk-data"`, `"stop": "confirmed"`, `"restart": "confirmed"`)
 	wantsNot(t, "a full disk", out, "exit=0")
 	m.must(t, "rm "+drillFS+"/filler")
 	drillKept(t, m, "a full disk", published, site, false)
@@ -231,7 +233,7 @@ func drillStall(t *testing.T, m *machine) {
 	}
 	testkit.Wants(t, "the service's log", m.must(t, "journalctl -u hive.service --since=-5min --no-pager -o cat | grep 'backup capture' || true"), "bulk in zone drill run again")
 	out := m.resume(t, pid)
-	testkit.Wants(t, "a stalled client", out, "stalled transfer")
+	testkit.Wants(t, "a stalled client", out, "stalled transfer", `"zones": null`, "hive status")
 	wantsNot(t, "a stalled client", out, "exit=0", "exit=none", `"directory"`)
 	drillKept(t, m, "a stalled client", published, site, false)
 }
@@ -330,7 +332,7 @@ test "$(in-zone drill systemctl --user show -P RefuseManualStop bulk.service)" =
 	before := m.started(t, "drill", "bulk")
 	began := time.Now()
 	out := m.backupCmd(t, whenIdle("hive backup prepare "+drillScope+" --output "+drillOut+" --json"), refused,
-		"did not stop", "Nothing was copied")
+		"did not stop", "Nothing was copied", `"code": "stop_failed"`, `"stop": "unconfirmed"`, `"restart": "confirmed"`)
 	if m.started(t, "drill", "bulk") != before {
 		t.Error("bulk was restarted though its stop was refused")
 	}
@@ -366,7 +368,8 @@ done
 echo "port `+strconv.Itoa(bulkPort)+` was never free"; exit 1`)
 	defer m.sh("pkill -f 'time.sleep.1800'")
 	out := m.resume(t, pid)
-	testkit.Wants(t, "a blocked restart", out, "RESTART FAILED", "bulk")
+	testkit.Wants(t, "a blocked restart", out, "RESTART FAILED", "bulk", `"code": "restart_failed"`,
+		`"stop": "confirmed"`, `"restart": "failed"`)
 	wantsNot(t, "a blocked restart", out, "exit=0", "exit=none", `"directory"`)
 	if state := m.must(t, "in-zone drill systemctl --user is-active bulk.service || true"); state == "active" {
 		t.Errorf("bulk is %s while its port is taken", state)

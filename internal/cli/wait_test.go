@@ -41,7 +41,7 @@ func TestWaitInputs(t *testing.T) {
 }
 
 func TestWaitZoneNeedsOneHealthySample(t *testing.T) {
-	first := look.App{Name: "web", State: look.Running, Quadlet: look.QuadletMatching, ImageID: "image", Container: &look.Container{State: "running"}}
+	first := look.App{Name: "web", State: look.Running, Quadlet: look.QuadletMatching, ImageID: "image", Container: &look.Container{ID: "container", State: "running"}}
 	second := first
 	second.Name = "worker"
 	old := look.App{Name: "removed", Quadlet: look.QuadletInstalled, State: look.Failed}
@@ -75,6 +75,7 @@ func TestWaitZoneReadiness(t *testing.T) {
 		{"recovery", func(a *look.App) { a.Release = &look.Release{RecoveryRequired: true} }, false},
 		{"mismatch", func(a *look.App) { a.Release = &look.Release{Problem: "observed image differs"} }, false},
 		{"missing image", func(a *look.App) { a.ImageID = "" }, false},
+		{"container without ID", func(a *look.App) { a.Container.ID = "" }, false},
 		{"unconfirmed container", func(a *look.App) { a.Container = nil }, false},
 		{"changed file", func(a *look.App) { a.Quadlet = look.QuadletChanged }, false},
 		{"unknown file", func(a *look.App) { a.Quadlet = look.QuadletUnverified }, false},
@@ -86,7 +87,7 @@ func TestWaitZoneReadiness(t *testing.T) {
 		{"member", func(a *look.App) { a.Network = "zone.network"; a.Container.Networks = []string{"systemd-zone"} }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a := look.App{State: look.Running, Quadlet: look.QuadletMatching, ImageID: "image", Container: &look.Container{State: "running"}}
+			a := look.App{State: look.Running, Quadlet: look.QuadletMatching, ImageID: "image", Container: &look.Container{ID: "container", State: "running"}}
 			tc.change(&a)
 			if problem := readinessProblem(a); (problem == "") != tc.ready {
 				t.Fatal(a, problem)

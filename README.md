@@ -120,8 +120,10 @@ and images into one verified generation. Hive stops one zone at a time
 while copying its cold data. Classify shared folders, bind mounts and
 exceptions to the default. Your backup system copies the generation,
 the host paths it names and the secrets off the host.
+For independent readback, [verify a folder or a tar stream](docs/backup.md#verify).
 [`hive backup restore`](docs/backup.md#restore) rebuilds a new, isolated
-machine from one generation.
+machine from one generation. Check what Hive would mount and start with
+`hive recovery release --dry-run` before releasing the apps.
 
 **Upgrading an existing host?** [Update calling scripts](docs/cli.md#upgrading-scripts)
 and [enroll each tagged app](docs/recovery.md#enable-it).

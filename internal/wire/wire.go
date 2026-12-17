@@ -26,6 +26,7 @@
 //	POST /v1/prune    ?zone=...                   a stream
 //	POST /v2/backup/capture                      101, then a backup session (owner alone, backup.go)
 //	POST /v2/backup/restore                      101, then a backup session (owner alone)
+//	GET  /v2/recovery/release                    preview only, backup.RecoveryResult (owner alone)
 //	POST /v2/recovery/release                    backup.RecoveryResult (owner alone)
 //
 // "arg" is one word of the command of a shell, and "zone" one zone to
@@ -102,6 +103,8 @@ func TextOperation(path string, q url.Values) bool {
 // Error is the body of an answer that is not a success.
 type Error struct {
 	Error string `json:"error"`
+	// A refused recovery release can have started applications already.
+	RecoveryPhase string `json:"recoveryPhase,omitempty"`
 }
 
 // Event is one line of a stream: something the command printed, or, last,

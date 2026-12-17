@@ -218,10 +218,10 @@ func readinessProblem(a look.App) string {
 		return a.Release.Description()
 	case a.State != look.Running:
 		return "The app is " + a.State + "."
-	case a.Container == nil || a.Container.State != "running" || a.ImageID == "":
-		return "Podman did not confirm a running image."
 	case a.Health != "" && a.Health != "healthy":
 		return "Container health is " + a.Health + "."
+	case !a.Ready():
+		return "Podman did not confirm a running image."
 	}
 	networks := a.Container.Networks
 	switch a.Network {

@@ -36,7 +36,7 @@ type Env struct {
 	command        string // Resolved public command, for precise usage advice.
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string // Optional terminal hints. Nil means plain output.
-	// Stdin is where "hive prune" reads the name it asks for.
+	// Stdin supplies the prune confirmation or a backup tar for verification.
 	Stdin io.Reader
 	// SettingsPath is the program's settings file.
 	SettingsPath string
@@ -135,6 +135,11 @@ type options struct {
 	revision, timeout, digest, releaseDigest string
 	path, expect                             string
 	output, input, receipt                   string
+	// expectPlan is the planSHA256 that "hive backup prepare" must find.
+	expectPlan string
+	// manifest and expectManifest are the separate manifest, and the
+	// SHA-256 of the manifest, for "hive backup verify --input -".
+	manifest, expectManifest string
 	// allowStop lets "hive backup prepare" stop the apps of a zone while
 	// it copies cold data.
 	allowStop bool
@@ -191,11 +196,11 @@ var commands = map[string]command{
 	"version":          {version, helpVersion, []string{"--service", "--json"}},
 	"backup":           {nil, helpBackup, nil},
 	"backup plan":      {backupPlan, helpBackupPlan, []string{"--app", "--zone", "--all", "--json"}},
-	"backup prepare":   {backupPrepare, helpBackupPrepare, []string{"--app", "--zone", "--all", "--allow-stop", "--output", "--json"}},
-	"backup verify":    {backupVerify, helpBackupVerify, []string{"--input", "--config", "--json"}},
+	"backup prepare":   {backupPrepare, helpBackupPrepare, []string{"--app", "--zone", "--all", "--allow-stop", "--expect-plan-sha256", "--output", "--json"}},
+	"backup verify":    {backupVerify, helpBackupVerify, []string{"--input", "--expect-manifest-sha256", "--manifest", "--config", "--json"}},
 	"backup restore":   {backupRestore, helpBackupRestore, []string{"--input", "--receipt", "--dry-run", "--json"}},
 	"recovery":         {nil, helpRecovery, nil},
-	"recovery release": {recoveryRelease, helpRecoveryRelease, []string{"--json"}},
+	"recovery release": {recoveryRelease, helpRecoveryRelease, []string{"--dry-run", "--json"}},
 	// Hidden from the owner index. systemd starts the
 	// service (hive.service), and "hive check" runs the probe inside a
 	// zone, to see what the zone can reach.
@@ -240,7 +245,8 @@ func parse(args []string) (options, error) {
 		"--after":    &o.app.after,
 		"--revision": &o.revision, "--digest": &o.digest, "--release-digest": &o.releaseDigest, "--timeout": &o.timeout,
 		"--path": &o.path, "--expect": &o.expect, "--at": &o.shareAt,
-		"--output": &o.output, "--input": &o.input, "--receipt": &o.receipt,
+		"--output": &o.output, "--input": &o.input, "--receipt": &o.receipt, "--expect-plan-sha256": &o.expectPlan,
+		"--expect-manifest-sha256": &o.expectManifest, "--manifest": &o.manifest,
 		"-n": &o.lines, "--since": &o.since, "--interval": &o.interval,
 		"--owner": &o.owner, "--dns": &o.dns, "--memory": &o.memory,
 	}

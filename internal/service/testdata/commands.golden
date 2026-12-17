@@ -4,12 +4,14 @@
   pause=$1; shift
     | measure() { podman stats --no-stream --format '{{.ContainerStats.Name}}|{{.ContainerStats.ContainerID}}|{{.ContainerStats.CPUNano}}|{{.ContainerStats.MemUsage}}|{{.ContainerStats.MemLimit}}|{{.ContainerStats.PIDs}}|{{.ContainerStats.SystemNano}}' 2>/dev/null; echo ----hive----; }
     | [ "$pause" = 0 ] || measure
-    | systemctl --user show --timestamp=unix --property=Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStartTimestamp,ExecMainStatus,MainPID,TimeoutStartUSec,InvocationID,MemoryPeak -- "$@"
+    | failed=0
+    | systemctl --user show --timestamp=unix --property=Id,LoadState,ActiveState,SubState,Result,NRestarts,ActiveEnterTimestamp,ExecMainStartTimestamp,ExecMainStatus,MainPID,TimeoutStartUSec,InvocationID,MemoryPeak -- "$@" || failed=1
     | echo ----hive----
-    | podman ps --all --format json
+    | podman ps --all --format json || failed=$((failed + 2))
     | echo ----hive----
     | [ "$pause" = 0 ] || sleep "$pause"
     | measure
+    | exit "$failed"
   hive-status
   0.4
   web.service

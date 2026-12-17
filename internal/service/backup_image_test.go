@@ -148,6 +148,8 @@ func (p *podmanZones) InZone(ctx context.Context, uid int, r Run) (int, error) {
 			return 125, nil
 		}
 		switch c[4] {
+		case "{{.Id}} {{.Size}}":
+			fmt.Fprintf(r.Stdout, "%s %d\n", img.id, len(img.archive))
 		case "{{.Id}}":
 			out(img.id + "\n")
 		case "{{.Id}} {{.ManifestType}}":
@@ -287,6 +289,28 @@ func (m *memoryReleases) Begin(recovery.Record) (io.Closer, error) {
 	return nil, errors.New("no trial")
 }
 func (m *memoryReleases) Retire(recovery.Record) error { return errors.New("no retirement") }
+
+func TestCaptureSizesImagesByFullID(t *testing.T) {
+	p := newPodmanZones(t)
+	img := makeImage(t, "a", true)
+	p.add(2001, img)
+	live := liveCapture{imageServer(p)}
+	if got, err := live.imageBytes(t.Context(), 2001, img.id); err != nil || got <= int64(len(img.archive)) {
+		t.Fatal(got, err)
+	}
+	if _, err := live.imageBytes(t.Context(), 2001, imageA); err == nil {
+		t.Fatal("measured a missing image")
+	}
+	for _, out := range []string{"", img.id, imageA + " 1", img.id + " -1", img.id + " 9223372036854775807", img.id + " 12 other"} {
+		live.s.Machine = machineFunc{nil, func(ctx context.Context, uid int, r Run) (int, error) {
+			io.WriteString(r.Stdout, out)
+			return 0, nil
+		}}
+		if _, err := live.imageBytes(t.Context(), 2001, img.id); err == nil {
+			t.Errorf("accepted inspection %q", out)
+		}
+	}
+}
 
 func TestSaveImageWritesTheNativeArchive(t *testing.T) {
 	for _, oci := range []bool{false, true} {
@@ -554,6 +578,11 @@ func TestRestoreUsesOnlyDeclaredTagsAndRechecksThemBeforeStart(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), ref+" does not resolve") {
 			t.Fatalf("moved or missing tag %q: %v", moved, err)
 		}
+		code := "image_changed"
+		if moved == "" {
+			code = backup.CodeObservationFailed
+		}
+		wantFailure(t, err, code, "", "tools", "web")
 	}
 }
 

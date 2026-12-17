@@ -16,18 +16,42 @@ classify shared folders, plain bind mounts and exceptions to the default.
 | What would a backup copy and stop? | `hive backup plan --all` |
 | Copy everything into a new generation | `hive backup prepare --all --allow-stop --output DIR` |
 | Check a generation offline | `hive backup verify --input GENERATION` |
+| [Check a tar stream](#verify-a-stream) | `hive backup verify --input - --expect-manifest-sha256 HEX [--manifest FILE]` |
 | Make a fresh machine ready for a restore | `sudo hive setup --recovery` |
 | Check, then restore a generation | `hive backup restore --input GENERATION --receipt FILE [--dry-run]` |
-| Let the restored apps start | `hive recovery release` |
+| Check, then let the restored apps start | `hive recovery release [--dry-run]` |
 
 All these commands except `setup` accept `--json`. `plan` and `prepare` take
 `--app APP`, `--zone ZONE` or `--all`, but a restore needs an `--all`
 generation.
 
-Hive reads only schema 2. Remove old `backup.sh` and `verify.sh` files
-and replace `script` policies before taking a new generation. Keep the
-old backups and the software that reads them until you have tested a
-restore with the new format.
+## Compatibility
+
+Hive reads and writes schema 2. New Hive releases must continue to verify
+earlier schema 2 generations and restore whole-host generations with their
+original configuration. This includes the receipt, archive formats, store
+IDs, config digest and saved choices of images and rollback targets.
+Incompatible changes require a new schema. New CLI output such as timings
+stays outside the manifest.
+
+The manifest records the SHA-256 of the Hive command that prepared it and,
+when available, its Git revision in `hive.revision`. That revision identifies
+the Hive source. The separate `plan.configRevision` identifies the app
+configuration, when the config is in Git. Use a clean, committed
+[release build](automation.md#verify-an-upgrade) and keep the original
+configuration. A rebuild from the same commit can have a different binary
+checksum.
+
+An older Hive may be unable to read a newer configuration. If your recovery
+system pins an executable, check its compatibility before upgrading or
+using a new feature. Rehearse a restore on the intended system, including
+Podman, the shared folders, the external inputs and the apps themselves.
+Once a restore starts, finish it with the same Hive build. A recovery in
+progress can depend on that build's record of which apps have started.
+
+Schema 1 requires its original recovery procedure. Remove old `backup.sh`
+and `verify.sh` files and replace `script` policies before making a schema 2
+generation. Test a restore before retiring the earlier backups.
 
 ## Who does what
 
@@ -120,6 +144,17 @@ include missing or conflicting policies, stale declarations, anonymous
 volumes, unaccounted storage and an incomplete inventory. A cold store
 cannot span zones or overlap another source. Wait for any pending starts,
 stops and releases to finish before capturing the affected zone.
+An app that is down, starting or unhealthy can block the plan. In JSON,
+`code`, `phase`, `zone` and `app` identify it. Hive briefly retries a
+state it could not read. A retry gets at most five extra seconds. A failed
+health check, a check still starting or a confirmed change of image or
+container stops preparation immediately. Hive never repeats a capture.
+
+A plan without problems has a SHA-256, `planSHA256` in JSON. It covers the
+scope, config contents, mounts, stores, stops, images and running
+containers. A Git commit that leaves the config contents unchanged has no
+effect on this hash. The suggested one-off `prepare` command includes
+the hash so it can run only what you just reviewed.
 
 Hive must be able to start the same image locally. A short image name
 needs a full name in the running container's metadata. For unmanaged
@@ -138,7 +173,19 @@ Run it as the owner, from your scheduler. `--allow-stop` is the one
 consent for the stops the plan shows. Without it, a plan with stops is
 refused before anything happens. Review the plan when you add the flag.
 
-1. The command plans again and checks the output and free space.
+To bind a run to the plan you reviewed, add `--expect-plan-sha256` with its
+`planSHA256`. If the current plan has problems, Hive reports them. If the
+current plan is valid but has a different hash, Hive exits with 1 and
+`code: plan_changed`. Both checks happen before Hive stops an app or writes
+to the output. Review a new plan before retrying. Even a container restart
+changes the hash, so use it right away and never save it in a schedule.
+You still need `--allow-stop` whenever the plan includes stops.
+
+1. The command plans again and checks the output and free space. The
+   estimate counts each distinct image once along with the data and a
+   margin. It is not an exact size. Every app Hive will stop, in every
+   zone, must be running and ready before the first export. The service
+   checks each zone again immediately before attempting to stop it.
 2. Hive archives the images and `files` volumes while the apps run.
 3. The service handles one cold zone at a time. It stops the zone's
    active apps together, confirms they stopped cleanly, copies the cold
@@ -184,16 +231,62 @@ import. Registry releases keep their saved digests. For local builds,
 Podman can write a different manifest on import, so Hive records the
 new store's manifest digest for each verified image ID.
 
+In a terminal, progress messages go to stderr. With `--json`, progress
+messages are suppressed and Hive prints one document on stdout.
+
 In JSON, `result` describes the generation. The `handoff` object gives
 your backup system the exact `directory`, its `generation`, the
 `manifestSHA256` and the `configSHA256`. Each entry in `handoff.external`
 names the `id` and original `path` of a host input to capture in the same run.
 
+The top-level `timings` object describes this attempt, including a failed
+one. Durations are elapsed milliseconds. They can be zero for skipped
+steps or work that took less than a millisecond.
+
+| Fields | What Hive measured |
+| --- | --- |
+| `totalMs`, `planMs` | Command duration and the time spent planning before capture |
+| `estimatedBytes` | Estimated archive space, including distinct images and shared folders. Hive also reserves 64 MiB on the output disk. |
+| `imagesMs`, `imageBytes` | Saving current images and any previous images needed for rollback |
+| `filesMs`, `fileBytes` | Copying named volumes with the `files` policy while apps run |
+| `zones[]` | One entry per attempted interruption, with `zone`, `apps`, `stopMs`, `copyMs`, `copyBytes`, `startMs` and `healthMs` |
+| `verifyMs`, `recheckMs` | Reading the archives back and checking the final plan before publication |
+
+`timings.zones: []` means Hive requested no stops. A zone's `apps` lists the
+apps asked to stop. A `confirmed` stop means Hive saw them down, even if they
+exited uncleanly. An `unconfirmed` stop may have left some or all of them
+running. A `confirmed` restart means they are running and ready on the
+expected images. A `pending`, `failed` or `unknown` restart needs attention.
+
+If Hive lost contact with the service, `timings.zones` is `null`. The
+service's measurements are unavailable and zeros in those fields do not
+prove that no work took place. Check `hive status` and the service log.
+
 | Outcome | Exit | Meaning |
 | --- | --- | --- |
 | `prepared` | 0 | A complete generation is published |
-| `refused` | 1 | Problems, missing `--allow-stop` or a bad output. Nothing stopped |
+| `refused` | 1 | Problems, a changed plan, missing `--allow-stop` or a bad output. Nothing stopped |
 | `failed` or `interrupted` | 1 | Nothing was published, except as below. Earlier generations are kept |
+
+When the reason is known, a failure also has a `code` and the `phase` it
+happened in, with the `zone`, `app` or `artifact` when one applies. A
+`restart_failed` or `restart_pending` code comes first even if the copy
+failed too, because apps may still be down.
+
+| Common codes | Next step |
+| --- | --- |
+| `app_unhealthy`, `app_starting`, `app_not_running` | Check `hive status --app APP` and the app's logs. Wait for a healthy app before taking a new plan. |
+| `observation_failed` | Hive could not establish the state. Check the service log and the command in `next` before assuming an app is down. |
+| `plan_changed`, `container_changed`, `image_changed` | Inspect the changed app or config, then review a new plan. |
+| `insufficient_space` | Check the free space and quota on the output disk. Use `timings.zones` to see whether a stop was attempted. |
+| `stop_failed`, `unclean_stop` | Check the unit's shutdown result and whether its app came back. A cold backup requires a clean shutdown. |
+| `restart_failed`, `restart_pending` | Check the affected zone immediately. Hive retries a pending start request. A failed start needs investigation. |
+| `transfer_stalled`, `connection_lost` | Check the client, the service and the running apps before attempting another capture. |
+
+Use the exit status and `outcome` to decide whether to accept a generation.
+For an unfamiliar failure code, stop the job and keep the error and
+`next` suggestions for inspection. Never assume that a failed attempt
+left every zone untouched.
 
 If the directory sync or `LATEST` update fails after the final rename,
 the error and JSON `directory` identify the generation left on disk.
@@ -202,6 +295,9 @@ Treat that run as failed and prepare again. A
 remove it when no prepare runs. Hive never deletes a generation.
 
 ## Verify
+
+`prepare` already verified what it wrote. Use this command on a copy, on an
+older generation, or before a restore.
 
 ```sh
 hive backup verify --input ~/hive-backups/GENERATION
@@ -215,6 +311,42 @@ the one generation `LATEST` names and says so. With `--config`, it also
 compares a config folder with the recorded digest. A `mismatch` names
 both digests. Back up external paths, secrets and host settings separately.
 Checksums detect damage. Authenticate copies with your backup system.
+
+### Verify a stream
+
+For an independent readback, pipe one uncompressed tar into Hive. It
+checks each archive as it arrives, without writing a second copy of the
+generation. Supply the 64 lowercase hex digits of `handoff.manifestSHA256`
+from a trusted record of the selected point. A checksum supplied by the
+stream itself cannot establish which point you selected.
+
+In Bash, use `pipefail` and require both commands to succeed. Here
+`GENERATION` is the folder to read back and `SUM` is the saved checksum.
+
+```bash
+set -euo pipefail
+tar -C "$GENERATION" -cf - manifest.json manifest.sha256 data |
+  hive backup verify --input - --expect-manifest-sha256 "$SUM" --json
+```
+
+The tar must contain exactly the generation's files, either at the top
+level or inside one folder with the generation's name. Put `manifest.json`
+before the archives so Hive knows which image ID or store to check.
+If the sender puts `data/` first, fetch the same manifest separately
+and add `--manifest FILE`. Hive checks that regular file against the
+expected digest before reading stdin. The tar must still include the
+identical manifest. See the [Restic example](../test/recovery/stream-verify/README.md).
+
+Both forms accept `--config CONFIG` and `--json`. A successful stream
+check has `input: "-"`, `viaLatest: false` and an empty `result.directory`.
+Hive checks the complete tar ending. A sender can still fail after writing
+the final byte, so check the pipeline's exit status as well as Hive's JSON.
+
+A stream describes the bytes sent. It cannot reveal a hard link outside
+the generation or a renamed folder when the sender omits that folder's
+name. Check external inputs separately. For recovery, restore the
+generation to disk. `hive backup restore` requires the exact folder and
+verifies the files and layout there before import.
 
 ## Feed your backup system
 
@@ -247,19 +379,21 @@ or starting units against empty storage.
   them. Keep traffic blocked even if the system restore brings back
   the reverse proxy.
 
-The [inventory example](../examples/backup-inventory/README.md) checks
-the handoff against the list you reviewed and stops on any difference. A
-scheduled owner job should stop at the first failed step.
+The [backup job example](../examples/backup-inventory/README.md) does all of
+this and stops on any difference. A scheduled owner job should stop at the
+first failed step.
 
-1. Run `prepare --all --allow-stop --json`. Accept only `prepared`.
-2. Check the handoff against your reviewed list of external IDs and
-   paths. A new or changed external path needs your review first.
-3. Run `hive backup verify --input` on the exact directory.
+1. Run `plan --all --json`. Check that it stops only zones you approved and
+   names only external paths you reviewed. New ones need your review first.
+2. Run `prepare --all --allow-stop --json` with `--expect-plan-sha256` and
+   the `planSHA256` of that plan. Accept only `prepared`.
+3. Check the handoff against the plan and your reviewed external paths.
+   Another full verification here would only repeat what `prepare` did.
 4. Copy that directory and each external path, tagged with the
    generation and its manifest SHA-256.
 5. Read the copy back from the protected store, independently of the
-   host, and check it, for example by restoring it elsewhere and running
-   `hive backup verify` there.
+   host. Restore it elsewhere and run `hive backup verify` there, or
+   [verify a stream](#verify-a-stream). Also check every external input.
 6. Only after the readback succeeds, remove the private run directory
    the job created for this capture. Keep it on failure for diagnosis
    or retry. When sharing an output root, leave its `LATEST` target in
@@ -273,9 +407,10 @@ A restore rebuilds all Hive zones from one `--all` generation, on an
 isolated machine with empty storage. It never replaces live data.
 
 1. **Prepare the target.** Keep the machine off the network your users
-   reach. Install the system, the owner account and the Hive version that
-   prepared the generation. Restore the protected copy, the config folder
-   and the pinned generation directory. Check them
+   reach. Install the system, the owner account and a trusted Hive release
+   that supports this generation and its configuration. Finish the whole
+   recovery with that build. Restore the protected copy, the config folder
+   and the pinned generation directory. Check the generation and config
    with `hive backup verify --input GENERATION --config CONFIG`.
 2. **Restore external paths.** Your recovery authenticates the point,
    restores each external path at its original place, and writes a
@@ -333,27 +468,42 @@ isolated machine with empty storage. It never replaces live data.
    start empty.
 6. **Check.** Inspect the restored data and host. The result shows
    recovery `ready` (`.result.phase` in JSON).
-7. **Release.** `hive recovery release` applies the config and starts the
-   apps with their usual systemd ordering. Hive lifts the hold once the
-   apps run their recorded images and pass their health checks. Inspect
+7. **Release.** Preview it first, as the owner.
+
+   ```sh
+   hive recovery release --dry-run
+   ```
+
+   The preview checks what release needs and changes nothing. It lists the
+   shared folders to mount for each app, as `APP/FOLDER`, also in
+   `.result.mounts` in JSON. `hive recovery release` then mounts them,
+   applies the config and starts the apps with their usual systemd
+   ordering. Hive lifts the hold once the apps run their recorded images
+   and pass their health checks. Inspect
    `hive status` and test a representative read. Run `hive check` once
    outbound networking is available for its Internet probes. Only then
    admit user traffic.
 
 The hold survives reboots and service restarts. Use `hive status` to see
-the phase, also available as `recoveryPhase` in JSON.
+the phase, also available as `recoveryPhase` in JSON. A failed release
+reports `recoveryPhase` too when the service could read the hold.
 
 | Phase | What to do |
 | --- | --- |
 | `held` | Fix any reported prerequisites and run the preview again. |
 | `importing` | Let the import finish. If interrupted, start again on a fresh target. Hive never imports over a partial restore. |
-| `ready` | Review the data before release. If a release failed, some apps may have started. Keep the host isolated and inspect their status and logs. |
+| `ready` | Every store is imported and checked, and no release has started an app. Review the data before release. |
+| `releasing` | A release began and some apps may be running. Keep the host isolated, inspect their status and logs, fix the cause and run `hive recovery release` again. |
 | `unknown` | Hive could not read the hold. Check the service log before taking further action. |
 
 Before starting any app, release checks the volume directories, external
-paths, shared-folder views and local image references again. If a check
-or an app fails, restore the missing prerequisite and retry
-`hive recovery release`. For example, a health check may need outbound
+paths, shared-folder views and local image references again. It mounts a
+missing view only if the source folder is there, the installed mount unit is
+the expected one and the app is stopped. A wrong mount or an overridden
+unit blocks release even when the view is already mounted. Hive records
+`releasing` before the first app can start. If
+a check or an app fails, restore the missing prerequisite and retry the same
+command. For example, a health check may need outbound
 access to another service even while user traffic stays blocked. Keep
 the recorded configuration unchanged. A successful release removes
 `recoveryPhase` from status and enables normal changes.
@@ -362,7 +512,8 @@ the recorded configuration unchanged. A successful release removes
 | --- | --- | --- |
 | `restore --dry-run` | `checked`: nothing changed | 0 |
 | `restore` | `restored`: every store imported, apps held | 0 |
-| `recovery release` | `released`: apps start | 0 |
+| `recovery release --dry-run` | `checked` with no changes. `.result.phase` is `ready` or `releasing` on a retry | 0 |
+| `recovery release` | `released` once the apps run their recorded images and pass their checks | 0 |
 | any | `refused`, `failed` or `interrupted` | 1 |
 
 A database copied cold comes back as the same files, for the same

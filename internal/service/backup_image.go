@@ -411,8 +411,16 @@ func (s *Server) checkStarts(ctx context.Context, z *plan.Zone, apps []backup.Ap
 		if a.ReleaseSource != "" {
 			ref = recovery.Key{App: a.Name}.Tag("verified")
 		}
-		if ref == "" || resolves(run, ref) != saved.ImageID {
-			return fmt.Errorf("%s/%s: %s does not resolve to image %s without a registry", z.Name, a.Name, ref, imageBrief(saved.ImageID))
+		if ref == "" {
+			return &backup.Failure{Code: "image_unresolved", Zone: z.Name, App: a.Name, Cause: fmt.Errorf("%s has no local image reference", a.Name)}
+		}
+		if got := resolves(run, ref); got != saved.ImageID {
+			code := backup.CodeObservationFailed
+			if recovery.ValidImageID(got) {
+				code = "image_changed"
+			}
+			return &backup.Failure{Code: code, Zone: z.Name, App: a.Name,
+				Cause: fmt.Errorf("%s/%s: %s does not resolve to image %s without a registry", z.Name, a.Name, ref, imageBrief(saved.ImageID))}
 		}
 	}
 	return nil

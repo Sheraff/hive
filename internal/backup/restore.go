@@ -147,9 +147,10 @@ func decodeReceipt(data []byte, r *Receipt) error {
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
 		return errors.New("expected one receipt object")
 	}
+	var stored schema2Receipt
 	fields := map[string]any{
-		"schema": &r.Schema, "generation": &r.Generation,
-		"manifestSHA256": &r.ManifestSHA256, "external": &r.External,
+		"schema": &stored.Schema, "generation": &stored.Generation,
+		"manifestSHA256": &stored.ManifestSHA256, "external": &stored.External,
 	}
 	for d.More() {
 		key, err := d.Token()
@@ -174,9 +175,10 @@ func decodeReceipt(data []byte, r *Receipt) error {
 	if len(fields) != 0 {
 		return fmt.Errorf("missing receipt fields %s", strings.Join(slices.Sorted(maps.Keys(fields)), ", "))
 	}
-	if r.External == nil {
+	if stored.External == nil {
 		return errors.New("external must be an array of store IDs, empty if there are none")
 	}
+	*r = Receipt(stored)
 	return nil
 }
 

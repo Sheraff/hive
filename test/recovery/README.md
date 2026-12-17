@@ -22,7 +22,14 @@ HIVE_RECOVERY_SCALE=1 test/recovery/run.sh  # also measure 6 and 24 apps
 The [backup and restore drill](inputs.md) captures two generations on
 one guest. It interrupts an import on a fresh machine, then restores the
 older generation offline on another fresh machine. It uses the working
-tree throughout.
+tree throughout. The final guest also retries a partial release after
+one app could not bind its port.
+
+[Stream verification](stream-verify/README.md) checks one generation from
+a tar pipe. Its optional test uses the real Hive CLI and a private local
+Restic repository. The ordinary suite checks a small synthetic
+[schema 2 example](../../internal/backup/testdata/schema2) in the format
+of a previous release using text files only.
 
 The upgrade drills compare the first public Hive commit with the working tree,
 including local edits. They strip debug symbols from the baseline so setup

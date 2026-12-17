@@ -12,16 +12,17 @@ import (
 	"github.com/Sheraff/hive/internal/recovery"
 )
 
-// Manifest binds the recovery plan and release choices to a single generation.
+// Manifest binds the recovery plan and release choices to a single
+// generation. schema2.go defines its JSON form, not the tags of these types.
 type Manifest struct {
-	Schema       int               `json:"schema"`
-	Generation   string            `json:"generation"`
-	Created      time.Time         `json:"created"`
-	Hive         buildinfo.Info    `json:"hive"`
-	ConfigSHA256 string            `json:"configSHA256"`
-	Plan         Plan              `json:"plan"`
-	Releases     []recovery.Record `json:"releases"`
-	Artifacts    []Artifact        `json:"artifacts"`
+	Schema       int
+	Generation   string
+	Created      time.Time
+	Hive         buildinfo.Info
+	ConfigSHA256 string
+	Plan         Plan
+	Releases     []recovery.Record
+	Artifacts    []Artifact
 }
 
 // Artifact is a single archive. ID is either the store ID or ImageKey(imageID).
@@ -37,12 +38,13 @@ type Artifact struct {
 func ImageKey(id string) string { return "image/" + id }
 
 // Receipt is supplied by the external recovery system after it authenticates
-// the selected point and restores its external inputs.
+// the selected point and restores its external inputs. schema2.go defines
+// its JSON form.
 type Receipt struct {
-	Schema         int      `json:"schema"`
-	Generation     string   `json:"generation"`
-	ManifestSHA256 string   `json:"manifestSHA256"`
-	External       []string `json:"external"`
+	Schema         int
+	Generation     string
+	ManifestSHA256 string
+	External       []string
 }
 
 // Sink writes each requested artifact through the owner. For an original
@@ -65,6 +67,17 @@ type CaptureRequest struct {
 type CaptureReport struct {
 	Releases  []recovery.Record `json:"releases"`
 	Restarted []App             `json:"restarted"`
+	Timings   *Timings          `json:"timings,omitempty"`
+}
+
+// CaptureReply is the final document on the wire. On failure it carries
+// the observations already made, never a set of usable release records.
+// Only the service's explanation crosses the socket. An owner's local
+// write error, and any path in it, stays with the owner's command.
+type CaptureReply struct {
+	CaptureReport
+	Failure *Failure `json:"failure,omitempty"`
+	Message string   `json:"message,omitempty"`
 }
 
 type RestoreRequest struct {
@@ -79,12 +92,13 @@ type RecoveryResult struct {
 	ManifestSHA256 string   `json:"manifestSHA256"`
 	Stores         []string `json:"stores"`
 	Apps           []string `json:"apps"`
+	Mounts         []string `json:"mounts,omitempty"`
 }
 
 type Remote interface {
 	Capture(context.Context, CaptureRequest, Sink) (CaptureReport, error)
 	Restore(context.Context, RestoreRequest, Source) (RecoveryResult, error)
-	ReleaseRecovery(context.Context) (RecoveryResult, error)
+	ReleaseRecovery(ctx context.Context, dryRun bool) (RecoveryResult, error)
 }
 
 // AfterCapture allows only the observed new instances of the interrupted apps.

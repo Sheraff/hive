@@ -46,7 +46,7 @@ func TestHelpExamples(t *testing.T) {
 	replace := strings.NewReplacer(
 		"APP", "app", "ZONE", "zone", "NAME", "data", "SOURCE", "/home/owner/library",
 		"HOST", "app.example.org", "IMAGE", "registry.example/app:main",
-		"DIGEST", "sha256:"+strings.Repeat("a", 64), "SHA", strings.Repeat("b", 40),
+		"DIGEST", "sha256:"+strings.Repeat("a", 64), "SHA", strings.Repeat("b", 40), "HEX", strings.Repeat("c", 64),
 		"DIR", dir, "COMMAND", "status", "USER", "owner", "AMOUNT", "4G",
 		`"ADDRESSES"`, "192.0.2.53",
 	)

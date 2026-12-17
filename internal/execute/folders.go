@@ -15,14 +15,19 @@ import (
 
 // mountFolder mounts the view of a shared folder with its unit, which is
 // installed already, and enables the unit so that the view is there at
-// every boot. A view that is mounted is unmounted first: "restart" does
-// both. Then the view must be what the plan has: nothing is taken on the
-// word of the unit alone.
-func mountFolder(f *plan.Folder) error {
+// every boot. A view that was compared as not mounted (creates) is started:
+// one that came to be mounted since is not touched. Any other is unmounted
+// first: "restart" does both. Then the view must be what the plan has:
+// nothing is taken on the word of the unit alone.
+func mountFolder(f *plan.Folder, creates bool) error {
 	if err := run(systemctl, "enable", "--quiet", f.UnitName); err != nil {
 		return err
 	}
-	if err := run(systemctl, "restart", f.UnitName); err != nil {
+	verb := "restart"
+	if creates {
+		verb = "start"
+	}
+	if err := run(systemctl, verb, f.UnitName); err != nil {
 		return fmt.Errorf("%w. See: systemctl status '%s'", err, f.UnitName)
 	}
 	problem, err := diff.ViewProblem(state.Real{}, f)

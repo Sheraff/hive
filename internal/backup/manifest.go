@@ -59,6 +59,9 @@ var verifyImage = imagearchive.Verify
 // External lists the store IDs that the external backup system captures
 // itself; a receipt for this generation must list exactly these.
 type Result struct {
+	// Timings belong to this preparation attempt, never to the saved
+	// generation. The CLI reports them alongside success or failure.
+	Timings        *Timings   `json:"-"`
 	Directory      string     `json:"directory"`
 	Generation     string     `json:"generation"`
 	Created        time.Time  `json:"created"`
@@ -72,8 +75,8 @@ type Result struct {
 }
 
 // ManifestSum is the canonical checksum of a manifest: the SHA-256 of
-// json.Marshal(m) followed by exactly one line feed, which is also the
-// exact content of a generation's manifest.json.
+// its stored form (schema2.go) followed by exactly one line feed, which is
+// also the exact content of a generation's manifest.json.
 func ManifestSum(m Manifest) (string, error) {
 	data, err := canonical(m)
 	if err != nil {
@@ -83,7 +86,7 @@ func ManifestSum(m Manifest) (string, error) {
 }
 
 func canonical(m Manifest) ([]byte, error) {
-	data, err := json.Marshal(m)
+	data, err := json.Marshal(toSchema2(m))
 	if err != nil {
 		return nil, err
 	}
@@ -392,11 +395,8 @@ func verifyGeneration(ctx context.Context, dir, name string) (Manifest, string, 
 	defer root.Close()
 	for _, a := range m.Artifacts {
 		got, err := inspect(ctx, root, a.ID, a.Path)
-		if err == nil && (got.Size != a.Size || got.SHA256 != a.SHA256) {
-			err = errors.New("its size or checksum differs from the manifest's")
-		}
-		if err == nil && a.Tree != nil && *got.Tree != *a.Tree {
-			err = errors.New("its files differ from the manifest's summary")
+		if err == nil {
+			err = matchArtifact(got, a)
 		}
 		if err != nil {
 			return m, "", fmt.Errorf("backup %s: artifact %s is damaged: %w", dir, a.ID, err)
@@ -405,17 +405,35 @@ func verifyGeneration(ctx context.Context, dir, name string) (Manifest, string, 
 	return m, sum, nil
 }
 
-// inspect reads one artifact once: its size and checksum, and through
-// the same read its tree summary (a store) or an image check (an image).
+// matchArtifact compares what inspect read with the manifest's artifact.
+func matchArtifact(got, want Artifact) error {
+	if got.Size != want.Size || got.SHA256 != want.SHA256 {
+		return errors.New("its size or checksum differs from the manifest's")
+	}
+	if want.Tree != nil && *got.Tree != *want.Tree {
+		return errors.New("its files differ from the manifest's summary")
+	}
+	return nil
+}
+
+// inspect reads one artifact file of a generation folder once.
 func inspect(ctx context.Context, root *os.Root, id, name string) (Artifact, error) {
 	f, size, err := openArtifact(root, name)
 	if err != nil {
 		return Artifact{}, err
 	}
 	defer f.Close()
+	return inspectReader(ctx, f, size, id, name)
+}
+
+// inspectReader reads one artifact of size bytes once: its size and
+// checksum, and through the same read its tree summary (a store) or an
+// image check (an image).
+func inspectReader(ctx context.Context, r io.Reader, size int64, id, name string) (Artifact, error) {
 	h := sha256.New()
-	counted := &counter{r: ctxReader{ctx, f}, h: h}
+	counted := &counter{r: ctxReader{ctx, r}, h: h}
 	a := Artifact{ID: id, Path: name}
+	var err error
 	if image, ok := imageOf(id); ok {
 		err = verifyImage(ctx, counted, image)
 	} else {
@@ -578,10 +596,7 @@ func checksumLine(sum string) []byte {
 }
 
 // readManifest reads a generation's manifest, checks it against its
-// checksum and on its own, and returns it with that checksum. Only the
-// canonical encoding is accepted, so that one manifest has one checksum
-// and no duplicate or reordered key can mean something else to another
-// reader.
+// checksum and on its own, and returns it with that checksum.
 func readManifest(dir string) (Manifest, string, error) {
 	var m Manifest
 	data, err := readSmall(filepath.Join(dir, ManifestName), maxManifest)
@@ -592,30 +607,53 @@ func readManifest(dir string) (Manifest, string, error) {
 	if err != nil {
 		return m, "", fmt.Errorf("cannot read the manifest checksum of %s: %w", dir, err)
 	}
+	sum := sumOf(data)
+	if err := checkChecksum(line, sum, dir); err != nil {
+		return m, "", err
+	}
+	if m, err = decodeManifest(data, dir); err != nil {
+		return m, "", err
+	}
+	return m, sum, nil
+}
+
+// checkChecksum checks the content of manifest.sha256 against the sum of
+// the manifest that it came with. from names their backup in errors.
+func checkChecksum(line []byte, sum, from string) error {
 	want := checksumForm.FindSubmatch(line)
 	if want == nil {
-		return m, "", fmt.Errorf("%s/%s is not one line \"SHA256  %s\"", dir, ChecksumName, ManifestName)
+		return fmt.Errorf("%s/%s is not one line \"SHA256  %s\"", from, ChecksumName, ManifestName)
 	}
-	sum := sumOf(data)
 	if string(want[1]) != sum {
-		return m, "", fmt.Errorf("the manifest of %s is damaged: its checksum differs from %s", dir, ChecksumName)
+		return fmt.Errorf("the manifest of %s is damaged: its checksum differs from %s", from, ChecksumName)
 	}
+	return nil
+}
+
+// decodeManifest reads a manifest and checks it on its own. Only the
+// canonical encoding is accepted, so that one manifest has one checksum
+// and no duplicate or reordered key can mean something else to another
+// reader. from names its backup in errors.
+func decodeManifest(data []byte, from string) (Manifest, error) {
+	var m Manifest
 	var probe struct {
 		Schema int `json:"schema"`
 	}
 	if json.Unmarshal(data, &probe) == nil && probe.Schema != Schema {
-		return m, "", fmt.Errorf("the manifest of %s has schema %d; this Hive reads only schema %d", dir, probe.Schema, Schema)
+		return m, fmt.Errorf("the manifest of %s has schema %d; this Hive reads only schema %d", from, probe.Schema, Schema)
 	}
-	if err := decodeStrict(data, &m); err != nil {
-		return m, "", fmt.Errorf("the manifest of %s is not valid: %w", dir, err)
+	var stored schema2Manifest
+	if err := decodeStrict(data, &stored); err != nil {
+		return m, fmt.Errorf("the manifest of %s is not valid: %w", from, err)
 	}
+	m = stored.manifest()
 	if again, err := canonical(m); err != nil || !bytes.Equal(again, data) {
-		return m, "", fmt.Errorf("the manifest of %s is not in its canonical form", dir)
+		return m, fmt.Errorf("the manifest of %s is not in its canonical form", from)
 	}
 	if err := ValidateManifest(m); err != nil {
-		return m, "", fmt.Errorf("the manifest of %s is not consistent: %w", dir, err)
+		return m, fmt.Errorf("the manifest of %s is not consistent: %w", from, err)
 	}
-	return m, sum, nil
+	return m, nil
 }
 
 // ctxReader stops a long read when the context ends.

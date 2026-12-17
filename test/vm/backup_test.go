@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -85,6 +86,9 @@ var (
 		command: "sh -c 'test -e /data/records || echo shelf-synthetic >/data/records; exec httpd -f -p 8080 -h /etc'"}
 	caller = appFile{name: "caller", port: 20401, who: "User=1000:1000\n", mounts: []string{socketMount, clientMount}, bare: true}
 )
+
+// sha256Form is a SHA-256 as Hive prints it.
+var sha256Form = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // backupPorts matches every port of the fixture's apps, for ss -Hltn.
 const backupPorts = `:(2000[01]|2010[01]|2031[0-3]|2040[01]) `
@@ -252,7 +256,7 @@ func (s *backupRun) plans(t *testing.T, m *machine) {
 	if len(p.Problems) != 0 {
 		t.Fatalf("the plan of the whole host has problems: %q", p.Problems)
 	}
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(p.ConfigSHA256) {
+	if !sha256Form.MatchString(p.ConfigSHA256) {
 		t.Errorf("config digest %q", p.ConfigSHA256)
 	}
 	if !slices.Equal(p.Stores, wantStores) {
@@ -346,6 +350,9 @@ func (s *backupRun) plans(t *testing.T, m *machine) {
 	m.backupPlan(t, "hive backup plan --all --json", 0)
 	m.must(t, "test ! -e /tmp/hook-ran")
 
+	s.approvals(t, m)
+	s.unhealthy(t, m)
+
 	if after := m.startedAll(t); !mapsEqual(after, before) {
 		t.Errorf("a refused plan or prepare restarted an app:\nbefore %v\nafter  %v", before, after)
 	}
@@ -375,7 +382,8 @@ func (s *backupRun) captures(t *testing.T, m *machine) {
 		s.images[app] = m.runningImage(t, zone, name)
 	}
 	before = m.startedAll(t)
-	s.a = m.prepare(t, "--all --allow-stop")
+	_, approved := m.approvedPlan(t, "--all")
+	s.a = m.prepareInto(t, "--all --allow-stop", backups, approved)
 	after := m.startedAll(t)
 	for _, app := range backupApps {
 		zone, _, _ := strings.Cut(app, "/")
@@ -406,10 +414,26 @@ func (s *backupRun) captures(t *testing.T, m *machine) {
 
 	// Offline: the service stopped, the generation alone.
 	m.must(t, "systemctl stop hive.socket hive.service")
-	if got := m.verify(t, s.a.Directory); got.ManifestSHA256 != s.a.ManifestSHA256 {
-		t.Errorf("verify gives %s, prepare gave %s", got.ManifestSHA256, s.a.ManifestSHA256)
+	folder := m.verify(t, s.a.Directory)
+	if folder.ManifestSHA256 != s.a.ManifestSHA256 {
+		t.Errorf("verify gives %s, prepare gave %s", folder.ManifestSHA256, s.a.ManifestSHA256)
+	}
+	// Stream the same real images and stores using the digest from prepare.
+	command := "bash -o pipefail -c 'tar -C " + s.a.Directory + " -cf - manifest.json manifest.sha256 data | " +
+		"hive backup verify --input - --expect-manifest-sha256 " + s.a.ManifestSHA256 + " --json'"
+	var stream backup.Result
+	if err := json.Unmarshal(m.ownerJSON(t, command, 0, "directory"), &stream); err != nil {
+		t.Fatal(err)
+	}
+	folder.Directory = ""
+	if !reflect.DeepEqual(stream, folder) {
+		t.Errorf("offline stream verification differs from the folder: %+v, want %+v", stream, folder)
 	}
 	m.must(t, "systemctl start hive.socket")
+
+	// The capture replaced the containers that its plan named: the approval
+	// of that plan is spent.
+	m.refusedPrepare(t, "--all --allow-stop --expect-plan-sha256 "+approved, "given to --expect-plan-sha256")
 
 	// Point b, after a change: the restore takes a.
 	m.must(t, asOwner+"owner hive shell --app ledger -- sh -c 'echo point-b >/db/records' </dev/null")
@@ -510,7 +534,8 @@ func (s *backupRun) checkPoint(t *testing.T, m *machine, r backup.Result) {
 	}
 	// A restore finds its destinations from the configuration: nothing
 	// names Podman's or a zone's storage, not even a volume's mount.
-	wantsNot(t, "the manifest", raw, "containers/storage", "/var/lib/hive/zones", appPassword, "backup.sh")
+	// How long the attempt took is no part of it either.
+	wantsNot(t, "the manifest", raw, "containers/storage", "/var/lib/hive/zones", appPassword, "backup.sh", `"timings"`)
 	for _, mount := range man.Plan.Mounts {
 		if mount.Kind == backup.StoreVolume && mount.Path != "" {
 			t.Errorf("the volume mount %+v has a path", mount)
@@ -545,6 +570,7 @@ echo "no import began"; cat $d/out; exit 1`)
 		for _, c := range []string{
 			"hive backup restore --input " + in.a.dir + " --receipt " + in.receiptA,
 			"hive recovery release",
+			"hive recovery release --dry-run",
 		} {
 			m.backupCmd(t, c, refused)
 		}
@@ -559,8 +585,8 @@ echo "no import began"; cat $d/out; exit 1`)
 }
 
 // restoreOlder restores point a on another fresh machine: refusals first,
-// then a dry run, the import, a reboot, the release, and a backup of the
-// recovered machine.
+// then a dry run, the import, a reboot, the release of a machine whose views
+// are not mounted, and a backup of the recovered machine.
 func (s *backupRun) restoreOlder(t *testing.T, m *machine) {
 	in := s.target(t, m, 1005)
 	restore := "hive backup restore --input " + in.a.dir + " --receipt "
@@ -696,8 +722,8 @@ cp -a /home/owner/restore /home/bob/restore && cp /home/owner/receipt-a.json /ho
 	imported("after a reboot")
 
 	// The release: the apps start on the data, from the archived images,
-	// with no registry.
-	m.backupCmd(t, "hive recovery release --json", 0)
+	// with no registry, and on the views that the release mounts itself.
+	s.isolatedBoot(t, m)
 	m.healthy(t, "alpha", "api", "web")
 	m.healthy(t, "beta", "site")
 	m.healthy(t, "vault", "clerk", "ledger", "reckon", "tally")
@@ -898,10 +924,17 @@ func (m *machine) runningImage(t *testing.T, zone, name string) string {
 // startedAll is started for every app of the fixture.
 func (m *machine) startedAll(t *testing.T) map[string]string {
 	t.Helper()
+	// One connection for all of them: the steps ask often.
+	lines := strings.Split(m.must(t, `set -e
+for app in `+strings.Join(backupApps, " ")+`; do
+	in-zone ${app%/*} podman inspect --format '{{.Id}} {{.State.StartedAt}}' ${app#*/} </dev/null
+done`), "\n")
+	if len(lines) != len(backupApps) {
+		t.Fatalf("%d apps of %d answered:\n%s", len(lines), len(backupApps), strings.Join(lines, "\n"))
+	}
 	out := make(map[string]string)
-	for _, app := range backupApps {
-		zone, name, _ := strings.Cut(app, "/")
-		out[app] = m.started(t, zone, name)
+	for i, app := range backupApps {
+		out[app] = lines[i]
 	}
 	return out
 }
@@ -1016,12 +1049,17 @@ func (m *machine) backupPlan(t *testing.T, command string, want int) backup.Plan
 // prepare captures a scope into backups and returns the result.
 func (m *machine) prepare(t *testing.T, scope string) backup.Result {
 	t.Helper()
-	return m.prepareInto(t, scope, backups)
+	return m.prepareInto(t, scope, backups, "")
 }
 
-func (m *machine) prepareInto(t *testing.T, scope, root string) backup.Result {
+// prepareInto is prepare into another root. approved is the digest of the
+// plan that the capture must be of, or "" for whatever the plan is.
+func (m *machine) prepareInto(t *testing.T, scope, root, approved string) backup.Result {
 	t.Helper()
 	command := "hive backup prepare " + scope + " --output " + root + " --json"
+	if approved != "" {
+		command += " --expect-plan-sha256 " + approved
+	}
 	planned := m.backupPlan(t, "hive backup plan "+strings.ReplaceAll(scope, " --allow-stop", "")+" --json", 0)
 	out, code := m.sh(asOwner + "owner " + command + " 2>/dev/null")
 	if code != 0 {
@@ -1029,8 +1067,10 @@ func (m *machine) prepareInto(t *testing.T, scope, root string) backup.Result {
 		t.Fatalf("%s exited %d:\n%s\nthe planned apps that differ now (container and start of a stopped app aside):\n%s", command, code, out, appChanges(planned, now))
 	}
 	var doc struct {
-		Outcome string        `json:"outcome"`
-		Result  backup.Result `json:"result"`
+		Outcome    string          `json:"outcome"`
+		PlanSHA256 string          `json:"planSHA256"`
+		Timings    json.RawMessage `json:"timings"`
+		Result     backup.Result   `json:"result"`
 		// Handoff is what the external backup takes: the same point, and
 		// the original path of each external input.
 		Handoff struct {
@@ -1051,6 +1091,10 @@ func (m *machine) prepareInto(t *testing.T, scope, root string) backup.Result {
 	if doc.Outcome != "prepared" || !strings.HasPrefix(r.Directory, root+"/") || r.Files < 2 || r.Bytes <= 0 || len(r.Artifacts) == 0 {
 		t.Fatalf("prepare %s: %s %+v", scope, doc.Outcome, r)
 	}
+	if !sha256Form.MatchString(doc.PlanSHA256) || approved != "" && doc.PlanSHA256 != approved {
+		t.Errorf("prepare %s: planSHA256 is %q, the approved one %q", scope, doc.PlanSHA256, approved)
+	}
+	checkTimings(t, scope, doc.Timings, planned, r)
 	if h.Generation != r.Generation || h.Directory != r.Directory || h.ManifestSHA256 != r.ManifestSHA256 || h.ConfigSHA256 != r.ConfigSHA256 || len(h.External) != len(r.External) {
 		t.Errorf("prepare %s: the handoff %+v is not the result %+v", scope, h, r)
 	}

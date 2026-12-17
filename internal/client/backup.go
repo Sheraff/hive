@@ -16,6 +16,11 @@ import (
 
 var _ backup.Remote = (*Client)(nil)
 
+var (
+	errTransferStalled = errors.New("a stalled transfer ended the backup. Check that the client and service can both make progress")
+	errTransferLost    = errors.New("the connection closed before the backup ended. Check for a stalled transfer or a service restart")
+)
+
 // Capture asks the service to capture what req.Plan covers. Each artifact
 // it sends is given to sink, which writes it under the owner's generation;
 // a shared folder of the owner's is asked of sink with a nil producer, to
@@ -25,11 +30,11 @@ var _ backup.Remote = (*Client)(nil)
 // The session is the connection: when ctx ends, or this process does, the
 // service stops what it was doing and starts again the apps it stopped.
 func (c *Client) Capture(ctx context.Context, req backup.CaptureRequest, sink backup.Sink) (backup.CaptureReport, error) {
-	var report backup.CaptureReport
+	var reply backup.CaptureReply
 	if sink == nil {
-		return report, errors.New("a capture needs a sink")
+		return backup.CaptureReport{}, errors.New("a capture needs a sink")
 	}
-	err := c.session(ctx, wire.BackupCapture, req, artifacts(req.Plan), &report, func(l *wire.Link, id string, local bool) error {
+	err := c.session(ctx, wire.BackupCapture, req, artifacts(req.Plan), &reply, func(l *wire.Link, id string, local bool) error {
 		if local {
 			return sink(id, nil)
 		}
@@ -48,7 +53,25 @@ func (c *Client) Capture(ctx context.Context, req backup.CaptureRequest, sink ba
 		}
 		return in.Close(err)
 	})
-	return report, err
+	if errors.Is(err, wire.ErrDocument) {
+		// A decoder can fill some fields of an invalid document. None
+		// of those fields can confirm that a restart succeeded.
+		return backup.CaptureReport{}, err
+	}
+	if failure := reply.Failure; failure != nil {
+		failure.Cause = &Refused{Status: http.StatusConflict, Message: reply.Message}
+		err = errors.Join(err, failure)
+	} else if reply.Message != "" {
+		err = errors.Join(err, errors.New("Hive's service returned an incomplete capture refusal. Check hive version --service."))
+	} else if _, known := errors.AsType[*backup.Failure](err); !known {
+		switch {
+		case errors.Is(err, errTransferStalled):
+			err = &backup.Failure{Code: "transfer_stalled", Phase: "capture", Cause: err}
+		case errors.Is(err, errTransferLost):
+			err = &backup.Failure{Code: "connection_lost", Phase: "capture", Cause: err}
+		}
+	}
+	return reply.CaptureReport, err
 }
 
 // Restore asks the service to restore a verified generation. Each artifact
@@ -81,18 +104,30 @@ func (c *Client) Restore(ctx context.Context, req backup.RestoreRequest, src bac
 	return result, err
 }
 
-// ReleaseRecovery ends a held recovery: the service starts the restored
-// apps.
-func (c *Client) ReleaseRecovery(ctx context.Context) (backup.RecoveryResult, error) {
+// ReleaseRecovery uses a separate HTTP method for the preview. Even a
+// service that does not understand previews cannot mistake one for consent.
+func (c *Client) ReleaseRecovery(ctx context.Context, dryRun bool) (backup.RecoveryResult, error) {
 	var result backup.RecoveryResult
-	resp, err := c.do(ctx, "POST", wire.RecoveryRelease, nil, nil)
+	method := http.MethodPost
+	if dryRun {
+		method = http.MethodGet
+	}
+	resp, err := c.do(ctx, method, wire.RecoveryRelease, nil, nil)
 	if err != nil {
+		if why, ok := errors.AsType[*Refused](err); ok {
+			switch why.RecoveryPhase {
+			case "held", "importing", "ready", "releasing":
+				result.Phase = why.RecoveryPhase
+			}
+		}
 		return result, err
 	}
 	defer resp.Body.Close()
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&result) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
+	if decoder.Decode(&result) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+		(dryRun && result.Phase != "ready" && result.Phase != "releasing") ||
+		(!dryRun && result.Phase != "released") {
 		return backup.RecoveryResult{}, errors.New("Hive's service returned an invalid JSON response. Check hive version --service.")
 	}
 	return result, nil
@@ -223,13 +258,18 @@ func (c *Client) ended(ctx context.Context, l *wire.Link, mine error) error {
 	why := l.Err()
 	switch {
 	case ctx.Err() != nil:
-		why = ctx.Err()
+		why = context.Cause(ctx)
+		if errors.Is(mine, why) {
+			return mine
+		}
 	case errors.Is(why, wire.ErrStalled):
-		why = errors.New("hive's service stopped answering during the backup")
+		// The command itself may have been suspended, so either side
+		// could have missed the deadline.
+		why = errTransferStalled
 	case errors.Is(why, wire.ErrProtocol):
 		why = errors.New("hive's service broke the backup protocol (check hive version --service)")
 	default:
-		why = errors.New("hive's service closed the connection before the backup ended. Check for a stalled transfer or a service restart")
+		why = errTransferLost
 	}
 	return errors.Join(mine, why)
 }

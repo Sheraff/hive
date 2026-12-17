@@ -48,8 +48,10 @@ func serveRestore(s *Server, w http.ResponseWriter, r *http.Request, restore fun
 	})
 }
 
-// recoveryRelease answers POST /v2/recovery/release with the recovery's
-// result.
+func (s *Server) recoveryPreview(w http.ResponseWriter, r *http.Request) {
+	serveRelease(w, r, s.previewRecovery)
+}
+
 func (s *Server) recoveryRelease(w http.ResponseWriter, r *http.Request) {
 	serveRelease(w, r, s.releaseRecovery)
 }
@@ -61,7 +63,13 @@ func serveRelease(w http.ResponseWriter, r *http.Request, release func(context.C
 	}
 	result, err := release(r.Context())
 	if err != nil {
-		answer(w, err)
+		status, message := http.StatusInternalServerError, err.Error()
+		if p, ok := errors.AsType[*problem](err); ok {
+			status, message = p.status, p.message
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		json.NewEncoder(w).Encode(wire.Error{Error: message, RecoveryPhase: result.Phase})
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -111,7 +119,22 @@ func (s *Server) backupSession(w http.ResponseWriter, r *http.Request, what stri
 		if p, ok := errors.AsType[*problem](err); ok {
 			message = p.message
 		}
-		l.Send(wire.FrameRefusal, wire.Message(message))
+		if report, ok := result.(backup.CaptureReport); ok {
+			// A refused capture can still have stopped and restarted
+			// several zones. Return those observations with the reason.
+			failure, ok := errors.AsType[*backup.Failure](err)
+			if !ok {
+				failure = &backup.Failure{Code: "capture_refused", Phase: "capture"}
+			}
+			if l.SendJSON(backup.CaptureReply{
+				CaptureReport: backup.CaptureReport{Timings: report.Timings},
+				Failure:       failure, Message: string(wire.Message(message)),
+			}) != nil {
+				return
+			}
+		} else {
+			l.Send(wire.FrameRefusal, wire.Message(message))
+		}
 	} else if l.SendJSON(result) != nil {
 		return
 	}

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -187,6 +189,30 @@ func (m liveCapture) release(k recovery.Key) (recovery.Record, error) {
 
 func (m liveCapture) volumeBytes(ctx context.Context, uid int, name string) (int64, error) {
 	return m.s.volumeBytes(ctx, uid, name)
+}
+
+// imageBytes estimates a separate archive for this exact image. Layers
+// shared with another image are written again in that image's archive.
+// As for volumes, leave room for headers and metadata. Streaming still
+// enforces the byte budget even when Podman underestimates the size.
+func (m liveCapture) imageBytes(ctx context.Context, uid int, id string) (int64, error) {
+	if !zone.IsUID(uid) || !recovery.ValidImageID(id) {
+		return 0, errors.New("invalid image or zone")
+	}
+	out, _, code, err := m.s.askFor(ctx, imageStep, uid, true,
+		"podman", "image", "inspect", "--format", "{{.Id}} {{.Size}}", id)
+	if err != nil {
+		return 0, err
+	}
+	fields := strings.Fields(out)
+	if code != 0 || len(fields) != 2 || fields[0] != id {
+		return 0, errors.New("cannot confirm the image to measure")
+	}
+	size, err := strconv.ParseInt(fields[1], 10, 64)
+	if err != nil || size < 0 || size > math.MaxInt64-size/8-(1<<20) {
+		return 0, errors.New("invalid image size")
+	}
+	return size + size/8 + (1 << 20), nil
 }
 
 func (m liveCapture) saveVolume(ctx context.Context, uid int, name string, cold bool, dst io.Writer) error {

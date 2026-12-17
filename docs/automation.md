@@ -26,9 +26,11 @@ or omit both for the whole host. A zone name can equal an app name.
 | `hive list` | Declarations, including Caddy and account checks | `source: declared`, `hostnamesComplete`, `portsProvisional`, `zones[].apps[]`, `notes` |
 | `hive storage` | [Declared storage](storage.md), filtered after checking other apps | `mounts[].path`, `target`, `access`, `viewAccess`, `alsoUsedBy[]`, `removal`, `notes[]` |
 | `hive storage --live` | [Podman volumes and host views](storage.md#check-mounted-shared-views) | `complete`, `zones[].problem`, `zones[].volumes[].comparison`, `claims[]`, `references[]`, `viewSource`, `viewProblem`, `views[]` |
-| `hive backup plan --all` | [Storage coverage and planned interruptions](backup.md#plan) | `stores[]`, `mounts[].store`, `stops[].apps`, `problems[]`, `configSHA256` |
+| `hive backup plan --all` | [Storage coverage and planned interruptions](backup.md#plan) | `planSHA256`, `stores[]`, `mounts[].store`, `stops[].apps`, `problems[]`, `configSHA256`, on a refusal optional `code`, `zone` and `app` |
 | `hive backup verify --input GEN --config DIR` | [Offline check of the selected generation](backup.md#verify) | `viaLatest`, `result.generation`, `result.manifestSHA256`, `configCheck.match` |
+| `hive backup verify --input - --expect-manifest-sha256 HEX [--manifest FILE]` | [Read a generation from a tar stream](backup.md#verify-a-stream) | Require both processes to succeed, `outcome: verified`, `input: "-"`, `viaLatest: false`, empty `result.directory` and the expected generation and manifest SHA-256. |
 | `hive backup restore --input GEN --receipt FILE --dry-run` | [Recovery inputs and the empty destination](backup.md#restore) | `outcome: checked`, `dryRun: true`, `stores[]`, `result.phase`, `result.apps[]` |
+| `hive recovery release --dry-run` | [What a release would mount and start](backup.md#restore), owner only | `outcome: checked`, `dryRun: true`, `result.phase` (`ready`, or `releasing` on a retry), optional `result.mounts[]`, `result.apps[]` |
 | `hive new --app APP --zone ZONE … [--dry-run]` | Draft one app | `outcome`, `config`, `zone`, `files[].path`, preview-only `files[].content`, `privateGuard`, `hostPort`, `portsProvisional`, `createsNetwork`, `volumes[].name`, `volumes[].target`, `notes[]` |
 | `hive share --app APP SOURCE --at /NAME [--writable] [--dry-run]` | Draft an owner folder mount | `outcome`, `config`, `app`, `zone`, `zoneApps[]`, `access` (`ro` or `rw`), `edits[]`, `notes[]` |
 | `hive ports` | Config and local account assignments | `zones[].first`, `last`, `next` (null if full), `used[]` |
@@ -67,6 +69,13 @@ for zero or multiple mounts.
 are visible in the preview. Keep secrets out of `--env`.
 
 ## Verify an upgrade
+
+For a production release, build from a clean Git checkout. Confirm
+`git status --porcelain` is empty, run `go build -trimpath -buildvcs=true -o hive .`
+and check `./hive version --json`. Require `client.revision` to equal the full
+commit ID from `git rev-parse HEAD` and `client.modified` to be absent or
+false. Record the commit and the executable's SHA-256. Verify any pins
+in the backup and recovery system before replacing the installed build.
 
 Run `./hive version` on a candidate for its SHA-256 and embedded Git revision when present. After upgrading, as owner run `./hive version --service --json` and require exit 0 with `match: true`. The two executable hashes must agree even if the Git revisions match. The check reads the live executable of each process, so replacing a file without restarting the service can be detected. A mismatch returns the two hashes and exit 1. If the service cannot report its hash, stop the upgrade check. Check `hive version` on the normal command path as well.
 
@@ -320,9 +329,9 @@ Use the installed client and service together. The following commands **make cha
 
 | Command | How to interpret a completed response |
 |---|---|
-| `hive backup prepare --all --allow-stop --output DIR --json` | Allows the planned stops. On `prepared`, pin `handoff.directory` and `handoff.manifestSHA256` and compare `handoff.external` with the paths you reviewed. See the [backup job example](../examples/backup-inventory/README.md). |
+| `hive backup prepare --all --allow-stop --expect-plan-sha256 HEX --output DIR --json` | Allows the stops of the plan with that `planSHA256`. The guard is optional. On `code: plan_changed`, plan and review again. On `prepared`, every archive is already verified. Pin `handoff.directory` and `handoff.manifestSHA256` and compare `handoff.external` with the paths you reviewed. On a failure, check `code`, `phase`, `zone`, `app` and the `stop` and `restart` status in `timings.zones[]`. See the [backup job example](../examples/backup-inventory/README.md). |
 | `hive backup restore --input GEN --receipt FILE --json` | `restored` with `result.phase: ready` means the import finished and the apps remain held. If interrupted, inspect `hive status --json` and follow the [phase instructions](backup.md#restore). |
-| `hive recovery release --json` | `released` means Hive confirmed the recorded images and app health. On a failure some apps may already be running. Keep the host isolated until you check the data. |
+| `hive recovery release --json` | `released` means Hive confirmed the recorded images and app health. It also mounts the views listed in `result.mounts[]`. On failure, `recoveryPhase: releasing` means some apps may already be running. Check `hive status` if the phase is absent. Fix the cause and retry. Keep the host isolated until you check the data. |
 | `hive apply --all --json` | `ok` covers the entire request. `outcome` reports `refused`, `failed`, `partial`, `applied` or `unchanged`. With `partial` some changes succeeded. With `code: verification_failed` the host matches the files but final checks failed or were unavailable. Inspect `planned`, `made`, `failed`, `unattempted`, optional `remaining` and `checks`. For attempted changes that failed, inspect `failures[]` for `kind`, `scope` and optional `zone` and `app`. A failed group of Caddy changes uses `proxy-batch` and an app that failed to start with a zone manager uses `zone-not-up`. Native errors remain on stderr. A successful reconciliation can still fail its final checks. |
 | `hive restart --app notes --json` | `app`, `zone`, `ok` and `outcome`. Observations include `state` and, if present, `health`. A running app can still have `starting` health. Recheck after interruption. |
 | `hive release update --app notes --json` | Owner release result. Only `updated` and `up_to_date` succeed. Check `rejected`, `failed`, `refused` or `unknown` before proceeding. |

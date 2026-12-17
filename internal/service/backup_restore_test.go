@@ -364,7 +364,7 @@ func (w *restoreWorld) ops() restoreOps {
 				now := look.App{Name: a.Name, Zone: z.Name, State: look.Stopped}
 				if w.f.ZoneUnits[state.ZoneUnitKey(z.UID, a.Unit)] {
 					now = look.App{Name: a.Name, Zone: z.Name, State: look.Running, Health: cmp.Or(w.health[z.Name+"/"+a.Name], "healthy"), ImageID: w.images[z.Name+"/"+a.Name],
-						Container: &look.Container{Name: a.Name, State: "running"}}
+						Container: &look.Container{Name: a.Name, ID: hexOf("container " + a.Name), State: "running"}}
 				}
 				apps[a.Name] = now
 			}
@@ -534,7 +534,7 @@ func TestRestoreThenRelease(t *testing.T) {
 	}
 
 	w.images["notes/notes"], w.images["media/tunes"] = notesImage, tunesImage
-	released, err := s.releaseWith(context.Background(), w.ops())
+	released, err := s.releaseWith(context.Background(), false, w.ops())
 	if err != nil {
 		t.Fatalf("release: %v\n%s", err, w.log)
 	}
@@ -547,7 +547,7 @@ func TestRestoreThenRelease(t *testing.T) {
 		"2000/notes.service",
 		"2001/tunes.service",
 	})
-	if _, err := s.releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "not held") {
+	if _, err := s.releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "not held") {
 		t.Errorf("a second release: %v", err)
 	}
 }
@@ -792,7 +792,7 @@ func TestRestoreFailureStaysHeld(t *testing.T) {
 				if _, err := w.restore(s, false); err == nil || !strings.Contains(err.Error(), "did not finish") {
 					t.Errorf("another restore: %v", err)
 				}
-				if _, err := s.releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "Nothing was started") {
+				if _, err := s.releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "Nothing was started") {
 					t.Errorf("a release: %v", err)
 				}
 			}
@@ -830,7 +830,7 @@ func TestReleaseWaitsForANormalRestart(t *testing.T) {
 		}
 		return apps
 	}
-	result, err := w.server().releaseWith(t.Context(), ops)
+	result, err := w.server().releaseWith(t.Context(), false, ops)
 	if err != nil || seen < 2 || result.Phase != phaseReleased {
 		t.Fatal(err, seen, result)
 	}
@@ -848,7 +848,7 @@ func TestReleaseRefusals(t *testing.T) {
 			writeConfig(t, w.folder, map[string]string{"Caddyfile": "import sites/*.caddy\n# edited during preflight\n"})
 			return nil
 		}
-		_, err := w.server().releaseWith(t.Context(), ops)
+		_, err := w.server().releaseWith(t.Context(), false, ops)
 		wantLines(t, "app files and units", appFiles(w.f), nil)
 		if err == nil || !strings.Contains(err.Error(), "configuration changed") || w.phase() != phaseReady {
 			t.Fatalf("release: %v, phase %q", err, w.phase())
@@ -857,7 +857,7 @@ func TestReleaseRefusals(t *testing.T) {
 	t.Run("a missing directory still listed by Podman", func(t *testing.T) {
 		w := restored(t)
 		w.failOn["check tunes-db"] = errors.New("missing volume directory")
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "missing volume directory") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "missing volume directory") {
 			t.Fatalf("release: %v", err)
 		}
 		wantLines(t, "app files and units", appFiles(w.f), nil)
@@ -865,7 +865,7 @@ func TestReleaseRefusals(t *testing.T) {
 	t.Run("an emptied vault", func(t *testing.T) {
 		w := restored(t)
 		w.f.Remove(vault + "/note.md")
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "is empty") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "is empty") {
 			t.Fatalf("release: %v", err)
 		}
 		wantLines(t, "app files and units", appFiles(w.f), nil)
@@ -873,7 +873,7 @@ func TestReleaseRefusals(t *testing.T) {
 	t.Run("a tag moved before release", func(t *testing.T) {
 		w := restored(t)
 		w.failOn["starts"] = errors.New("the image tag changed")
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "the image tag changed") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "the image tag changed") {
 			t.Fatalf("release: %v", err)
 		}
 		wantLines(t, "app files and units", appFiles(w.f), nil)
@@ -881,7 +881,7 @@ func TestReleaseRefusals(t *testing.T) {
 	t.Run("missing folder view", func(t *testing.T) {
 		w := restored(t)
 		delete(w.f.Mounts, "/var/lib/hive/folders/notes/vault")
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "view") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "view") {
 			t.Fatalf("release: %v", err)
 		}
 		wantLines(t, "app files and units", appFiles(w.f), nil)
@@ -889,7 +889,7 @@ func TestReleaseRefusals(t *testing.T) {
 	t.Run("another configuration", func(t *testing.T) {
 		w := restored(t)
 		writeConfig(t, w.folder, map[string]string{"Caddyfile": "import sites/*.caddy\n# changed\n"})
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "is not the one of this generation") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "is not the one of this generation") {
 			t.Fatalf("release: %v", err)
 		}
 		if w.phase() != phaseReady {
@@ -900,7 +900,7 @@ func TestReleaseRefusals(t *testing.T) {
 	t.Run("a missing volume", func(t *testing.T) {
 		w := restored(t)
 		delete(w.volumes[mediaUID], "tunes-db")
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "volume media/volume/tunes-db is missing") || !strings.Contains(err.Error(), "Nothing was started") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "volume media/volume/tunes-db is missing") || !strings.Contains(err.Error(), "Nothing was started") {
 			t.Fatalf("release: %v", err)
 		}
 		if w.phase() != phaseReady {
@@ -912,7 +912,7 @@ func TestReleaseRefusals(t *testing.T) {
 		w := restored(t)
 		w.f.Remove(music + "/song.flac")
 		w.f.Remove(music)
-		if _, err := w.server().releaseWith(context.Background(), w.ops()); err == nil || !strings.Contains(err.Error(), "media/shared/music is missing") {
+		if _, err := w.server().releaseWith(context.Background(), false, w.ops()); err == nil || !strings.Contains(err.Error(), "media/shared/music is missing") {
 			t.Fatalf("release: %v", err)
 		}
 		wantLines(t, "app files and units", appFiles(w.f), nil)
@@ -931,21 +931,368 @@ func TestReleaseRefusals(t *testing.T) {
 			good := maps.Clone(w.images)
 			tc.set(w)
 			s := w.server()
-			_, err := s.releaseWith(context.Background(), w.ops())
+			_, err := s.releaseWith(context.Background(), false, w.ops())
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "stays held") {
 				t.Fatalf("release: %v; want %q", err, tc.want)
 			}
-			if w.phase() != phaseReady {
+			if w.phase() != phaseReleasing {
 				t.Fatalf("hold %s", w.phase())
 			}
 			// Once it runs as it was backed up, the release goes on from
 			// where it stopped.
 			w.images, w.health = good, map[string]string{}
-			released, err := s.releaseWith(context.Background(), w.ops())
+			released, err := s.releaseWith(context.Background(), false, w.ops())
 			if err != nil || released.Phase != phaseReleased || w.phase() != "" {
 				t.Fatalf("release again: %+v, %v, hold %q", released, err, w.phase())
 			}
 		})
+	}
+}
+
+const (
+	vaultView = plan.FoldersDir + "/notes/vault"
+	musicView = plan.FoldersDir + "/tunes/music"
+)
+
+// unmounted leaves views as a boot into a target that does not start them.
+func (w *restoreWorld) unmounted(views ...string) {
+	for _, view := range views {
+		statetest.Apply(w.f, nil, diff.Change{Kind: diff.UnmountFolder, Unit: plan.MountUnit(view), Path: view})
+	}
+}
+
+// mounts are the changes that mount or unmount a view, from the one at on.
+func (w *restoreWorld) mounts(from int) []string {
+	var found []string
+	for _, done := range w.changer.Done[from:] {
+		if strings.Contains(done, "mount ") {
+			found = append(found, done)
+		}
+	}
+	return found
+}
+
+// What the change that mounts each view is called.
+const (
+	mountVault = "notes: mount " + vault + " for notes"
+	mountMusic = "media: mount " + music + " for tunes"
+)
+
+func wantMounts(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.EqualFunc(got, want, strings.HasPrefix) {
+		t.Errorf("mounted:\n got:  %q\n want: %q", got, want)
+	}
+}
+
+func (w *restoreWorld) release(dryRun bool) (backup.RecoveryResult, error) {
+	return w.server().releaseWith(context.Background(), dryRun, w.ops())
+}
+
+// After a boot that left the views out, a dry run lists them and changes
+// nothing, and the release mounts exactly those before it starts an app.
+func TestReleaseMountsIdleViews(t *testing.T) {
+	for _, tc := range []struct{ views, want, mounts []string }{
+		{nil, nil, nil},
+		{[]string{musicView}, []string{"tunes/music"}, []string{mountMusic}},
+		{[]string{vaultView, musicView}, []string{"tunes/music", "notes/vault"}, []string{mountMusic, mountVault}},
+	} {
+		w := restored(t)
+		w.unmounted(tc.views...)
+		before, done := machineSnapshot(w.f), len(w.changer.Done)
+		dry, err := w.release(true)
+		if err != nil || dry.Phase != phaseReady || w.phase() != phaseReady {
+			t.Fatalf("dry run: %+v, %v, hold %s", dry, err, w.phase())
+		}
+		wantLines(t, "planned", dry.Mounts, tc.want)
+		if machineSnapshot(w.f) != before || len(w.changer.Done) != done {
+			t.Fatalf("the dry run changed something: %v", w.changer.Done[done:])
+		}
+		result, err := w.release(false)
+		if err != nil || result.Phase != phaseReleased || w.phase() != "" {
+			t.Fatalf("release: %+v, %v", result, err)
+		}
+		wantLines(t, "reported", result.Mounts, tc.want)
+		// Each once, by the release and not again by its apply.
+		wantMounts(t, w.mounts(done), tc.mounts...)
+		if len(tc.mounts) > 0 && !strings.HasPrefix(w.changer.Done[done+len(tc.mounts)], tc.mounts[len(tc.mounts)-1]) {
+			t.Errorf("something else came before the views: %v", w.changer.Done[done:])
+		}
+	}
+}
+
+// Whatever else differs, no view is mounted and no app starts: the dry run
+// and the release say the same.
+func TestReleaseMountsNothingOnAMismatch(t *testing.T) {
+	unit := plan.SystemUnitsDir + "/" + plan.MountUnit(vaultView)
+	for _, tc := range []struct {
+		name string
+		set  func(w *restoreWorld)
+		want string
+	}{
+		{"a comment of a unit", func(w *restoreWorld) {
+			n := w.f.Nodes[unit]
+			w.f.PutFile(unit, 0o644, 0, 0, append([]byte("# edited\n"), n.Content...))
+		}, "its content differs"},
+		{"a missing unit", func(w *restoreWorld) { w.f.Remove(unit) }, "install " + unit},
+		{"a unit that others write", func(w *restoreWorld) { w.f.Nodes[unit].Info.Mode = 0o666 }, "owner and mode"},
+		{"a disabled unit", func(w *restoreWorld) { w.f.Units[plan.MountUnit(vaultView)] = state.Unit{} }, "is not enabled"},
+		{"a drop-in of the unit", func(w *restoreWorld) { w.f.PutFile(unit+".d/x.conf", 0o644, 0, 0, nil) }, "changes its unit"},
+		{"a drop-in of all views", func(w *restoreWorld) {
+			w.f.PutFile("/run/systemd/system/var-lib-hive-folders-.mount.d/x.conf", 0o644, 0, 0, nil)
+		}, "changes its unit"},
+		{"a drop-in of all mounts", func(w *restoreWorld) {
+			w.f.PutFile("/usr/lib/systemd/system/mount.d/x.conf", 0o644, 0, 0, nil)
+		}, "changes its unit"},
+		{"a unit that comes first", func(w *restoreWorld) {
+			w.f.PutFile("/run/systemd/transient/"+plan.MountUnit(vaultView), 0o644, 0, 0, nil)
+		}, "comes before its unit"},
+		{"an active unit without a mount", func(w *restoreWorld) {
+			w.f.Units[plan.MountUnit(vaultView)] = state.Unit{Enabled: true, Active: true}
+		}, "active without its mount"},
+		{"files under the view", func(w *restoreWorld) { w.f.PutFile(vaultView+"/foreign", 0o600, 0, 0, nil) }, "holds files"},
+		{"a link under the view", func(w *restoreWorld) { w.f.PutLink(vaultView, "/etc") }, "mount point"},
+		{"a mount over the app's views", func(w *restoreWorld) {
+			w.f.Mounts[plan.FoldersDir+"/notes"] = state.Mount{Mounted: true}
+		}, "something else is mounted"},
+		{"an open folder of views", func(w *restoreWorld) { w.f.Nodes[plan.FoldersDir+"/notes"].Info.Mode = 0o755 }, "owner and mode"},
+		{"another view that is wrong", func(w *restoreWorld) {
+			m := w.f.Mounts[musicView]
+			m.ReadOnly = false
+			w.f.Mounts[musicView] = m
+		}, "it can be written"},
+		{"another view of another folder", func(w *restoreWorld) { w.f.Nodes[musicView].Info.Ino++ }, "another folder"},
+		{"a stray view", func(w *restoreWorld) { w.f.PutDir(plan.FoldersDir+"/notes/old", 0, 0, 0) }, "unmount "},
+		{"a source of another user", func(w *restoreWorld) { w.f.Nodes[vault].Info.UID = 1234 }, "not a folder of ada"},
+		{"a changed zone", func(w *restoreWorld) { w.f.Remove(plan.LingerDir + "/hive-media") }, "enable lingering"},
+		{"an app installed while ready", func(w *restoreWorld) {
+			w.f.PutFile(plan.QuadletsDir+"/2000/notes.container", 0o644, 0, 0, nil)
+		}, "installs no unit of an app"},
+		{"an app that runs while ready", func(w *restoreWorld) {
+			w.f.ZoneUnits[state.ZoneUnitKey(notesUID, "notes.service")] = true
+		}, "runs during a held recovery"},
+		{"a missing volume", func(w *restoreWorld) { delete(w.volumes[mediaUID], "tunes-db") }, "is missing"},
+		{"a moved image", func(w *restoreWorld) { w.failOn["starts"] = errors.New("the image tag changed") }, "image tag changed"},
+		{"another configuration", func(w *restoreWorld) {
+			writeConfig(w.t, w.folder, map[string]string{"Caddyfile": "import sites/*.caddy\n# changed\n"})
+		}, "is not the one of this generation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := restored(t)
+			w.unmounted(vaultView)
+			tc.set(w)
+			before, done := machineSnapshot(w.f), len(w.changer.Done)
+			for _, dryRun := range []bool{true, false} {
+				if _, err := w.release(dryRun); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("dry run %v: %v; want %q", dryRun, err, tc.want)
+				}
+			}
+			if machineSnapshot(w.f) != before || len(w.changer.Done) != done || w.phase() != phaseReady {
+				t.Errorf("changed: done %v, hold %s", w.changer.Done[done:], w.phase())
+			}
+		})
+	}
+}
+
+// A correct live mount must not hide a changed unit that would give the
+// app another folder on the next boot. A retry applies the same checks.
+func TestReleaseChecksExistingViewsToo(t *testing.T) {
+	unit := plan.SystemUnitsDir + "/" + plan.MountUnit(vaultView)
+	for _, partial := range []bool{false, true} {
+		for _, tc := range []struct {
+			what   string
+			change func(*restoreWorld)
+		}{
+			{"unit changed", func(w *restoreWorld) { w.f.Nodes[unit].Info.Mode = 0o666 }},
+			{"stray view", func(w *restoreWorld) { w.f.PutDir(plan.FoldersDir+"/notes/old", 0, 0, 0) }},
+			{"overridden unit", func(w *restoreWorld) {
+				w.f.PutFile(unit+".d/other.conf", 0o644, 0, 0, []byte("[Mount]\nWhat=/other\n"))
+			}},
+			{"wrong mount", func(w *restoreWorld) { w.f.Nodes[vaultView].Info.Ino++ }},
+		} {
+			t.Run(fmt.Sprintf("%s partial=%v", tc.what, partial), func(t *testing.T) {
+				w := restored(t)
+				if partial {
+					w.health["media/tunes"] = "unhealthy"
+					if _, err := w.release(false); err == nil || w.phase() != phaseReleasing {
+						t.Fatalf("release: %v, hold %s", err, w.phase())
+					}
+					clear(w.health)
+				}
+				tc.change(w)
+				before, phase, done := machineSnapshot(w.f), w.phase(), len(w.changer.Done)
+				for _, dryRun := range []bool{true, false} {
+					if _, err := w.release(dryRun); err == nil {
+						t.Fatalf("accepted %s (dry run %v)", tc.what, dryRun)
+					}
+				}
+				if w.phase() != phase || len(w.changer.Done) != done || machineSnapshot(w.f) != before {
+					t.Fatal("a refused release changed the machine")
+				}
+			})
+		}
+	}
+}
+
+// A mount that fails, or a machine that changes while views are mounted,
+// leaves the hold ready with no app; a retry mounts only what is missing.
+func TestReleaseMountFailureStaysReady(t *testing.T) {
+	w := restored(t)
+	w.unmounted(vaultView, musicView)
+	dry, err := w.release(true)
+	if err != nil || len(dry.Mounts) != 2 {
+		t.Fatalf("dry run: %+v, %v", dry, err)
+	}
+	var fails string
+	for _, f := range w.desired().Folders() {
+		if f.View == vaultView {
+			fails = fmt.Sprintf("%s: mount %s for %s at %s (%s)", f.Zone, f.Path, f.App, f.View, f.Translation())
+		}
+	}
+	w.changer.Fail[fails] = "unit failed"
+	done := len(w.changer.Done)
+	if _, err := w.release(false); err == nil || !strings.Contains(err.Error(), "not all mounted") {
+		t.Fatalf("release: %v", err)
+	}
+	wantMounts(t, w.mounts(done), mountMusic)
+	if w.phase() != phaseReady {
+		t.Errorf("hold %s", w.phase())
+	}
+	wantLines(t, "app files and units", appFiles(w.f), nil)
+
+	// The second look at the machine, after the mounts, finds one gone.
+	clear(w.changer.Fail)
+	ops := w.ops()
+	looks := 0
+	ops.starts = func(context.Context, *plan.Zone, []backup.App) error {
+		if looks++; looks == 3 {
+			w.unmounted(musicView)
+		}
+		return nil
+	}
+	if _, err := w.server().releaseWith(t.Context(), false, ops); err == nil || !strings.Contains(err.Error(), "gone again: tunes/music") {
+		t.Fatalf("a view lost before the apply: %v", err)
+	}
+	if w.phase() != phaseReady {
+		t.Errorf("hold %s", w.phase())
+	}
+	wantLines(t, "app files and units", appFiles(w.f), nil)
+
+	done = len(w.changer.Done)
+	result, err := w.release(false)
+	if err != nil || result.Phase != phaseReleased {
+		t.Fatalf("retry: %+v, %v", result, err)
+	}
+	wantMounts(t, w.mounts(done), mountMusic)
+}
+
+// A release that began is never taken for a machine that holds no app: its
+// retry leaves the views that are there alone, mounts one that a reboot
+// left out, and refuses one whose app still runs.
+func TestPartialReleaseAfterReboot(t *testing.T) {
+	partial := func(t *testing.T) *restoreWorld {
+		w := restored(t)
+		w.health["media/tunes"] = "unhealthy"
+		if _, err := w.release(false); err == nil || w.phase() != phaseReleasing {
+			t.Fatalf("release: %v, hold %s", err, w.phase())
+		}
+		w.health = map[string]string{}
+		return w
+	}
+	t.Run("dry run", func(t *testing.T) {
+		w := partial(t)
+		before := machineSnapshot(w.f)
+		dry, err := w.release(true)
+		var status look.Status
+		w.server().noteRecovery(&status)
+		if status.RecoveryPhase != phaseReleasing || len(status.Notes) != 1 || !strings.Contains(status.Notes[0], "may have started") {
+			t.Errorf("status %+v", status)
+		}
+		if err != nil || dry.Phase != phaseReleasing || len(dry.Mounts) != 0 || machineSnapshot(w.f) != before || w.phase() != phaseReleasing {
+			t.Fatalf("%+v, %v, hold %s", dry, err, w.phase())
+		}
+	})
+	t.Run("no second restore", func(t *testing.T) {
+		w := partial(t)
+		if _, err := w.restore(w.server(), false); err == nil || !strings.Contains(err.Error(), "its release began") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("the app runs", func(t *testing.T) {
+		w := partial(t)
+		w.unmounted(vaultView)
+		done := len(w.changer.Done)
+		if _, err := w.release(false); err == nil || !strings.Contains(err.Error(), "notes/notes is not known to be stopped") {
+			t.Fatal(err)
+		}
+		if len(w.changer.Done) != done || w.phase() != phaseReleasing {
+			t.Errorf("done %v, hold %s", w.changer.Done[done:], w.phase())
+		}
+	})
+	t.Run("the app is down", func(t *testing.T) {
+		w := partial(t)
+		w.unmounted(vaultView)
+		delete(w.f.ZoneUnits, state.ZoneUnitKey(notesUID, "notes.service"))
+		done := len(w.changer.Done)
+		result, err := w.release(false)
+		if err != nil || result.Phase != phaseReleased || w.phase() != "" {
+			t.Fatalf("%+v, %v", result, err)
+		}
+		wantMounts(t, w.mounts(done), mountVault)
+	})
+	t.Run("a changed unit", func(t *testing.T) {
+		w := partial(t)
+		w.unmounted(vaultView)
+		clear(w.f.ZoneUnits)
+		w.f.Nodes[plan.SystemUnitsDir+"/"+plan.MountUnit(musicView)].Info.Mode = 0o666
+		done := len(w.changer.Done)
+		if _, err := w.release(false); err == nil || !strings.Contains(err.Error(), "owner and mode") || len(w.changer.Done) != done {
+			t.Fatal(err, w.changer.Done[done:])
+		}
+	})
+}
+
+// Only an app with nothing running may have its view mounted under it.
+func TestIdleApp(t *testing.T) {
+	container := func(state string) *look.Container { return &look.Container{State: state} }
+	for _, tc := range []struct {
+		app  look.App
+		want bool
+	}{
+		{look.App{State: look.Stopped}, true},
+		{look.App{State: look.Missing}, true},
+		{look.App{State: look.Failed, Container: container("exited")}, true},
+		{look.App{State: look.Stopped, Container: container("running")}, false},
+		{look.App{State: look.Failed, Container: container("stopping")}, false},
+		{look.App{State: look.Starting}, false},
+		{look.App{State: look.Restarting}, false},
+		{look.App{State: look.Unknown}, false},
+		{look.App{}, false},
+	} {
+		if idle(tc.app) != tc.want {
+			t.Errorf("%+v: want %v", tc.app, tc.want)
+		}
+	}
+}
+
+// An interrupted import is neither previewed nor released, and changes
+// nothing: it never goes on by itself.
+func TestReleasePreviewNeedsAFinishedImport(t *testing.T) {
+	w := newRestoreWorld(t)
+	for _, want := range []string{"Nothing is restored yet", "did not finish"} {
+		for _, dryRun := range []bool{true, false} {
+			if _, err := w.release(dryRun); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("dry run %v: %v, want %q", dryRun, err, want)
+			}
+		}
+		if w.phase() == phaseHeld {
+			if err := w.hold.Importing(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if w.phase() != phaseImporting || len(w.changer.Done) != 0 {
+		t.Errorf("hold %s, done %v", w.phase(), w.changer.Done)
 	}
 }
 

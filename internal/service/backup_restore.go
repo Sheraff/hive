@@ -35,7 +35,8 @@ import (
 // The hold (execute.RecoveryHold) is set by "hive setup --recovery" on a
 // machine without zones, and only this file moves it on: held, then
 // importing before the first account or store is made, then ready once
-// every store and image is in place and checked. A restore that fails or
+// every store and image is in place and checked, then releasing just before
+// the first app can start. A restore that fails or
 // is cut off, by its caller or a reboot, leaves it importing: the target
 // is partial, and no restore begins on it again. Nothing ever retries an
 // import over what an earlier one left.
@@ -58,6 +59,7 @@ const (
 	phaseHeld      = "held"
 	phaseImporting = "importing"
 	phaseReady     = "ready"
+	phaseReleasing = "releasing"
 	phaseReleased  = "released"
 )
 
@@ -100,11 +102,19 @@ func (s *Server) restore(ctx context.Context, req backup.RestoreRequest, src bac
 	return s.restoreWith(ctx, req, src, s.restoreOps())
 }
 
-// releaseRecovery ends a ready hold: it starts every app with an ordinary
-// apply, checks that each runs, healthy, from the image it ran at the
-// backup, and only then lifts the hold.
+// releaseRecovery ends a ready hold: it mounts the views that a boot left
+// out, starts every app with an ordinary apply, checks that each runs,
+// healthy, from the image it ran at the backup, and only then lifts the
+// hold.
 func (s *Server) releaseRecovery(ctx context.Context) (backup.RecoveryResult, error) {
-	return s.releaseWith(ctx, s.restoreOps())
+	return s.releaseWith(ctx, false, s.restoreOps())
+}
+
+// previewRecovery checks what a release would start from and lists the
+// views it would mount. It only reads, and the phase it answers is the one
+// the hold is in.
+func (s *Server) previewRecovery(ctx context.Context) (backup.RecoveryResult, error) {
+	return s.releaseWith(ctx, true, s.restoreOps())
 }
 
 // recovering runs f as a change of the setup: alone, as "hive apply" is
@@ -148,6 +158,8 @@ func holdWords(phase, want string) string {
 		if want == phaseHeld {
 			return "A generation is restored already. Start it with hive recovery release."
 		}
+	case phaseReleasing:
+		return "A generation is restored already, and its release began. Finish it with hive recovery release."
 	}
 	return fmt.Sprintf("The recovery hold is %q.", phase)
 }
@@ -879,7 +891,10 @@ func (s *Server) zoneVolumeNames(ctx context.Context, uid int) (map[string]bool,
 	return names, nil
 }
 
-func (s *Server) releaseWith(ctx context.Context, ops restoreOps) (backup.RecoveryResult, error) {
+// releaseWith is a release, or with dryRun the checks of one. A release that
+// fails before any app could start leaves the hold ready, with the views it
+// mounted; one that fails later leaves it releasing. Both can be run again.
+func (s *Server) releaseWith(ctx context.Context, dryRun bool, ops restoreOps) (backup.RecoveryResult, error) {
 	var result backup.RecoveryResult
 	err := s.recovering(ctx, func() error {
 		st, err := s.Hold.State()
@@ -887,7 +902,8 @@ func (s *Server) releaseWith(ctx context.Context, ops restoreOps) (backup.Recove
 			s.Log.Printf("release: the recovery hold cannot be read: %v", err)
 			return &problem{http.StatusConflict, "The recovery hold cannot be read. Nothing was started."}
 		}
-		if st.Phase != phaseReady {
+		result.Phase = st.Phase
+		if st.Phase != phaseReady && st.Phase != phaseReleasing {
 			return &problem{http.StatusConflict, holdWords(st.Phase, phaseReady) + " Nothing was started."}
 		}
 		// The hold has checked its manifest and sum; they are checked
@@ -899,9 +915,33 @@ func (s *Server) releaseWith(ctx context.Context, ops restoreOps) (backup.Recove
 		if t.sum != st.ManifestSHA256 {
 			return &problem{http.StatusConflict, "The recovery hold names another manifest than the one it holds. Nothing was started."}
 		}
-		result = t.result(phaseReady)
-		if err := s.releasePreflight(ctx, t, ops); err != nil {
+		result = t.result(st.Phase)
+		views, err := s.releasePreflight(ctx, t, st.Phase, ops)
+		if err != nil {
 			return err
+		}
+		if dryRun {
+			result.Mounts = viewNames(views)
+			return nil
+		}
+		if err := s.mountViews(ctx, t, st.Phase, views, ops); err != nil {
+			return err
+		}
+		result.Mounts = viewNames(views)
+		if st.Phase == phaseReady {
+			// Until here no app could start. A configuration that changed
+			// since it was checked is found while the hold still says so.
+			if mach, err := s.load(); err != nil || mach.cfg.BackupDigest() != t.manifest.ConfigSHA256 {
+				return errors.New("the installed configuration changed before the apps could start. Nothing was started. Restore the configuration of this generation and retry hive recovery release")
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := s.Hold.Releasing(t.manifest, t.sum); err != nil {
+				s.Log.Printf("release: the hold cannot record the release: %v", err)
+				return errors.New("the recovery hold cannot record the release. Nothing was started")
+			}
+			result.Phase = phaseReleasing
 		}
 		s.Log.Printf("release: starting generation %s", t.manifest.Generation)
 		if err := s.startReleased(ctx, t.manifest.ConfigSHA256); err != nil {
@@ -927,11 +967,54 @@ func (s *Server) releaseWith(ctx context.Context, ops restoreOps) (backup.Recove
 	return result, err
 }
 
-// releasePreflight checks what the release starts from: every zone with
-// its user, every volume of the generation and every input on the host.
-// A release that failed earlier may have installed apps already; an
-// ordinary apply then goes on from there.
-func (s *Server) releasePreflight(ctx context.Context, t *recoveryTarget, ops restoreOps) error {
+// viewNames names the views of changes that mount them, as app/folder.
+func viewNames(views []diff.Change) []string {
+	var names []string
+	for _, c := range views {
+		names = append(names, c.Folder.App+"/"+c.Folder.Name)
+	}
+	return names
+}
+
+// mountViews mounts the views that the preflight found missing, by starting
+// the units that are installed (execute.RunHeld). systemd reads its units
+// again first, so that it holds the files that were checked. Then the whole
+// preflight runs again: what it checked may have changed meanwhile, and no
+// app starts until every view is there.
+func (s *Server) mountViews(ctx context.Context, t *recoveryTarget, phase string, views []diff.Change, ops restoreOps) error {
+	if len(views) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.Log.Printf("release: mounting %s", strings.Join(viewNames(views), ", "))
+	env := s.host(ctx, &stream{stdout: io.Discard, stderr: io.Discard})
+	reload := diff.Change{Kind: diff.ReloadSystemd, Scope: diff.Zones, Text: "make systemd read its units again"}
+	var failed []string
+	outcome := execute.RunHeld(slices.Concat([]diff.Change{reload}, views), env.Machine, s.State, func(c diff.Change, err error) {
+		failed = append(failed, c.String())
+		s.Log.Printf("release: %s: %v", c, err)
+	})
+	if len(failed) > 0 || len(outcome.NotMade) > 0 {
+		return fmt.Errorf("the views were not all mounted, and this attempt started no app: %s. The machine stays held. Run hive recovery release --dry-run, then retry hive recovery release", strings.Join(failed, "; "))
+	}
+	left, err := s.releasePreflight(ctx, t, phase, ops)
+	if err != nil {
+		return err
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("these views were mounted and are gone again: %s. This attempt started no app, and the machine stays held", strings.Join(viewNames(left), ", "))
+	}
+	return nil
+}
+
+// releasePreflight checks, reading only, what the release starts from:
+// every zone with its user, every volume of the generation and every input
+// on the host. It returns the views that are missing and may be mounted.
+// A release that failed earlier (phaseReleasing) may have installed apps
+// already; an ordinary apply then goes on from there.
+func (s *Server) releasePreflight(ctx context.Context, t *recoveryTarget, phase string, ops restoreOps) ([]diff.Change, error) {
 	var reasons []string
 	for _, z := range t.mach.desired.Zones {
 		if !t.mach.created[z.Name] {
@@ -954,7 +1037,7 @@ func (s *Server) releasePreflight(ctx context.Context, t *recoveryTarget, ops re
 		}
 		info, err := s.State.Stat(st.Path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if info.Kind != state.Dir && !(st.Kind == backup.StoreBind && info.Kind == state.File) {
 			reasons = append(reasons, fmt.Sprintf("%s is missing at %s.", st.ID, st.Path))
@@ -964,19 +1047,50 @@ func (s *Server) releasePreflight(ctx context.Context, t *recoveryTarget, ops re
 			}
 		}
 	}
-	for _, f := range t.mach.desired.Folders() {
-		issue, err := diff.ViewProblem(s.State, f)
-		if err != nil {
-			return err
-		}
-		if issue != "" {
-			reasons = append(reasons, fmt.Sprintf("The view %s of %s is unavailable (%s).", f.View, f.Path, issue))
-		}
+	views, problems, err := diff.ReleaseViews(t.mach.desired, s.State, phase == phaseReleasing)
+	if err != nil {
+		return nil, err
+	}
+	reasons = append(reasons, problems...)
+	if len(reasons) == 0 {
+		reasons = idleViews(ctx, t.mach.desired, views, ops)
 	}
 	if len(reasons) > 0 {
-		return refused("The restored generation is not all there. Nothing was started:", reasons)
+		intro := "The restored generation is not all there. Nothing was started:"
+		if phase == phaseReleasing {
+			intro = "The restored generation is not all there. This attempt started nothing, and apps of an earlier one may run:"
+		}
+		return nil, refused(intro, reasons)
 	}
-	return nil
+	return views, nil
+}
+
+// idleViews says why a missing view may not be mounted: its app has a
+// container that runs, which keeps the folder it was started with, whatever
+// is mounted now.
+func idleViews(ctx context.Context, d *plan.Desired, views []diff.Change, ops restoreOps) []string {
+	var reasons []string
+	seen := map[string]map[string]look.App{}
+	for _, c := range views {
+		f := c.Folder
+		if seen[f.Zone] == nil {
+			seen[f.Zone] = ops.apps(ctx, zoneOf(d, f.Zone))
+		}
+		if app, ok := seen[f.Zone][f.App]; !ok || !idle(app) {
+			reasons = append(reasons, fmt.Sprintf("The view %s of %s is not mounted, and %s/%s is not known to be stopped (%s). Stop the app first.",
+				f.View, f.Path, f.Zone, f.App, cmp.Or(app.State, look.Unknown)))
+		}
+	}
+	return reasons
+}
+
+// idle reports whether an app is known to have nothing running.
+func idle(a look.App) bool {
+	switch a.State {
+	case look.Stopped, look.Failed, look.Missing:
+		return a.Container == nil || slices.Contains([]string{"configured", "created", "exited", "stopped"}, a.Container.State)
+	}
+	return false
 }
 
 // startReleased starts the apps with an ordinary apply of the whole
@@ -1050,6 +1164,8 @@ func (s *Server) verifyReleased(ctx context.Context, t *recoveryTarget, ops rest
 					wrong = append(wrong, fmt.Sprintf("%s is %s", key, cmp.Or(now.State, "not running")))
 				case now.ImageID != images[key]:
 					wrong = append(wrong, fmt.Sprintf("%s runs image %s, not %s", key, brief(now.ImageID), brief(images[key])))
+				case !now.Ready():
+					waiting = append(waiting, key+" is not confirmed ready")
 				}
 			}
 		}

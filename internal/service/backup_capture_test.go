@@ -44,6 +44,11 @@ type captureWorld struct {
 	startDown bool
 	movedTag  bool
 	starts    int
+	// unlisted: no image can be measured as more than nothing.
+	unlisted bool
+	// looked changes or refuses the nth look at a zone, with the lock.
+	looked func(zone string, n int, z *look.Zone) error
+	looks  map[string]int
 	// Hooks, called without the lock.
 	afterImage  func(id string)
 	afterVolume func(zone, name string)
@@ -237,6 +242,15 @@ func (w *captureWorld) look(ctx context.Context, cz captureZone) (look.Zone, err
 		}
 		out.Apps = append(out.Apps, la)
 	}
+	if w.looks == nil {
+		w.looks = map[string]int{}
+	}
+	w.looks[z.name]++
+	if w.looked != nil {
+		if err := w.looked(z.name, w.looks[z.name], &out); err != nil {
+			return look.Zone{}, err
+		}
+	}
 	return out, nil
 }
 
@@ -326,6 +340,15 @@ func (w *captureWorld) volumeBytes(ctx context.Context, uid int, name string) (i
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return int64(len(w.byUID(uid).volumes[name])), nil
+}
+
+func (w *captureWorld) imageBytes(ctx context.Context, uid int, id string) (int64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.unlisted {
+		return 0, nil
+	}
+	return int64(len(w.images[id])), nil
 }
 
 func (w *captureWorld) saveVolume(ctx context.Context, uid int, name string, cold bool, dst io.Writer) error {
@@ -617,7 +640,7 @@ func TestCaptureSpaceRunsOutBeforeAnythingStops(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newCaptureWorld(t)
-			w.images[shelfImage] = strings.Repeat("x", tc.image)
+			w.images[shelfImage], w.unlisted = strings.Repeat("x", tc.image), true
 			req := w.request(true)
 			req.Available = 3<<20 + 10 + 40
 			_, err := testCapturer(w, io.Discard).run(context.Background(), req, newCaptureClient(w).sink)
@@ -883,12 +906,13 @@ func TestCaptureChecksTheZoneRightBeforeItStops(t *testing.T) {
 		w.zones["books"].apps["shelf"].container = hexID(77)
 	}
 	_, err := testCapturer(w, io.Discard).run(context.Background(), w.request(true), newCaptureClient(w).sink)
-	if err == nil || !strings.Contains(err.Error(), "zone books changed since it was planned: shelf no longer runs the planned container") {
+	if err == nil || !strings.Contains(err.Error(), "zone books: shelf no longer runs the planned container. Nothing in it was stopped") {
 		t.Fatal(err)
 	}
 	if events := w.logged(); indexOf(events, "stop") >= 0 {
 		t.Fatal(events)
 	}
+	wantFailure(t, err, "container_changed", "before_stop", "books", "shelf")
 	if _, found := w.recorded(); found {
 		t.Fatal("recorded an interruption that never happened")
 	}
@@ -908,6 +932,7 @@ func TestCaptureRechecksEverythingAfterwards(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the machine changed during the capture (differs in apps)") {
 		t.Fatal(err)
 	}
+	wantFailure(t, err, "container_changed", "recheck", "web", "clock")
 	checkRestarted(t, w)
 
 	// A release record that changes is refused too.
@@ -933,7 +958,7 @@ func TestCaptureReportsAFailedRestartApart(t *testing.T) {
 	var logs bytes.Buffer
 	_, err := testCapturer(w, &logs).run(context.Background(), w.request(true), newCaptureClient(w).sink)
 	var restart *captureRestartError
-	if !errors.As(err, &restart) || restart.Pending || restart.Zone != "books" || !slices.Equal(restart.Apps, []string{"indexer", "shelf"}) ||
+	if !errors.As(err, &restart) || restart.State != restartFailed || restart.Zone != "books" || !slices.Equal(restart.Apps, []string{"indexer", "shelf"}) ||
 		restart.Cause != nil || !strings.Contains(restart.Problem, "shelf is failed") {
 		t.Fatalf("%#v", err)
 	}
@@ -1009,7 +1034,7 @@ func TestAnUnrequestedStartIsKeptForTheNextServiceStart(t *testing.T) {
 	w.startDown = true
 	_, err := testCapturer(w, io.Discard).run(context.Background(), w.request(true), newCaptureClient(w).sink)
 	var restart *captureRestartError
-	if !errors.As(err, &restart) || !restart.Pending || w.starts < 2 {
+	if !errors.As(err, &restart) || restart.State != restartPending || w.starts < 2 {
 		t.Fatal(err, w.starts)
 	}
 	entry, found := w.recorded()
@@ -1018,7 +1043,7 @@ func TestAnUnrequestedStartIsKeptForTheNextServiceStart(t *testing.T) {
 	}
 	// Still unreachable when the service starts: the record stays, and the
 	// error makes the service try again.
-	if err := testCapturer(w, io.Discard).resume(context.Background()); !errors.As(err, &restart) || !restart.Pending {
+	if err := testCapturer(w, io.Discard).resume(context.Background()); !errors.As(err, &restart) || restart.State != restartPending {
 		t.Fatal(err)
 	}
 	if _, found := w.recorded(); !found {

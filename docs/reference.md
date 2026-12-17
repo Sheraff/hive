@@ -227,7 +227,8 @@ immediately. A manual account change can take up to five seconds to appear.
 | `POST /v1/prune?zone=[&zone=...]` | `hive prune --zone ZONE` with a separate flag per zone | a stream of events |
 | `POST /v2/backup/capture` | `hive backup prepare` | owner only: `101`, then archives by store or image ID, never a path |
 | `POST /v2/backup/restore` | `hive backup restore` | owner only: `101`, then the same frames toward the service |
-| `POST /v2/recovery/release` | `hive recovery release` | owner only: ends a [recovery hold](backup.md#restore) |
+| `GET /v2/recovery/release` | `hive recovery release --dry-run` | The owner can preview the mounts and apps required for release. |
+| `POST /v2/recovery/release` | `hive recovery release` | The owner can end a [recovery hold](backup.md#restore). |
 
 Both apply routes require an explicit `intent` and accept `json=1`.
 Only `new-volume` may repeat. Choose one `TARGET` for both requests.

@@ -152,17 +152,18 @@ type comparer struct {
 	reloadUnits       bool // the units that exist for zones only have changed
 
 	// held compares for a held recovery (CompareHeld): no app is
-	// installed or started, and the web proxy is left alone.
-	held bool
+	// installed or started, and the web proxy is left alone. releasing
+	// says that its release began: apps may be installed and run.
+	held, releasing bool
 }
 
 // Compare lists what must change for the machine behind r to match d.
 func Compare(d *plan.Desired, r state.Reader) (*Result, error) {
-	return compare(d, r, false)
+	return compare(d, r, false, false)
 }
 
-func compare(d *plan.Desired, r state.Reader, held bool) (*Result, error) {
-	c := &comparer{r: r, users: map[string]state.User{}, planned: map[string]bool{}, held: held}
+func compare(d *plan.Desired, r state.Reader, held, releasing bool) (*Result, error) {
+	c := &comparer{r: r, users: map[string]state.User{}, planned: map[string]bool{}, held: held, releasing: releasing}
 	users, err := r.Users()
 	if err != nil {
 		return nil, err

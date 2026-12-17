@@ -74,8 +74,14 @@ before installing Hive or writing a hold. After correcting the modes,
 setup uses the restored settings without any owner or config flags.
 The import returns phase `ready` and creates exactly the
 zones' volumes, the images including the previous peer build, and the
-owner's `vault`. Apps stay held through a reboot. After
-`recovery release` starts them, the drill checks the following results.
+owner's `vault`. Apps stay held through a reboot.
+
+The first release then fails because the drill holds ntfy's host port. Both
+`books` apps run, and status and `recovery release --dry-run` report
+`releasing`. Hive still refuses `apply`, `restart`, `release rollback` and
+another import. With the port free again, the same command succeeds on the
+same volumes, without restarting the `books` apps. The drill then checks the
+following results.
 
 - ntfy holds every message acknowledged before the capture began and none
   acknowledged after it ended. Edits from the newer point are absent.

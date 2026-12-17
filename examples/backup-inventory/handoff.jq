@@ -1,5 +1,5 @@
 # Check the output of one `hive backup prepare --all --allow-stop
-# --output ROOT --json`, read with jq -se, against what the backup
+# --expect-plan-sha256 HEX --output ROOT --json`, read with jq -se, against what the backup
 # operator reviewed. Print its handoff: the exact generation directory,
 # its manifest and config SHA-256 and the external paths to capture in the
 # same run.
@@ -7,10 +7,13 @@
 #   --arg root ROOT            the absolute, clean --output the job passed
 #   --argjson reviewed OBJECT  {"STORE-ID": "/original/path", ...}, from the
 #                              operator's own reviewed configuration
+#   --arg plan HEX             the SHA-256 of the plan this run approved
+#   --arg config HEX           that plan's config SHA-256
 #
 # Anything unexpected prints nothing, so jq -e exits nonzero: not exactly
 # one document, a refused or failed run, another scope, a generation that
-# is not a plain name in ROOT, digests that disagree, or an external path
+# is not a plain name in ROOT, digests that disagree, another plan or
+# config than the approved one, or an external path
 # that was added, removed, moved or is not a shared folder or bind mount.
 def hex64: type == "string" and test("\\A[0-9a-f]{64}\\z");
 def generation: type == "string" and test("\\A[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\\z");
@@ -33,7 +36,7 @@ select(type == "array" and length == 1) | .[0]
     and ($r.generation | generation) and $r.scope == {}
     and $r.directory == $root + "/" + $r.generation
     and ($r.manifestSHA256 | hex64) and ($r.configSHA256 | hex64)
-    and .configSHA256 == $r.configSHA256
+    and .planSHA256 == $plan and .configSHA256 == $r.configSHA256 and $r.configSHA256 == $config
     and ($h | del(.external)) == ($r | {configSHA256, directory, generation, manifestSHA256}))
 | select(($h.external | type == "array") and ($r.external | type == "array")
     and all($h.external[]; type == "object" and keys == ["id", "path"]

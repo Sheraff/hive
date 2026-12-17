@@ -65,7 +65,7 @@ type fakeRemote struct {
 	captures, restores, releases atomic.Int32
 	capture                      func(context.Context, backup.CaptureRequest, backup.Sink) (backup.CaptureReport, error)
 	restore                      func(context.Context, backup.RestoreRequest, backup.Source) (backup.RecoveryResult, error)
-	release                      func(context.Context) (backup.RecoveryResult, error)
+	release                      func(context.Context, bool) (backup.RecoveryResult, error)
 }
 
 func (r *fakeRemote) Capture(ctx context.Context, req backup.CaptureRequest, sink backup.Sink) (backup.CaptureReport, error) {
@@ -84,12 +84,12 @@ func (r *fakeRemote) Restore(ctx context.Context, req backup.RestoreRequest, src
 	return r.restore(ctx, req, src)
 }
 
-func (r *fakeRemote) ReleaseRecovery(ctx context.Context) (backup.RecoveryResult, error) {
+func (r *fakeRemote) ReleaseRecovery(ctx context.Context, dryRun bool) (backup.RecoveryResult, error) {
 	r.releases.Add(1)
 	if r.release == nil {
 		return backup.RecoveryResult{}, errors.New("unexpected release")
 	}
-	return r.release(ctx)
+	return r.release(ctx, dryRun)
 }
 
 // backupHost is a disposable config folder, its settings, a fake
@@ -226,6 +226,7 @@ func restarted(p backup.Plan) backup.CaptureReport {
 
 func generationResult(dir string) backup.Result {
 	return backup.Result{Directory: dir, Generation: filepath.Base(dir), Created: time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC),
+		Timings:        &backup.Timings{Zones: []backup.ZoneTiming{}, ImagesMS: 123, ImageBytes: 2048, EstimatedBytes: 16384, VerifyMS: 17},
 		ManifestSHA256: manifestID, ConfigSHA256: configSum, Scope: backup.Scope{}, Files: 4, Bytes: 4096,
 		Artifacts: []backup.Artifact{
 			{ID: backup.ImageKey(notesImage), Path: "data/" + strings.Repeat("7", 64) + ".tar", Size: 2048, SHA256: strings.Repeat("8", 64)},
@@ -255,7 +256,7 @@ func TestBackupUsage(t *testing.T) {
 		"backup restore", "backup restore --input dir", "backup restore --receipt r", "backup restore --input dir --receipt",
 		"backup restore --input dir --receipt r extra", "backup restore --input dir --receipt r --app a",
 		"backup restore --input dir --receipt r --all", "backup restore --input dir --receipt r --config c",
-		"recovery absent", "recovery release extra", "recovery release --app a", "recovery release --dry-run",
+		"recovery absent", "recovery release extra", "recovery release --app a", "recovery release --dry-run=false",
 		"setup --recovery=yes", "status --recovery",
 		"backup", "recovery",
 	} {
@@ -284,7 +285,7 @@ func TestBackupPlan(t *testing.T) {
 	if code != exitDone || diag != "" || r["ok"] != true || r["outcome"] != "planned" || r["configSHA256"] != configSum ||
 		r["config"] != h.folder || r["scope"].(map[string]any)["app"] != "notes" || len(r["problems"].([]any)) != 0 ||
 		len(r["stores"].([]any)) != 1 || len(r["stops"].([]any)) != 1 || r["jobs"] != nil ||
-		!strings.Contains(out, "hive backup prepare --app notes --allow-stop --output DIR") {
+		!strings.Contains(out, "hive backup prepare --app notes --allow-stop --output DIR --expect-plan-sha256 "+r["planSHA256"].(string)) {
 		t.Fatal(code, out, diag)
 	}
 	out, _, _ = runEnv(t, h.env, "backup", "plan", "--json")
@@ -544,7 +545,9 @@ func TestBackupPrepareRecheck(t *testing.T) {
 		if got = recheck(expected(after)); got != nil {
 			return backup.Result{}, got
 		}
-		return generationResult(filepath.Join(out, "20261215T030000Z-0123abcd")), nil
+		r := generationResult(filepath.Join(out, "20261215T030000Z-0123abcd"))
+		r.Timings.Zones = []backup.ZoneTiming{{Zone: "media", Apps: []string{"notes"}, Stop: "confirmed", Restart: "confirmed", HealthMS: 321}}
+		return r, nil
 	}
 	expected = func(p backup.Plan) backup.Plan { return p }
 	builds(func(*backup.Plan) {})
@@ -566,10 +569,15 @@ func TestBackupPrepareRecheck(t *testing.T) {
 	if fmt.Sprint(d.Handoff) != fmt.Sprint(want) || len(d.Result.Artifacts) != 2 {
 		t.Fatalf("%+v", d.Handoff)
 	}
+	if d.Timings == nil || d.Timings.ImageBytes != 2048 || d.Timings.VerifyMS != 17 || len(d.Timings.Zones) != 1 ||
+		d.Timings.Zones[0].HealthMS != 321 || r["result"].(map[string]any)["timings"] != nil {
+		t.Fatal(out)
+	}
 	out, diag, code = runEnv(t, h.env, "backup", "prepare", "--all", "--allow-stop", "--output", output)
 	testkit.Wants(t, "prepared", out, "PREPARED", generation, "20261215T030000Z-0123abcd", manifestID, "2, 1 of them images",
 		"1 app(s) in zone(s) media, started again", "External inputs", syncStore, "/srv/sync-data", "Pin this folder", "hive backup verify --input "+generation)
-	if code != exitDone || !strings.Contains(diag, "Stopping 1 app(s) in zone(s) media") {
+	testkit.Wants(t, "timings", out, "Estimated space  16384 bytes", "123ms, 2048 bytes", "restart confirmed", "health 321ms")
+	if code != exitDone || !strings.Contains(diag, "will stop 1 app(s) in zone(s) media") {
 		t.Fatal(code, diag)
 	}
 
@@ -915,6 +923,115 @@ func TestBackupVerifyConfig(t *testing.T) {
 	}
 }
 
+// Nothing reads the progress pipe until the capture has returned. In
+// particular, the second artifact's progress cannot delay the callback
+// that lets the service start the zone again.
+func TestBlockedProgressDoesNotHoldTheCapture(t *testing.T) {
+	p := readyPlan(backup.Scope{Zone: "media"})
+	p.Apps[0].ImageID = strings.TrimPrefix(notesImage, "sha256:")
+	r, w := io.Pipe()
+	ctx, finish := prepareProgress(t.Context(), w)
+	defer func() {
+		r.Close()
+		finish()
+		w.Close()
+	}()
+	sent := errors.New("copy finished")
+	service := &fakeRemote{capture: func(ctx context.Context, req backup.CaptureRequest, sink backup.Sink) (backup.CaptureReport, error) {
+		for _, id := range []string{backup.ImageKey(p.Apps[0].ImageID), notesStore} {
+			if err := sink(id, func(dst io.Writer) error {
+				_, err := io.WriteString(dst, "data")
+				return err
+			}); err != nil {
+				return backup.CaptureReport{}, err
+			}
+		}
+		return backup.CaptureReport{}, sent
+	}}
+	done := make(chan error, 1)
+	out := filepath.Join(t.TempDir(), "backup")
+	go func() {
+		_, err := backup.Prepare(ctx, p, out, true, service, func(backup.Plan) error { return nil })
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, sent) {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		r.Close()
+		t.Fatalf("the capture waited for progress output: %v", <-done)
+	}
+}
+
+// Exercise the real owner-side writer, including progress and the failure
+// it receives from the service. No output root may hold a generation.
+func TestPrepareReportsTheActualAttempt(t *testing.T) {
+	h := newBackupHost(t)
+	h.env.backup.build = h.plan(func(p *backup.Plan) {
+		p.Apps[0].ImageID = strings.TrimPrefix(notesImage, "sha256:")
+	})
+	h.env.backup.prepare = backup.Prepare
+	for _, tc := range []struct {
+		code, phase string
+		zones       []backup.ZoneTiming
+	}{
+		{backup.CodeAppUnhealthy, "before_stop", []backup.ZoneTiming{}},
+		{"restart_pending", "restart", []backup.ZoneTiming{{Zone: "media", Apps: []string{"notes"}, Stop: "confirmed", Restart: "pending", StopMS: 53}}},
+		{"connection_lost", "capture", nil},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			h.remote.capture = func(_ context.Context, req backup.CaptureRequest, sink backup.Sink) (backup.CaptureReport, error) {
+				if len(req.Plan.Stops) != 1 || !req.AllowStop {
+					t.Fatal(req)
+				}
+				if err := sink(backup.ImageKey(req.Plan.Apps[0].ImageID), func(w io.Writer) error {
+					_, err := io.WriteString(w, "image")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				r := backup.CaptureReport{}
+				why := &backup.Failure{Code: tc.code, Phase: tc.phase, Cause: errors.New("capture could not finish")}
+				if tc.zones != nil {
+					r.Timings = &backup.Timings{ImageBytes: 5, Zones: tc.zones}
+					why.Zone, why.App = "media", "notes"
+				}
+				return r, why
+			}
+			output := filepath.Join(t.TempDir(), "backup")
+			args := []string{"backup", "prepare", "--app", "notes", "--allow-stop", "--output", output}
+			out, diag, code := runEnv(t, h.env, append(args, "--json")...)
+			var r backupRefusal
+			if json.Unmarshal([]byte(out), &r) != nil || code != exitRefused || diag != "" || r.Code != tc.code ||
+				r.Phase != tc.phase || r.Timings == nil || r.Timings.Zones == nil != (tc.zones == nil) ||
+				len(r.Timings.Zones) != len(tc.zones) || len(r.Stops) != 0 || r.Directory != "" {
+				t.Fatal(code, out, diag)
+			}
+			if tc.zones != nil && (r.Zone != "media" || r.App != "notes" || r.Timings.ImageBytes != 5 || r.Next[0].Command != "hive status --app notes") {
+				t.Fatal(out)
+			}
+			out, diag, code = runEnv(t, h.env, args...)
+			if code != exitRefused || out != "" {
+				t.Fatal(code, out, diag)
+			}
+			testkit.Wants(t, tc.code, diag, "Archiving images", "nothing was published")
+			switch {
+			case tc.zones == nil:
+				testkit.Wants(t, "unknown", diag, "did not confirm which apps", "hive status")
+			case len(tc.zones) == 0:
+				testkit.Wants(t, "no interruption", diag, "did not stop any apps")
+			default:
+				testkit.Wants(t, "pending", diag, "stop confirmed in 53ms", "restart pending")
+			}
+			if _, err := os.Stat(filepath.Join(output, backup.LatestName)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // A failed prepare says what happened in plain sentences: one period
 // each, useful advice for a full disk, and never a recommendation to use
 // what a failed run left behind.
@@ -1069,7 +1186,7 @@ func TestBackupRestoreRefusals(t *testing.T) {
 			env := h.env
 			env.Root = tc.root
 			env.backup.identity = func() (identity, error) { return tc.id, nil }
-			for _, args := range [][]string{{"backup", "restore", "--input", input, "--receipt", receipt, "--dry-run"}, {"recovery", "release"}} {
+			for _, args := range [][]string{{"backup", "restore", "--input", input, "--receipt", receipt, "--dry-run"}, {"recovery", "release"}, {"recovery", "release", "--dry-run"}} {
 				out, diag, code := runEnv(t, env, append(args, "--json")...)
 				if r := decode(t, out); code != exitRefused || diag != "" || r["outcome"] != "refused" || !strings.Contains(r["error"].(string), tc.want) {
 					t.Fatal(args, code, out, diag)
@@ -1103,8 +1220,11 @@ func TestBackupRestoreRefusals(t *testing.T) {
 
 func TestRecoveryRelease(t *testing.T) {
 	h := newBackupHost(t)
-	h.remote.release = func(context.Context) (backup.RecoveryResult, error) {
-		return backup.RecoveryResult{Phase: "", Generation: "20261215T030000Z-0123abcd", ManifestSHA256: manifestID, Apps: []string{"media/notes", "tools/sync"}}, nil
+	h.remote.release = func(_ context.Context, dryRun bool) (backup.RecoveryResult, error) {
+		if dryRun {
+			t.Fatal("the release was only previewed")
+		}
+		return backup.RecoveryResult{Phase: "released", Generation: "20261215T030000Z-0123abcd", ManifestSHA256: manifestID, Apps: []string{"media/notes", "tools/sync"}}, nil
 	}
 	out, diag, code := runEnv(t, h.env, "recovery", "release", "--json")
 	r := decode(t, out)
@@ -1117,11 +1237,46 @@ func TestRecoveryRelease(t *testing.T) {
 	if code != exitDone {
 		t.Fatal(code)
 	}
-	h.remote.release = func(context.Context) (backup.RecoveryResult, error) {
+	h.remote.release = func(context.Context, bool) (backup.RecoveryResult, error) {
 		return backup.RecoveryResult{}, &client.Refused{Status: 409, Message: "the restore is not complete: media/volume/notes-db is missing"}
 	}
 	out, _, code = runEnv(t, h.env, "recovery", "release", "--json")
 	if r := decode(t, out); code != exitRefused || r["outcome"] != "failed" || !strings.Contains(r["error"].(string), "is missing. Check the recovery state") {
+		t.Fatal(code, out)
+	}
+}
+
+func TestRecoveryReleasePreview(t *testing.T) {
+	h := newBackupHost(t)
+	want := backup.RecoveryResult{Phase: "ready", Generation: "20261215T030000Z-0123abcd", ManifestSHA256: manifestID, Apps: []string{"media/notes"}, Mounts: []string{"notes/inbox"}}
+	h.remote.release = func(_ context.Context, dryRun bool) (backup.RecoveryResult, error) {
+		if !dryRun {
+			t.Fatal("preview attempted to release apps")
+		}
+		return want, nil
+	}
+	out, diag, code := runEnv(t, h.env, "recovery", "release", "--dry-run", "--json")
+	r := decode(t, out)
+	result, _ := r["result"].(map[string]any)
+	mounts, _ := result["mounts"].([]any)
+	if code != exitDone || diag != "" || r["outcome"] != "checked" || r["dryRun"] != true || len(mounts) != 1 || mounts[0] != "notes/inbox" {
+		t.Fatal(code, out, diag)
+	}
+	out, _, code = runEnv(t, h.env, "recovery", "release", "--dry-run")
+	testkit.Wants(t, "preview", out, "CHECKED", "Nothing was changed", "would mount", "notes/inbox", "media/notes", "hive recovery release")
+	if code != exitDone {
+		t.Fatal(code)
+	}
+	want.Phase = "releasing"
+	out, _, code = runEnv(t, h.env, "recovery", "release", "--dry-run")
+	if code != exitDone || !strings.Contains(out, "may already be running") || strings.Contains(out, "remain held") {
+		t.Fatal(code, out)
+	}
+	h.remote.release = func(context.Context, bool) (backup.RecoveryResult, error) {
+		return want, errors.New("one app did not start")
+	}
+	out, _, code = runEnv(t, h.env, "recovery", "release", "--json")
+	if r := decode(t, out); code != exitRefused || r["recoveryPhase"] != "releasing" || !strings.Contains(out, "may already be running") {
 		t.Fatal(code, out)
 	}
 }
