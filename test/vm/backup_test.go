@@ -758,6 +758,9 @@ cp -a /home/owner/restore /home/bob/restore && cp /home/owner/receipt-a.json /ho
 	m.must(t, "systemctl disable --now hive-test-offline.service && nft delete table inet hive_test_offline")
 	testkit.Wants(t, "hive check", m.must(t, asOwner+"owner hive check"), "checks, all hold")
 	m.restart(t)
+	// A container can be healthy while its unit is still in ExecStartPost.
+	// Wait for the units too before asking Hive to plan the next cold copy.
+	m.active(t, "after the recovery reboot", 30*time.Second, backupApps...)
 	m.healthy(t, "vault", "clerk", "ledger", "reckon", "tally")
 	released("after a reboot")
 
