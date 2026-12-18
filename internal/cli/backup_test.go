@@ -249,6 +249,36 @@ func decode(t *testing.T, out string) map[string]any {
 	return r
 }
 
+func TestBackupReportsTemporaryDiskUse(t *testing.T) {
+	timings := &backup.Timings{Zones: []backup.ZoneTiming{}, ImageBytes: 10, DiskImages: []backup.DiskImage{
+		{ImageID: notesImage, Reason: "full"},
+		{ImageID: syncImage, Reason: "memory"},
+		{ImageID: strings.Repeat("c", 64), Reason: "unavailable"},
+		{ImageID: strings.Repeat("d", 64), Reason: "failed"},
+	}}
+	var text strings.Builder
+	writeBackupTimings(&text, timings)
+	for _, line := range []string{
+		notesImage[:12] + " used disk for temporary files (RAM storage filled)",
+		syncImage[:12] + " used disk for temporary files (insufficient memory headroom)",
+		"cccccccccccc used disk for temporary files (private RAM storage unavailable)",
+		"dddddddddddd used disk for temporary files (first save failed before producing output)",
+	} {
+		if !strings.Contains(text.String(), line) {
+			t.Errorf("missing %q in %q", line, text.String())
+		}
+	}
+	encoded, err := json.Marshal(timings)
+	if err != nil || !strings.Contains(string(encoded), `"diskImages":[{"imageId":"`+notesImage+`","reason":"full"}`) {
+		t.Fatalf("%s: %v", encoded, err)
+	}
+	timings.DiskImages = nil
+	encoded, err = json.Marshal(timings)
+	if err != nil || strings.Contains(string(encoded), "diskImages") {
+		t.Fatalf("%s: %v", encoded, err)
+	}
+}
+
 func TestBackupUsage(t *testing.T) {
 	for _, line := range []string{
 		"backup absent", "backup plan extra", "backup plan --app a --zone b", "backup plan --all --app a",

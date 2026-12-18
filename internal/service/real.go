@@ -73,11 +73,39 @@ func (Real) InZone(ctx context.Context, uid int, run Run) (int, error) {
 		return -1, err
 	}
 	unit := unitPrefix + hex.EncodeToString(random)
-	args, err := inzone.Call{UID: uid, DropIn: dropIn, Unit: unit, TTY: run.Terminal != nil, Silent: run.Silent}.Args(run.Command...)
+	args, err := callArgs(uid, dropIn, unit, run)
 	if err != nil {
-		return -1, ErrZoneStopped // a drop-in with no settings
+		return -1, err
 	}
-	return carry(ctx, exec.CommandContext(ctx, inzone.Program, args...), run, func() { stopCall(uid, unit) })
+	status, err := carry(ctx, exec.CommandContext(ctx, inzone.Program, args...), run, func() { stopCall(uid, unit) })
+	if run.ImageScratch && err == nil && status == inzone.ScratchUnavailable {
+		return -1, errImageScratchUnavailable
+	}
+	return status, err
+}
+
+// callArgs returns the arguments of systemd-run for a run in the zone uid,
+// whose installed drop-in is dropIn, in units named unit. A run with
+// ImageScratch is refused before anything starts when the drop-in does not
+// mount the scratch space, and when the memory for it is not there.
+func callArgs(uid int, dropIn []byte, unit string, run Run) ([]string, error) {
+	if run.ImageScratch && !inzone.HasImageScratch(uid, dropIn) {
+		return nil, errImageScratchUnavailable
+	}
+	call := inzone.Call{UID: uid, DropIn: dropIn, Unit: unit, TTY: run.Terminal != nil, Silent: run.Silent, ImageScratch: run.ImageScratch}
+	args, err := call.Args(run.Command...)
+	if err != nil && run.ImageScratch {
+		return nil, err // not a command for the scratch
+	}
+	if err != nil {
+		return nil, ErrZoneStopped // a drop-in with no settings
+	}
+	if run.ImageScratch {
+		if err := imageScratchMemory(uid); err != nil {
+			return nil, err
+		}
+	}
+	return args, nil
 }
 
 // lastWait is the time that a command gets at its end, for two things. A

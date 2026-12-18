@@ -65,6 +65,10 @@ const (
 // BackupProtocol is what the connection speaks after the answer 101.
 const BackupProtocol = "hive-backup"
 
+// ImageScratchHeader advertises that the client understands diskImages
+// in the capture report. Older clients reject unknown JSON fields.
+const ImageScratchHeader = "Hive-Image-Scratch"
+
 // The kinds of frame of a backup session.
 const (
 	FrameJSON    byte = 16 // a part of a JSON document

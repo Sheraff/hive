@@ -462,8 +462,15 @@ func buildApp(ac config.App, dir string) App {
 // end with a few lines more, which give it the folder of the service's
 // socket. The settings of every other zone are the same, byte for byte,
 // as without this: no zone is restarted for a right that another one has.
+//
+// The line of the image scratch space is zone.ImageScratchSetting, written
+// whole: the path, the size and the owner have one source.
 func dropIn(uid int, memory string, socket bool) []byte {
-	filled := strings.NewReplacer("@UID@", fmt.Sprint(uid), "@MEMORY@", memory).Replace(string(assets.Read(assets.UserManager)))
+	filled := strings.NewReplacer(
+		"@UID@", fmt.Sprint(uid),
+		"@MEMORY@", memory,
+		"@IMAGE_SCRATCH@", zone.ImageScratchSetting(uid),
+	).Replace(string(assets.Read(assets.UserManager)))
 	filled = strings.TrimRight(filled, "\n") + "\n"
 	if socket {
 		filled += "\n" + strings.TrimRight(string(assets.Read(assets.UserManagerSocket)), "\n") + "\n"

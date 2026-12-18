@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sheraff/hive/internal/backup"
@@ -69,25 +70,39 @@ func (s *Server) inZoneLog(uid int, what string, said string) {
 	}
 }
 
+// The reasons a save leaves the RAM scratch for Podman's default
+// temporary path on disk. They are fixed words, safe for the journal and
+// for telemetry.
+const (
+	diskScratchUnavailable = "unavailable"
+	diskScratchMemory      = "memory"
+	diskScratchFull        = "full"
+	diskScratchFailed      = "failed"
+)
+
 // saveImage writes the archive of an image of zone uid to dst, checking
 // as it passes that it holds exactly that image (imagearchive.Check). An
 // error means that dst received an incomplete or wrong archive.
-func (s *Server) saveImage(ctx context.Context, uid int, id string, dst io.Writer) error {
+//
+// If the RAM path is unavailable or the command fails before it offers
+// any bytes, try once with Podman's usual temporary storage. diskReason
+// is empty unless the save went through that path.
+func (s *Server) saveImage(ctx context.Context, uid int, id string, dst io.Writer) (diskReason string, err error) {
 	if !zone.IsUID(uid) || !recovery.ValidImageID(id) || dst == nil {
-		return errors.New("invalid image save")
+		return "", errors.New("invalid image save")
 	}
 	out, said, status, err := s.askFor(ctx, imageStep, uid, true, "podman", "image", "inspect", "--format", "{{.Id}} {{.ManifestType}}", id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	got, manifestType, _ := strings.Cut(strings.TrimSpace(out), " ")
 	if status != 0 || got != id {
 		s.inZoneLog(uid, "podman image inspect "+imageBrief(id), said)
-		return fmt.Errorf("image %s is not in the zone's store", imageBrief(id))
+		return "", fmt.Errorf("image %s is not in the zone's store", imageBrief(id))
 	}
 	format, err := imagearchive.Format(manifestType)
 	if err != nil {
-		return fmt.Errorf("image %s: %w", imageBrief(id), err)
+		return "", fmt.Errorf("image %s: %w", imageBrief(id), err)
 	}
 	command := []string{"podman", "image", "save", "--quiet", "--format", format}
 	if format == imagearchive.OCIArchive {
@@ -104,18 +119,69 @@ func (s *Server) saveImage(ctx context.Context, uid int, id string, dst io.Write
 		pr.CloseWithError(errors.New("the archive check ended")) // a writer never waits for it
 		checked <- err
 	}()
+	// One check serves both attempts: the second runs only when the first
+	// offered nothing, so the check has seen nothing yet either.
+	output := &offeredWriter{w: io.MultiWriter(dst, pw)}
+	diskReason, err = s.exportImage(ctx, uid, id, command, output, true)
+	if diskReason != "" {
+		if s.Log != nil {
+			s.Log.Printf("image %s: using disk for temporary files (%s)", imageBrief(id), diskReason)
+		}
+		_, err = s.exportImage(ctx, uid, id, command, output, false)
+	}
+	pw.CloseWithError(err) // nil: the end of the archive
+	verified := <-checked
+	// Either the save or its verifier may notice cancellation first.
+	if cause := context.Cause(ctx); cause != nil {
+		return diskReason, cause
+	}
+	// A check that failed on its own is the cause of a broken output too.
+	if verified != nil && (err == nil || !errors.Is(verified, err)) {
+		return diskReason, fmt.Errorf("the saved archive is not image %s: %w", imageBrief(id), verified)
+	}
+	return diskReason, err
+}
+
+// exportImage runs the save command once. With scratch, it reports a
+// reason to try again on disk only before any output was offered. The
+// error wording helps describe a full tmpfs. Safety never depends on it.
+func (s *Server) exportImage(ctx context.Context, uid int, id string, command []string, output *offeredWriter, scratch bool) (retry string, err error) {
+	if cause := context.Cause(ctx); cause != nil {
+		return "", cause
+	}
 	errOut := &capped.Writer{Left: askErrLimit}
-	status, err = s.Machine.InZone(ctx, uid, Run{Command: command, Stdout: io.MultiWriter(dst, pw), Stderr: errOut})
+	status, err := s.Machine.InZone(ctx, uid, Run{Command: command, Stdout: output, Stderr: errOut, ImageScratch: scratch})
+	if scratch && !output.offered.Load() && ctx.Err() == nil {
+		switch {
+		case errors.Is(err, errImageScratchUnavailable):
+			return diskScratchUnavailable, nil
+		case errors.Is(err, errImageScratchMemory):
+			return diskScratchMemory, nil
+		case err == nil && status != 0:
+			if strings.Contains(strings.ToLower(errOut.String()), "no space left on device") {
+				return diskScratchFull, nil
+			}
+			// A failed unit setup or memory kill can have no stderr at all.
+			return diskScratchFailed, nil
+		}
+	}
 	if err == nil && status != 0 {
 		s.inZoneLog(uid, "podman image save "+imageBrief(id), errOut.String())
 		err = fmt.Errorf("Podman could not save image %s (status %d)", imageBrief(id), status)
 	}
-	pw.CloseWithError(err) // nil: the end of the archive
-	// A check that failed on its own is the cause of a broken output too.
-	if verified := <-checked; verified != nil && (err == nil || !errors.Is(verified, err)) {
-		return fmt.Errorf("the saved archive is not image %s: %w", imageBrief(id), verified)
-	}
-	return err
+	return "", err
+}
+
+// offeredWriter records that output was offered at all, whether or not
+// it was taken.
+type offeredWriter struct {
+	w       io.Writer
+	offered atomic.Bool
+}
+
+func (o *offeredWriter) Write(p []byte) (int, error) {
+	o.offered.Store(true)
+	return o.w.Write(p)
 }
 
 // loadImage loads the archive of the image with this full ID from src

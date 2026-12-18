@@ -81,6 +81,11 @@ is an estimate with a margin. Progress goes to stderr. With --json, the
 result has timings, and a failure names its code, phase, zone and app
 when known.
 
+For each image, Podman can use up to 1.5 GiB of temporary space in RAM.
+If RAM is unavailable, Hive uses disk. If the save command fails before
+sending any archive bytes, Hive retries that image once on disk. See
+timings.diskImages in JSON. This is separate from the cold data buffer.
+
 Hive verifies every archive it wrote and reads the plan again before
 publishing. Only the containers that this backup restarted may differ. A
 change, failure, Ctrl-C or SIGTERM before that publishes nothing.

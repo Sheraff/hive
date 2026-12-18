@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -382,7 +383,7 @@ func TestAFailureOfTheOwnersStaysTheOwners(t *testing.T) {
 func TestCaptureFailureIncludesTheObservedInterruptions(t *testing.T) {
 	timings := &backup.Timings{ImagesMS: 103, ImageBytes: 326, Zones: []backup.ZoneTiming{{
 		Zone: "media", Apps: []string{"gallery", "tunes"}, Stop: "confirmed", StopMS: 3, Restart: "pending", StartMS: 201,
-	}}}
+	}}, DiskImages: []backup.DiskImage{{ImageID: imageA, Reason: "unavailable"}}}
 	tr := serveTransport(t, &operations{capture: func(context.Context, backup.CaptureRequest, backup.Sink) (backup.CaptureReport, error) {
 		return backup.CaptureReport{Timings: timings, Restarted: transferPlan().Apps}, &backup.Failure{
 			Code: "restart_pending", Phase: "start", Zone: "media", App: "gallery",
@@ -400,6 +401,43 @@ func TestCaptureFailureIncludesTheObservedInterruptions(t *testing.T) {
 	}
 	if !reflect.DeepEqual(report.Timings, timings) || len(report.Restarted) != 0 {
 		t.Fatal(report)
+	}
+}
+
+// A client that predates diskImages rejects any unfamiliar JSON field,
+// losing even the restart information. Use its original handshake here.
+func TestDiskImagesOnlyForClientsThatKnowThem(t *testing.T) {
+	images := []backup.DiskImage{{ImageID: imageB, Reason: "full"}}
+	timings := &backup.Timings{ImageBytes: 512, DiskImages: images, Zones: []backup.ZoneTiming{}}
+	tr := serveTransport(t, &operations{capture: func(context.Context, backup.CaptureRequest, backup.Sink) (backup.CaptureReport, error) {
+		return backup.CaptureReport{Timings: timings}, nil
+	}})
+	req := backup.CaptureRequest{Plan: transferPlan()}
+	conn, err := net.Dial("unix", tr.socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: hive\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", wire.BackupCapture, wire.BackupProtocol)
+	resp, err := http.ReadResponse(reader, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatal(resp, err)
+	}
+	resp.Body.Close()
+	link := wire.NewLink(t.Context(), conn, reader)
+	defer link.Close()
+	if err := link.SendJSON(req); err != nil {
+		t.Fatal(err)
+	}
+	var old backup.CaptureReply
+	if err := link.ReadJSON(nil, &old); err != nil || old.Timings == nil || old.Timings.DiskImages != nil ||
+		old.Timings.ImageBytes != timings.ImageBytes || old.Timings.Zones == nil {
+		t.Fatal(old.Timings, err)
+	}
+	got, err := tr.client.Capture(t.Context(), req, new(owner).sink)
+	if err != nil || got.Timings == nil || !slices.Equal(got.Timings.DiskImages, images) {
+		t.Fatal(got.Timings, err)
 	}
 }
 

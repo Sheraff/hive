@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Sheraff/hive/internal/backup"
 	"github.com/Sheraff/hive/internal/testkit"
+	"github.com/Sheraff/hive/internal/zone"
 )
 
 const (
@@ -291,7 +293,20 @@ func (s *backupRun) streamed(t *testing.T, m *machine) {
 	}
 	before := m.startedAll(t)
 	const bufferMiB = 4
+	// With enough guest memory, force a retry of the shared image after
+	// its stream has opened. Restic must receive one complete archive.
+	mb, _ := strconv.Atoi(os.Getenv("HIVE_VM_MEMORY_MB"))
+	const alphaUID = 2000
+	if mb >= 4096 {
+		m.changeScratchSize(t, alphaUID, 1)
+	}
 	run := m.stream(t, "real", bufferMiB, " --receiver "+streamTools+"/receiver.py --restic "+streamTools+"/restic --output "+streamedTo+" --config "+configDir)
+	if mb >= 4096 {
+		m.changeScratchSize(t, alphaUID, zone.ImageScratchBytes>>20)
+		if !slices.Contains(run.timings.DiskImages, backup.DiskImage{ImageID: s.images["alpha/api"], Reason: "full"}) {
+			t.Errorf("expected a retry for the shared image, got %+v", run.timings.DiskImages)
+		}
+	}
 	if run.Hive.Status != 0 || run.Receiver.Status != 0 {
 		t.Fatalf("hive exited %d, the receiver %d", run.Hive.Status, run.Receiver.Status)
 	}

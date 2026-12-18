@@ -291,6 +291,54 @@ func TestRestartNeedsTheSameInstanceTwice(t *testing.T) {
 	})
 }
 
+// A fallback belongs only to that save, including a previous image kept
+// for rollback. The owner's output mode never affects the choice.
+type diskSaves struct{ *captureWorld }
+
+func (d diskSaves) saveImage(ctx context.Context, uid int, id string, dst io.Writer) (string, error) {
+	_, err := d.captureWorld.saveImage(ctx, uid, id, dst)
+	switch id {
+	case journalImage:
+		return diskScratchFull, err
+	case journalBefore:
+		return diskScratchMemory, err
+	}
+	return "", err
+}
+
+func TestCaptureReportsWhichImagesUsedDisk(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		w := newCaptureWorld(t)
+		c := testCapturer(w, io.Discard)
+		c.m = diskSaves{w}
+		req := w.request(true)
+		if stream {
+			req.Available, req.Stream = 0, true
+			req.Checkpoint = func(string) error { return nil }
+		}
+		client := newCaptureClient(w)
+		report, err := c.run(t.Context(), req, client.sink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []backup.DiskImage{{ImageID: journalImage, Reason: "full"}, {ImageID: journalBefore, Reason: "memory"}}
+		if !slices.Equal(report.Timings.DiskImages, want) {
+			t.Fatalf("stream %v: got %+v, want %+v", stream, report.Timings.DiskImages, want)
+		}
+		var total int64
+		for id, data := range w.images {
+			if client.got[backup.ImageKey(id)] != data {
+				t.Fatalf("stream %v: wrong archive for %s", stream, id)
+			}
+			total += int64(len(data))
+		}
+		if report.Timings.ImageBytes != total {
+			t.Fatalf("stream %v: counted %d bytes, want %d", stream, report.Timings.ImageBytes, total)
+		}
+		checkRestarted(t, w)
+	}
+}
+
 func TestCaptureReportsItsTimings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newCaptureWorld(t)

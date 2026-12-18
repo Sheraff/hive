@@ -137,6 +137,9 @@ func (p *podmanZones) InZone(ctx context.Context, uid int, r Run) (int, error) {
 		}
 	}
 	words := strings.Join(c, " ")
+	if r.ImageScratch && !strings.HasPrefix(words, "podman image save ") {
+		p.t.Errorf("%q asked for the image scratch", words)
+	}
 	switch {
 	case c[0] == "sh" && c[1] == "-ec":
 		return 0, nil
@@ -318,8 +321,8 @@ func TestSaveImageWritesTheNativeArchive(t *testing.T) {
 		img := makeImage(t, "1.0", oci)
 		p.add(2001, img)
 		var out bytes.Buffer
-		if err := imageServer(p).saveImage(context.Background(), 2001, img.id, &out); err != nil {
-			t.Fatal(err)
+		if reason, err := imageServer(p).saveImage(context.Background(), 2001, img.id, &out); err != nil || reason != "" {
+			t.Fatal(reason, err)
 		}
 		if !bytes.Equal(out.Bytes(), img.archive) {
 			t.Error("the archive was changed on its way")
@@ -356,7 +359,7 @@ func TestSaveImageRefuses(t *testing.T) {
 			p := newPodmanZones(t)
 			p.add(2001, img)
 			tt.edit(p)
-			err := imageServer(p).saveImage(context.Background(), 2001, tt.id, io.Discard)
+			_, err := imageServer(p).saveImage(context.Background(), 2001, tt.id, io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("got %v, want %q", err, tt.want)
 			}

@@ -236,6 +236,35 @@ import. Registry releases keep their saved digests. For local builds,
 Podman can write a different manifest on import, so Hive records the
 new store's manifest digest for each verified image ID.
 
+**Temporary space for images.** For both output modes, Hive saves one
+image at a time before any app stops. Podman may need space for the
+uncompressed image and another copy of the layer it is processing.
+The size of an app's database or media volumes has no bearing on this.
+
+Each zone has a private, non-swapping tmpfs for image saves. Its 1.5 GiB
+limit reserves no RAM. Each save has its own temporary folder, removed
+when the command ends. The save can use up to 1,792 MiB including
+Podman itself. Hive checks for 2 GiB of headroom under the zone's memory
+limit and on the machine before using RAM. The image store and volumes
+stay in their usual locations.
+
+The limit applies to temporary files, so an image smaller than 1.5 GiB
+can still fill the space. In a Debian 13 guest with Podman 5.4.2, a
+single-layer OCI image with a 512 MiB test file used about 1,029 MiB
+at peak. The same test with an 832 MiB file filled the tmpfs.
+
+Hive uses Podman's usual temporary storage on disk if the mount or
+memory is unavailable. If the save command fails before it sends any
+archive bytes, Hive retries that image once on disk. Podman assembles
+OCI images before sending them. For Docker images, Hive finishes the
+archive on the same tmpfs first, so a large second layer can still
+trigger a safe retry. Cancellation, a failed archive check or an error
+after output starts ends the capture. The next image gets its own check.
+
+On upgrade, review `hive apply --all --dry-run` before applying the
+new mount. The first apply that installs it restarts the affected
+zone managers and their apps. Until then, image saves can use disk.
+
 In a terminal, progress messages go to stderr. With `--json`, progress
 messages are suppressed and Hive prints one document on stdout.
 
@@ -253,9 +282,16 @@ steps or work that took less than a millisecond.
 | `totalMs`, `planMs` | Command duration and the time spent planning before capture |
 | `estimatedBytes` | Estimated archive space, including distinct images and shared folders. With `--output`, Hive also reserves 64 MiB on the output disk. |
 | `imagesMs`, `imageBytes` | Saving current images and any previous images needed for rollback |
+| `diskImages[]` | Images saved using disk for temporary files, with `imageId` and `reason`. Omitted when none needed disk. |
 | `filesMs`, `fileBytes` | Copying named volumes with the `files` policy while apps run |
 | `zones[]` | One entry per attempted interruption, with `zone`, `apps`, `stopMs`, `copyMs`, `copyBytes`, `startMs` and `healthMs` |
 | `verifyMs`, `recheckMs` | Reading the archives back and checking the final plan. On a stream, verification runs during the copy and `verifyMs` measures time waiting for those checks. |
+
+In `timings.diskImages`, the reason is `unavailable` for a missing or
+unsuitable mount or unit limit, `memory` for insufficient headroom,
+`full` when Podman reported no space left, or `failed` for another
+unsuccessful save before the first byte. Older clients and services
+omit this field even when Podman uses disk.
 
 `timings.zones: []` means Hive requested no stops. A zone's `apps` lists the
 apps asked to stop. A `confirmed` stop means Hive saw them down, even if they
@@ -360,9 +396,10 @@ Check the locked memory allowance of the job that launches Hive.
 For example, a systemd job with an 8 MiB allowance needs
 `LimitMEMLOCK=512M` to use the default, or a smaller buffer that fits.
 Hive checks the inherited limit early and locks the buffer before the
-first cold zone. It refuses if the memory is unavailable and never falls
-back to disk. The rest of the job also needs memory. A live-only run
-skips this pool.
+first cold zone. If the memory is unavailable, Hive refuses the run.
+This buffer never spills cold data to disk. The earlier image saves
+have their own temporary space. The rest of the job also needs memory.
+A live-only run skips this pool.
 
 In `timings.zones[]`, `bufferWaitMs` measures the part of `copyMs`
 spent waiting for space. `peakBufferedBytes` is the maximum backlog.

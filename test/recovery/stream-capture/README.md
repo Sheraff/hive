@@ -20,6 +20,8 @@ restarted.
 The successful run uses a 4 MiB buffer for a larger archive. The test
 checks the receiver's digests against the CLI result, then restores the
 reconstructed generation on a fresh guest with a different owner UID.
+With `HIVE_VM_MEMORY_MB=4096`, the test also shrinks the temporary
+filesystem for image saves to force a disk retry inside the live stream.
 The registry stays unreachable through release. See
 [the VM test](../../vm/backup_stream_test.go) for the complete sequence.
 

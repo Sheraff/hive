@@ -36,7 +36,13 @@ func serveCapture(s *Server, w http.ResponseWriter, r *http.Request, capture fun
 			req.Checkpoint = x.checkpoint
 		}
 		l.Quiet(true)
-		return capture(ctx, req, x.sink)
+		report, err := capture(ctx, req, x.sink)
+		if report.Timings != nil && r.Header.Get(wire.ImageScratchHeader) != "1" {
+			timings := *report.Timings
+			timings.DiskImages = nil
+			report.Timings = &timings
+		}
+		return report, err
 	})
 }
 

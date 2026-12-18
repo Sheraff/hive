@@ -70,12 +70,21 @@ type Timings struct {
 	PlanMS         int64        `json:"planMs"`
 	ImagesMS       int64        `json:"imagesMs"`
 	ImageBytes     int64        `json:"imageBytes"`
+	DiskImages     []DiskImage  `json:"diskImages,omitempty"`
 	FilesMS        int64        `json:"filesMs"`
 	FileBytes      int64        `json:"fileBytes"`
 	Zones          []ZoneTiming `json:"zones"`
 	VerifyMS       int64        `json:"verifyMs"`
 	RecheckMS      int64        `json:"recheckMs"`
 	EstimatedBytes int64        `json:"estimatedBytes"`
+}
+
+// DiskImage records an image successfully exported with Podman's usual
+// temporary storage, and why the RAM path was skipped or retried. It is
+// a property of the capture, never part of the stored generation.
+type DiskImage struct {
+	ImageID string `json:"imageId"`
+	Reason  string `json:"reason"`
 }
 
 // ZoneTiming is recorded only once a stop is requested. Stop and Restart

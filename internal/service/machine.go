@@ -78,6 +78,13 @@ type Run struct {
 	// Silent keeps the run out of the journal: for what is asked again and
 	// again.
 	Silent bool
+	// ImageScratch is for "podman image save" without a terminal only: it
+	// builds the archive in the zone's RAM scratch space instead of on the
+	// disk, with the memory of the save capped (inzone.Call). InZone does
+	// not start such a run, and says why, when the zone's drop-in does not
+	// mount the space (errImageScratchUnavailable) or when the zone or the
+	// machine may not have the memory for it (errImageScratchMemory).
+	ImageScratch bool
 }
 
 // Terminal is the terminal of a command.
@@ -90,6 +97,15 @@ type Terminal struct {
 // ErrZoneStopped says that a zone's user manager does not run, or that its
 // settings are not installed: nothing can be asked inside it.
 var ErrZoneStopped = errors.New("the zone is not running")
+
+// errImageScratchUnavailable means the zone lacks the intended private
+// mount or the unit's own memory limit. Podman has not been started.
+var errImageScratchUnavailable = errors.New("the zone has no RAM scratch for image exports")
+
+// errImageScratchMemory says that a Run with ImageScratch was not started:
+// the zone or the machine may not have the memory that the save may take,
+// or it could not be read.
+var errImageScratchMemory = errors.New("not enough memory for the RAM scratch of an image export")
 
 // Network is the machine's place on its network.
 type Network struct {

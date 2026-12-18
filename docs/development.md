@@ -135,6 +135,16 @@ protocol or service. Use the [backup and restore drill](../test/recovery/inputs.
 for changes to recovery and the [streamed capture drill](../test/recovery/stream-capture/README.md)
 for changes to the receiver protocol or buffering.
 
+For Podman image exports, run the focused scratch test in a guest with
+enough memory for the RAM path. It shrinks the private tmpfs to force a
+disk retry for large OCI and Docker images while a small image still fits.
+It also tests low memory and a hidden mount, then verifies each generation
+offline.
+
+```sh
+HIVE_VM_MEMORY_MB=4096 go test -tags vm -count=1 -v -timeout 30m -run '^TestImageScratch$' ./test/vm
+```
+
 The ordinary tests include the [schema 2 compatibility check](../internal/backup/compatibility_test.go).
 It uses a fixed synthetic manifest, receipt and configuration from the
 format in `e95c983`. No images or app data are stored. Keep the fixture
@@ -199,7 +209,7 @@ test/vm/vm.sh    # manual guest commands
 python3 test/vm/check_stop.py    # stop an unreaped test child without booting a guest
 ```
 
-Every scenario runs on a separate guest. A failure ends its own sequence. A guest has two virtual CPUs and up to 2 GiB of RAM. Use `HIVE_VM_MACHINES` to cap concurrent guests. See [the harness documentation](../test/vm/doc.go) for tracing and keeping a failed guest.
+Every scenario runs on a separate guest. A failure ends its own sequence. A guest defaults to two virtual CPUs and 2 GiB of RAM. Use `HIVE_VM_MACHINES` to cap concurrent guests. See [the harness documentation](../test/vm/doc.go) for tracing and keeping a failed guest.
 
 | Focus | Tests |
 |---|---|
@@ -210,6 +220,7 @@ Every scenario runs on a separate guest. A failure ends its own sequence. A gues
 | Release identity and lifecycle | `TestGuardedIndex`, `TestGuardedRecovery`, `TestGuardedTagAdoption`, `TestGuardedExitToNative` |
 | Data and retention | `TestLiveStorage`, `TestVolumeContract`, `TestPruneIdentity`, `TestSharePreview` |
 | Backup, interruption and recovery on fresh guests | `TestBackup`, `TestBackupDrills` |
+| Podman image saves in RAM and disk retries | `TestImageScratch` (set `HIVE_VM_MEMORY_MB=4096`) |
 | Streamed backup, receiver failures and offline recovery | [`TestBackupStream`](../test/recovery/stream-capture/README.md) (opt-in) |
 | New app and broken config | `TestNewApp`, `TestDiagnosis` |
 | Shared folders | `TestFolders`, `TestFoldersChange`, `TestFoldersReboot` |

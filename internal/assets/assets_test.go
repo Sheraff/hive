@@ -101,6 +101,14 @@ func TestUserManagerHasItsBlanks(t *testing.T) {
 	if strings.Contains(text, "\nNoNewPrivileges=") {
 		t.Errorf("%s switches on NoNewPrivileges", UserManager)
 	}
+	// The scratch space for image exports is one blank on a line of its
+	// own: its whole line comes from package zone, nothing of it from here.
+	if strings.Count(text, "\n@IMAGE_SCRATCH@\n") != 1 || strings.Count(text, "@IMAGE_SCRATCH@") != 1 {
+		t.Errorf("%s does not have the line @IMAGE_SCRATCH@ once", UserManager)
+	}
+	if strings.Contains(text, "TemporaryFileSystem=/run/user") {
+		t.Errorf("%s mounts the scratch space itself", UserManager)
+	}
 }
 
 func TestZoneUnitLinks(t *testing.T) {

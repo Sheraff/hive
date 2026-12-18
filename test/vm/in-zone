@@ -14,6 +14,9 @@ uid=$(id -u "hive-$zone") || exit 1
 dropin=/etc/systemd/system/user@$uid.service.d/hive-zone.conf
 settings=()
 while IFS= read -r line; do
+	# The RAM scratch for image exports is the user manager's own mount:
+	# hive leaves it out of the small unit, and so does this.
+	[[ $line == "TemporaryFileSystem=/run/user/$uid/hive-image:"* ]] && continue
 	settings+=(--property="$line")
 done < <(sed -n '/^\[Service\]/,/^\[/{/^[A-Za-z]\+=/p}' "$dropin")
 [[ ${#settings[@]} -gt 0 ]] || { echo "$dropin has no settings" >&2; exit 1; }

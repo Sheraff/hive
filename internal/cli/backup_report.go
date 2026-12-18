@@ -81,6 +81,18 @@ func writeBackupTimings(w io.Writer, t *backup.Timings) {
 		if t.ImageBytes > 0 || t.ImagesMS > 0 {
 			fmt.Fprintf(w, "  Images  %s, %d bytes\n", elapsed(t.ImagesMS), t.ImageBytes)
 		}
+		for _, image := range t.DiskImages {
+			why := "private RAM storage unavailable"
+			switch image.Reason {
+			case "memory":
+				why = "insufficient memory headroom"
+			case "full":
+				why = "RAM storage filled"
+			case "failed":
+				why = "first save failed before producing output"
+			}
+			fmt.Fprintf(w, "    Image %.12s used disk for temporary files (%s).\n", image.ImageID, why)
+		}
 		if t.FileBytes > 0 || t.FilesMS > 0 {
 			fmt.Fprintf(w, "  Live volumes  %s, %d bytes\n", elapsed(t.FilesMS), t.FileBytes)
 		}

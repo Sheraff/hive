@@ -60,8 +60,9 @@ func fullDisk(t *testing.T, id string) {
 func TestTimingsOfASuccess(t *testing.T) {
 	f := newFixture(t)
 	zones := []ZoneTiming{{Zone: "notes", Apps: []string{"editor"}, Stop: "confirmed", Restart: "confirmed", StopMS: 5}}
+	disk := []DiskImage{{ImageID: f.plan.Apps[0].ImageID, Reason: "memory"}}
 	f.reporting(&Timings{TotalMS: 1 << 40, PlanMS: 1 << 40, VerifyMS: 1 << 40, RecheckMS: 1 << 40,
-		ImagesMS: 1, ImageBytes: 2, FilesMS: 3, FileBytes: 4, EstimatedBytes: 1000, Zones: zones}, nil)
+		ImagesMS: 1, ImageBytes: 2, DiskImages: disk, FilesMS: 3, FileBytes: 4, EstimatedBytes: 1000, Zones: zones}, nil)
 	old := verifyImage
 	verifyImage = func(ctx context.Context, r io.Reader, id string) error {
 		time.Sleep(5 * time.Millisecond)
@@ -85,7 +86,7 @@ func TestTimingsOfASuccess(t *testing.T) {
 			vaultBytes = a.Size
 		}
 	}
-	if got.ImagesMS != 1 || got.ImageBytes != 2 || got.FilesMS != 3 || got.FileBytes != 4 || got.EstimatedBytes != need+1000 ||
+	if got.ImagesMS != 1 || got.ImageBytes != 2 || !slices.Equal(got.DiskImages, disk) || got.FilesMS != 3 || got.FileBytes != 4 || got.EstimatedBytes != need+1000 ||
 		len(got.Zones) != 1 || got.Zones[0].Zone != "notes" || vaultBytes == 0 || got.Zones[0].CopyBytes != vaultBytes {
 		t.Fatalf("%+v", got)
 	}
@@ -94,7 +95,7 @@ func TestTimingsOfASuccess(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	manifest, _ := os.ReadFile(filepath.Join(r.Directory, ManifestName))
-	if strings.Contains(string(manifest), `"timings"`) || strings.Contains(string(manifest), "verifyMs") {
+	if strings.Contains(string(manifest), `"timings"`) || strings.Contains(string(manifest), "verifyMs") || strings.Contains(string(manifest), "diskImages") {
 		t.Fatal("timings were saved in the generation")
 	}
 }

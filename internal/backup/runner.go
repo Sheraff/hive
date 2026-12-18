@@ -91,6 +91,7 @@ func (t *Timings) addCapture(s *Timings) {
 		return
 	}
 	t.ImagesMS, t.ImageBytes = s.ImagesMS, s.ImageBytes
+	t.DiskImages = slices.Clone(s.DiskImages)
 	t.FilesMS, t.FileBytes = s.FilesMS, s.FileBytes
 	t.EstimatedBytes = addSat(t.EstimatedBytes, max(s.EstimatedBytes, 0))
 	t.Zones = slices.Clone(s.Zones)

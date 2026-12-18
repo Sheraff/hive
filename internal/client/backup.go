@@ -320,6 +320,9 @@ func handshake(conn io.Writer, reader *bufio.Reader, path string) error {
 	}
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Upgrade", wire.BackupProtocol)
+	if path == wire.BackupCapture {
+		request.Header.Set(wire.ImageScratchHeader, "1")
+	}
 	if err := request.Write(conn); err != nil {
 		return err
 	}

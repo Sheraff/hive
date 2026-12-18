@@ -219,6 +219,6 @@ func (m liveCapture) saveVolume(ctx context.Context, uid int, name string, cold 
 	return m.s.saveVolume(ctx, uid, name, cold, dst)
 }
 
-func (m liveCapture) saveImage(ctx context.Context, uid int, id string, dst io.Writer) error {
+func (m liveCapture) saveImage(ctx context.Context, uid int, id string, dst io.Writer) (string, error) {
 	return m.s.saveImage(ctx, uid, id, dst)
 }

@@ -178,7 +178,8 @@ type captureMachine interface {
 	// imageBytes is about what saveImage writes, with a margin.
 	imageBytes(ctx context.Context, uid int, id string) (int64, error)
 	saveVolume(ctx context.Context, uid int, name string, cold bool, dst io.Writer) error
-	saveImage(ctx context.Context, uid int, id string, dst io.Writer) error
+	// A nonempty reason means this image needed normal disk scratch.
+	saveImage(ctx context.Context, uid int, id string, dst io.Writer) (diskReason string, err error)
 }
 
 // captureJournal is execute.CaptureJournal.
@@ -512,10 +513,16 @@ func (c *capturer) run(ctx context.Context, req backup.CaptureRequest, sink back
 	}
 	if err := measure(&report.Timings.ImagesMS, &report.Timings.ImageBytes, func() error {
 		for _, img := range work.images {
+			var diskReason string
 			if err := save("images", backup.ImageKey(img.id), func(ctx context.Context, w io.Writer) error {
-				return c.m.saveImage(ctx, img.uid, img.id, w)
+				var err error
+				diskReason, err = c.m.saveImage(ctx, img.uid, img.id, w)
+				return err
 			}); err != nil {
 				return err
+			}
+			if diskReason != "" {
+				report.Timings.DiskImages = append(report.Timings.DiskImages, backup.DiskImage{ImageID: img.id, Reason: diskReason})
 			}
 		}
 		return nil

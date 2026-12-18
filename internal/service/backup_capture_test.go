@@ -375,18 +375,18 @@ func (w *captureWorld) saveVolume(ctx context.Context, uid int, name string, col
 	return ctx.Err()
 }
 
-func (w *captureWorld) saveImage(ctx context.Context, uid int, id string, dst io.Writer) error {
+func (w *captureWorld) saveImage(ctx context.Context, uid int, id string, dst io.Writer) (string, error) {
 	w.mu.Lock()
 	data, hook := w.images[id], w.afterImage
 	w.mu.Unlock()
 	w.log("save image %s", id[:4])
 	if _, err := io.WriteString(dst, data); err != nil {
-		return err
+		return "", err
 	}
 	if hook != nil {
 		hook(id)
 	}
-	return nil
+	return "", nil
 }
 
 // captureClient is the owner's side of a capture.
@@ -1207,8 +1207,8 @@ type failingImages struct {
 	err error
 }
 
-func (f *failingImages) saveImage(ctx context.Context, uid int, id string, dst io.Writer) error {
-	return f.err
+func (f *failingImages) saveImage(ctx context.Context, uid int, id string, dst io.Writer) (string, error) {
+	return "", f.err
 }
 
 func TestCaptureWaitsForTheGateAndRefusesASecondChange(t *testing.T) {
