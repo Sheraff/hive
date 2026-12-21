@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sheraff/hive/internal/state"
 	"github.com/Sheraff/hive/internal/statetest"
+	"github.com/Sheraff/hive/internal/testkit"
 )
 
 // At boot systemd reports a unit in ExecStartPost as activating. Comparing
@@ -120,5 +121,51 @@ func TestApplyDetectsConfigEditedDuringPreflight(t *testing.T) {
 	}
 	if out, stderr, code := w.hive("apply", "--all", "--dry-run"); code != 0 || !strings.Contains(out, "demo-clock.container") {
 		t.Fatalf("pending edit absent from preview: %d %s %s", code, out, stderr)
+	}
+}
+
+// "hive check" holds each zone to its own memory: that of its zone.conf,
+// raised or lowered, or else the machine's setting, and always to no swap.
+func TestCheckZoneMemory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	for zone, line := range map[string]string{"sso": "memory = 8G\n", "shared": "memory = 2G\n"} {
+		if err := os.WriteFile(filepath.Join(dir, "zones", zone, "zone.conf"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := desired(t, dir)
+	f, err := statetest.Converged(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := startIn(t, dir, f, d)
+	goodVerdicts(w.zones, w.desired)
+
+	// The kernel still has the machine's 4G for both.
+	out, _, _ := w.hive("check")
+	testkit.Wants(t, "the machine's limit", out,
+		"FAIL  sso: the kernel holds everything the zone runs to 8G of memory together, and to no swap\n"+
+			"      The kernel has memory.max = 4294967296 and memory.swap.max = 0 for the zone's user manager, and the settings give a zone 8G (8589934592 bytes) and no swap (0).",
+		"FAIL  shared: the kernel holds everything the zone runs to 2G of memory together, and to no swap\n"+
+			"      The kernel has memory.max = 4294967296 and memory.swap.max = 0 for the zone's user manager, and the settings give a zone 2G (2147483648 bytes) and no swap (0).")
+
+	w.zones.mu.Lock()
+	w.zones.memory[ssoID], w.zones.memory[sharedID] = "8589934592 0", "2147483648 0"
+	w.zones.mu.Unlock()
+	out, _, _ = w.hive("check")
+	testkit.Wants(t, "each zone's own limit", out,
+		"ok    sso: the kernel holds everything the zone runs to 8G of memory together, and to no swap (memory.max 8589934592, memory.swap.max 0)",
+		"ok    shared: the kernel holds everything the zone runs to 2G of memory together, and to no swap (memory.max 2147483648, memory.swap.max 0)")
+
+	w.zones.mu.Lock()
+	w.zones.memory[ssoID] = "8589934592 max"
+	w.zones.mu.Unlock()
+	out, _, _ = w.hive("check")
+	testkit.Wants(t, "swap", out, "FAIL  sso: the kernel holds everything the zone runs to 8G of memory together", "memory.swap.max = max")
+	if len(w.changer.Done) != 0 || w.changer.Checked != 0 {
+		t.Error("hive check changed the machine")
 	}
 }

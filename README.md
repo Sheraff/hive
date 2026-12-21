@@ -10,7 +10,7 @@
 
 Hive runs web apps and background services on one Debian server. Keep each app’s Podman Quadlet and Caddy route in a Git checkout. Preview the changes, apply them as the owner, and check the result.
 
-A **zone** is a Linux user with a rootless Podman store, a memory budget and a block of ports. Put apps together when they can share trust, resources and an update window. Use a separate zone for an app with special rights. Containers can opt into a [named network](docs/reference.md#zone-networks) within their zone.
+A **zone** is a Linux user with a rootless Podman store, a [memory budget](docs/reference.md#zone-memory) and a block of ports. Put apps together when they can share trust, resources and an update window. Use a separate zone for an app with special rights. Containers can opt into a [named network](docs/reference.md#zone-networks) within their zone.
 
 ## Get started
 

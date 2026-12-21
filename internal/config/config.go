@@ -6,6 +6,7 @@
 //	  zones/
 //	    <zone>/                 one folder per zone
 //	      zone.network          optional: the network that apps of this zone may join
+//	      zone.conf             optional: the owner's settings for this zone (zoneconf.go)
 //	      backup.conf           optional: retained volumes that no app mounts (backup.go)
 //	      <app>/                one folder per app
 //	        <app>.container     what Podman runs
@@ -19,6 +20,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"slices"
 	"strings"
@@ -35,8 +37,6 @@ const (
 	caddyfileName = "Caddyfile"
 	zonesDir      = "zones"
 	proxyName     = "proxy.caddy"
-	// A zone's firewall exceptions will live in this file. It is not read.
-	zoneConfName = "zone.conf"
 )
 
 // Config is a config folder that passed every check.
@@ -55,8 +55,11 @@ type Zone struct {
 	Network []byte // zone.network, byte for byte; nil when the zone has none
 	// Retained is the [retained] section of backup.conf: named volumes that
 	// the zone keeps without an app, by name. Nil without the section.
-	Retained   map[string]string
+	Retained map[string]string
+	// Memory overrides the host default. Empty means inherit.
+	Memory     string
 	backupConf []byte // backup.conf, byte for byte; nil when absent
+	zoneConf   []byte // zone.conf, byte for byte; nil when absent
 }
 
 // App is one folder under zones/<zone>/.
@@ -213,8 +216,8 @@ func (l *loader) zone(name string) Zone {
 			l.backupConf(&z, path)
 		case entry.Name() == backupScriptName || entry.Name() == verifyScriptName:
 			l.problem(path, noScripts)
-		case entry.Name() == zoneConfName && entry.Type().IsRegular():
-			l.warnings = append(l.warnings, path+" is not read yet: hive has no firewall exceptions for one zone.")
+		case entry.Name() == zoneConfName:
+			l.zoneConf(&z, path)
 		case strings.HasSuffix(entry.Name(), ".container") && !entry.IsDir():
 			app := strings.TrimSuffix(entry.Name(), ".container")
 			l.problem(path, "an app has a folder of its own. Move this file to %s/%s/%s.", dir, app, entry.Name())
@@ -397,25 +400,69 @@ func (l *loader) uniquePorts(zones []Zone) {
 	}
 }
 
-// readPlain reads a file that must be a plain file. A link is refused: hive
-// will run as root, and a link could make it install a file from anywhere.
-func (l *loader) readPlain(path string) ([]byte, bool) {
+// plain checks the file type before opening it. A link could make the
+// service install a file from outside the config folder.
+func (l *loader) plain(path string) fs.FileInfo {
 	info, err := fs.Lstat(l.fsys, path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		l.problem(path, "this file is missing.")
-		return nil, false
+		return nil
 	case err != nil:
 		l.problem(path, "cannot be read: %v", err)
-		return nil, false
+		return nil
 	case !info.Mode().IsRegular():
 		l.problem(path, "this must be a plain file, not a folder or a link.")
+		return nil
+	}
+	return info
+}
+
+func (l *loader) readPlain(path string) ([]byte, bool) {
+	if l.plain(path) == nil {
 		return nil, false
 	}
 	data, err := fs.ReadFile(l.fsys, path)
 	if err != nil {
 		l.problem(path, "cannot be read: %v", err)
 		return nil, false
+	}
+	return data, true
+}
+
+const maxZoneFile = 1 << 20
+
+// readZoneFile bounds zone.conf and backup.conf. These files control the
+// zone's resources and retained volumes, so refuse world-writable files.
+func (l *loader) readZoneFile(path string) ([]byte, bool) {
+	info := l.plain(path)
+	switch {
+	case info == nil:
+		return nil, false
+	case info.Mode().Perm()&0o002 != 0:
+		l.problem(path, "every user of the machine may write to this file. Run chmod o-w on it.")
+		return nil, false
+	case info.Size() > maxZoneFile:
+		l.problem(path, "this file is larger than %d bytes. Keep it short: hive reads it whole.", maxZoneFile)
+		return nil, false
+	}
+	f, err := l.fsys.Open(path)
+	if err != nil {
+		l.problem(path, "cannot be read: %v", err)
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxZoneFile+1))
+	switch {
+	case err != nil:
+		l.problem(path, "cannot be read: %v", err)
+		return nil, false
+	case len(data) > maxZoneFile:
+		l.problem(path, "this file is larger than %d bytes. Keep it short: hive reads it whole.", maxZoneFile)
+		return nil, false
+	case len(data) == 0:
+		// BackupDigest distinguishes a present but empty file from an absent one.
+		return []byte{}, true
 	}
 	return data, true
 }

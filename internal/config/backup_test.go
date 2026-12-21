@@ -185,7 +185,7 @@ func TestLoadLeavesCoverageToThePlan(t *testing.T) {
 }
 
 func TestLoadBackupRefused(t *testing.T) {
-	big := strings.Repeat("#", maxBackupFile+1)
+	big := strings.Repeat("#", maxZoneFile+1)
 	scripts := "Hive runs no backup scripts"
 	for _, tt := range []struct {
 		name   string
@@ -334,6 +334,9 @@ func TestBackupDigest(t *testing.T) {
 		{"a hive.conf emptied", func(f fstest.MapFS) { f["zones/shared/demo-graph/hive.conf"] = file("") }},
 		{"a hive.conf removed", func(f fstest.MapFS) { delete(f, "zones/shared/demo-graph/hive.conf") }},
 		{"backup.conf", func(f fstest.MapFS) { f["zones/shared/backup.conf"] = file("[retained]\nold = disposable\n") }},
+		{"zone.conf added", func(f fstest.MapFS) { f["zones/shared/zone.conf"] = file("memory = 8G\n") }},
+		{"an empty zone.conf added", func(f fstest.MapFS) { f["zones/shared/zone.conf"] = file("") }},
+		{"a zone.conf comment", func(f fstest.MapFS) { f["zones/shared/zone.conf"] = file("# inherit\n") }},
 		{"zone.network", func(f fstest.MapFS) {
 			f["zones/shared/zone.network"] = file("[Network]\n")
 			f["zones/shared/demo-graph/demo-graph.container"] = file(graph + "ContainerName=demo-graph\nNetwork=zone.network\n")
@@ -365,7 +368,7 @@ func TestBackupDigest(t *testing.T) {
 	f := full()
 	f["README.md"] = file("notes")
 	f["zones/.git/config"] = file("x")
-	f["zones/shared/zone.conf"] = file("x")
+	f["zones/shared/.zone.conf"] = file("x")
 	if got := digest(t, f); got != base {
 		t.Error("an unread file changed the digest")
 	}

@@ -97,10 +97,6 @@ type Desired struct {
 	// that left the config is gone when the rest of the run begins.
 	Rights   File
 	Firewall Firewall
-	// Memory is the most memory that everything a zone runs may take
-	// together, as the machine's settings have it ("4G"). It is in the
-	// settings of every zone's user manager.
-	Memory   string
 	Shared   Shared
 	HomesDir Dir // the folder that holds every zone's home
 	// FoldersDir holds the apps' views of shared folders. It is made only
@@ -154,6 +150,9 @@ type Zone struct {
 	May    []rights.Action
 	Socket bool
 
+	// Memory is the effective zone limit. Both the user manager and
+	// "hive check" use this value.
+	Memory     string
 	DropInDir  Dir
 	DropIn     File   // the settings of its systemd user manager
 	Manager    string // the unit of that manager
@@ -251,18 +250,14 @@ func rootDir(path string) Dir {
 	return Dir{Path: path, Mode: 0o755}
 }
 
-// Build works out the desired state. ids gives each zone of cfg its user ID
-// (zone.AssignIDs), dns names the DNS servers that zones may ask and memory
-// is the most memory that a zone may take (the settings "dns" and "memory"
-// of the program's settings), and sharing says whose folders apps may
-// share. It returns what makes the config impossible on this
-// machine, one sentence per problem; with problems there is no plan.
-func Build(cfg *config.Config, ids map[string]int, dns []netip.Addr, memory string, sharing Sharing) (*Desired, []string) {
+// Build plans the config with the assigned zone IDs, permitted DNS
+// servers, default memory limit and folder sharing policy for this host.
+// If the config cannot run here, it returns the problems without a plan.
+func Build(cfg *config.Config, ids map[string]int, dns []netip.Addr, defaultMemory string, sharing Sharing) (*Desired, []string) {
 	var problems []string
 	var grants []rights.Grant
 	d := &Desired{
 		Firewall:   firewall(dns),
-		Memory:     memory,
 		Shared:     shared(),
 		HomesDir:   rootDir(HomesDir),
 		FoldersDir: rootDir(FoldersDir),
@@ -275,7 +270,7 @@ func Build(cfg *config.Config, ids map[string]int, dns []netip.Addr, memory stri
 			problems = append(problems, fmt.Sprintf("zones/%s: no user ID was worked out for this zone.", zc.Name))
 			continue
 		}
-		z, zoneProblems := buildZone(zc, uid, memory, sharing)
+		z, zoneProblems := buildZone(zc, uid, defaultMemory, sharing)
 		problems = append(problems, zoneProblems...)
 		d.Zones = append(d.Zones, z)
 		if len(z.May) > 0 {
@@ -372,7 +367,7 @@ func shared() Shared {
 	return s
 }
 
-func buildZone(zc config.Zone, uid int, memory string, sharing Sharing) (Zone, []string) {
+func buildZone(zc config.Zone, uid int, defaultMemory string, sharing Sharing) (Zone, []string) {
 	var problems []string
 	user := zone.User(zc.Name)
 	z := Zone{
@@ -385,6 +380,7 @@ func buildZone(zc config.Zone, uid int, memory string, sharing Sharing) (Zone, [
 		Linger:       LingerDir + "/" + user,
 		QuadletDir:   rootDir(fmt.Sprintf("%s/%d", QuadletsDir, uid)),
 		RegistryFile: RegistryDir + "/" + zc.Name + ".json",
+		Memory:       cmp.Or(zc.Memory, defaultMemory),
 	}
 	if sharing.Owner.Found {
 		z.LocalOwnerUID = sharing.Owner.UID
@@ -410,7 +406,7 @@ func buildZone(zc config.Zone, uid int, memory string, sharing Sharing) (Zone, [
 			}
 		}
 	}
-	z.DropIn = rootFile(zone.DropIn(uid), dropIn(uid, memory, z.Socket))
+	z.DropIn = rootFile(zone.DropIn(uid), dropIn(uid, z.Memory, z.Socket))
 	z.DropInDir = rootDir(path.Dir(z.DropIn.Path))
 
 	for _, ac := range zc.Apps {
@@ -457,6 +453,9 @@ func buildApp(ac config.App, dir string) App {
 
 // dropIn fills in the settings of one zone's user manager. The result ends
 // with exactly one line break.
+//
+// Render the effective limit only. Changing a comment, even to name the
+// source of that limit, would restart a zone whose limit hasn't changed.
 //
 // With socket, the zone is one whose app asks hive's service: its settings
 // end with a few lines more, which give it the folder of the service's

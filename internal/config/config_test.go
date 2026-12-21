@@ -107,11 +107,11 @@ func TestLoadAccepts(t *testing.T) {
 			},
 		},
 		{
-			name:   "zone.conf is not read, and says so",
-			change: func(f fstest.MapFS) { f["zones/shared/zone.conf"] = file("x") },
+			name:   "zone.conf sets the zone's memory, without a warning",
+			change: func(f fstest.MapFS) { f["zones/shared/zone.conf"] = file("memory = 8G\n") },
 			check: func(t *testing.T, c *Config) {
-				if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "zones/shared/zone.conf is not read yet") {
-					t.Errorf("warnings = %v", c.Warnings)
+				if len(c.Warnings) > 0 || c.Zones[0].Memory != "8G" {
+					t.Errorf("memory = %q, warnings = %v", c.Zones[0].Memory, c.Warnings)
 				}
 			},
 		},
@@ -449,6 +449,7 @@ func TestLoadRefusesLinks(t *testing.T) {
 		{"a .container file that is a link", "zones/shared/demo-clock/demo-clock.container", "elsewhere/secret", "zones/shared/demo-clock/demo-clock.container: this must be a plain file, not a folder or a link."},
 		{"a proxy.caddy that is a link", "zones/shared/demo-clock/proxy.caddy", "elsewhere/secret", "zones/shared/demo-clock/proxy.caddy: this must be a plain file"},
 		{"a zone.network that is a link", "zones/shared/zone.network", "elsewhere/secret", "zones/shared/zone.network: this must be a plain file"},
+		{"a zone.conf that is a link", "zones/shared/zone.conf", "elsewhere/secret", "zones/shared/zone.conf: this must be a plain file"},
 		{"a Caddyfile that is a link", "Caddyfile", "elsewhere/secret", "Caddyfile: this must be a plain file"},
 		{"an app folder that is a link", "zones/shared/app", "elsewhere/app", "zones/shared/app: only folders belong in a zone's folder"},
 		{"a zone folder that is a link", "zones/other", "elsewhere", "zones/other: only folders belong in zones/"},

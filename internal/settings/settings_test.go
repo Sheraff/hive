@@ -235,7 +235,7 @@ func TestFormat(t *testing.T) {
 	// again, since a comment that the owner adds does not survive that.
 	header := string(Format(Settings{Config: "/srv/hive", Owner: "ada", Memory: "4G"}))
 	for _, want := range []string{"edit the line here", "any\n# comment but this one is lost", "dns: the DNS servers that zones may ask, on port 53 only",
-		"memory: the most memory that everything a zone runs may take together", "private: optional, and written by hand"} {
+		"memory: default limit", "zones/<zone>/zone.conf", "private: optional, and written by hand"} {
 		if !strings.Contains(header, want) {
 			t.Errorf("the header does not say %q:\n%s", want, header)
 		}

@@ -43,6 +43,13 @@ configuration, when the config is in Git. Use a clean, committed
 configuration. A rebuild from the same commit can have a different binary
 checksum.
 
+Hive includes each [zone.conf](reference.md#zone-memory) in the config
+digest, including comments and empty files. Configurations without that
+file keep their existing digest. For a backup made by a version that
+ignored `zone.conf`, set those previously ignored files aside in the
+recovery copy before verifying the config. Restore the machine default
+separately with the rest of `/etc/hive/hive.conf`.
+
 An older Hive may be unable to read a newer configuration. If your recovery
 system pins an executable, check its compatibility before upgrading or
 using a new feature. Rehearse a restore on the intended system, including

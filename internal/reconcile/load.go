@@ -168,12 +168,10 @@ func loadConfig(env Env, o Request, set SettingsFile) (*Model, bool) {
 	return m, true
 }
 
-// load reads the config folder and works out the desired state. asked, when
-// not empty, is a zone to give an ID to even if it has no folder yet. dns
-// names the DNS servers that zones may ask and memory is what a zone may
-// take (zoneSettings); the port map does not depend on them and gives none.
-// The private suffixes come from the settings, when
-// there are settings. On a problem it prints it and returns false.
+// load reads the config and plans the machine. An extra zone named by
+// asked gets an ID even before it has a folder. The port map needs
+// neither the DNS servers nor the default memory limit and passes neither.
+// On a problem load prints it and returns false.
 //
 // The apps of the config may share the folders of the owner that the
 // settings name. Where hive is not set up there is no owner, and a config
@@ -205,9 +203,7 @@ func load(env Env, o Request, set SettingsFile, asked string, dns []netip.Addr, 
 	return m, true
 }
 
-// loadForApply is load for "hive apply" and its dry run: the firewall table
-// is written from the DNS servers that the settings name, and the settings
-// of each zone from the memory that they give a zone.
+// loadForApply uses the same host settings for an apply and its preview.
 func loadForApply(env Env, o Request) (*Model, bool) {
 	set := ReadSettings(env)
 	dns, memory, notes, ok := zoneSettings(env, o, set)
@@ -222,11 +218,8 @@ func loadForApply(env Env, o Request) (*Model, bool) {
 	return m, true
 }
 
-// zoneSettings finds the DNS servers that zones may ask and the memory that
-// a zone may take: the settings "dns" and "memory" of the settings file,
-// which every command reads, so that a line edited by hand counts from the
-// next command on. It also returns what the owner should know about those
-// settings, as notes.
+// zoneSettings takes the DNS servers and default memory limit from the
+// settings read for this command. A zone can override the memory limit.
 //
 // On a machine where hive is not set up there is no settings file: a dry
 // run then assumes what "hive setup" would write, the machine's own
@@ -238,7 +231,7 @@ func zoneSettings(env Env, o Request, set SettingsFile) (dns []netip.Addr, memor
 		return nil, "", nil, true
 	case errors.Is(set.Err, fs.ErrNotExist):
 		const assumes = "firewall: hive is not set up on this machine, so no setting names the DNS servers that zones may ask. This dry run assumes what \"hive setup\" would write, the nameservers of "
-		notes = []string{fmt.Sprintf("zones: hive is not set up on this machine, so no setting says how much memory a zone may take. This dry run assumes what \"hive setup\" would write: memory = %s.", settings.DefaultMemory)}
+		notes = []string{fmt.Sprintf("zones: hive is not set up on this machine. For zones without an override in zone.conf, this dry run assumes memory = %s.", settings.DefaultMemory)}
 		taken, left, none := Resolvers(env)
 		if len(taken) == 0 {
 			return nil, settings.DefaultMemory, append([]string{fmt.Sprintf("%s%s, and %s. dns would be empty: zones could resolve no name.", assumes, ResolvConfName(env), none)}, notes...), true
@@ -287,14 +280,10 @@ func Resolvers(env Env) (taken []netip.Addr, left, none string) {
 	return taken, left, ""
 }
 
-// Desired works out what a config asks of a machine: the ID of each zone,
-// from the users and groups that the machine has, and with the IDs the
-// desired state. folder is the config folder, dns names the DNS servers
-// that zones may ask, memory is the most memory that a zone may take,
-// private lists the suffixes of private hostnames, and
-// owner is the user whose folders apps may share, who is looked up among
-// the users. The command and hive's service both work it
-// out here.
+// Desired assigns zone IDs using the host's accounts, identifies the
+// owner whose folders apps may share, and builds the plan used by the
+// CLI and service. The host supplies DNS, a default zone memory limit
+// and the private hostname suffixes.
 func Desired(cfg *config.Config, folder string, users []state.User, groups []state.Group, dns []netip.Addr, memory string, private settings.PrivateDomains, owner string) (map[string]int, *plan.Desired, []string) {
 	ids, problems := zone.AssignIDs(cfg.Wants(), accounts(users), groupAccounts(groups))
 	if len(problems) > 0 {

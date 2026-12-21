@@ -483,7 +483,7 @@ and log streams. Review app compatibility first in hive help installation.
 
   --change         Allow a change to existing settings
   --dns            Space-separated DNS server addresses for zones
-  --memory         Limit per zone, such as 4G (the default), without swap
+  --memory         Default zone limit (4G). See hive help zones to override
   --recovery       Hold every app of a fresh machine for a restore
 
 Set up a machine to restore, before its first ordinary start. No app

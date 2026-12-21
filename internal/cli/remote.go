@@ -504,13 +504,13 @@ func setup(env Env, o options, rest []string) int {
 				reconcile.ResolvConfName(env.local()), none, env.SettingsPath)
 		}
 	}
-	// The same for the memory that a zone may take: the usual amount.
+	// Explain the initial default and how the owner can override it.
 	if current == nil && asked.Memory == "" && interactive {
 		look.Section(t, "Default memory", wanted.Memory)
-		fmt.Fprintln(t, look.Prose(t, "Everything a zone runs shares this limit, with no swap.", 0))
-		next = append(next, suggestion{"Edit the memory setting or replace AMOUNT with the new limit. Changing this limit restarts the zones.", "sudo hive setup --memory AMOUNT --change"})
+		fmt.Fprintln(t, look.Prose(t, "All apps in a zone share its limit with no swap. Override it in zones/<zone>/zone.conf.", 0))
+		next = append(next, suggestion{"Replace AMOUNT with the new default. Applying it restarts zones that inherit it.", "sudo hive setup --memory AMOUNT --change"})
 	} else if current == nil && asked.Memory == "" {
-		fmt.Fprintf(env.Stdout, "No amount of memory was named for the zones, so the usual one is taken: memory = %s. Everything a zone runs may take that much together, and no swap.\nTo name another, edit the line \"memory\" of %s, or run: sudo hive setup --memory <amount> --change. Changing this limit restarts the zones. Review every proposed change with hive apply --all --dry-run.\n",
+		fmt.Fprintf(env.Stdout, "Default zone memory = %s. All apps in a zone share its limit with no swap. Override it in zones/<zone>/zone.conf.\nTo change the default, edit the line \"memory\" of %s, or run: sudo hive setup --memory <amount> --change. Applying a new default restarts zones that inherit it. Preview with hive apply --all --dry-run.\n",
 			wanted.Memory, env.SettingsPath)
 	}
 	if interactive {

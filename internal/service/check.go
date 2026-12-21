@@ -119,7 +119,7 @@ func (s *Server) runChecks(ctx context.Context, fresh []string, compared *diff.R
 		z := &m.desired.Zones[i]
 		s.checkApps(&report, z, picture.Zones[i], waited, listeners, network)
 		if picture.Zones[i].State == look.ZoneRunning {
-			s.checkMemory(&report, z, m.desired.Memory)
+			s.checkMemory(&report, z)
 		}
 		report.Checks = append(report.Checks, bridges[i]...)
 		report.Checks = append(report.Checks, probes[i]...)
@@ -395,11 +395,10 @@ func (s *Server) checkApps(report *look.Report, z *plan.Zone, picture look.Zone,
 	report.Add(z.Name, what, problem)
 }
 
-// checkMemory: the kernel holds a zone to the memory of the machine's
-// settings, and to no swap. It is read from the control group of the zone's
-// user manager, which is what the kernel goes by, not from the unit's
-// settings: those are what systemd was asked for.
-func (s *Server) checkMemory(report *look.Report, z *plan.Zone, memory string) {
+// checkMemory reads the limits the kernel enforces on the user manager's
+// control group. The installed unit alone cannot prove they took effect.
+func (s *Server) checkMemory(report *look.Report, z *plan.Zone) {
+	memory := z.Memory
 	what := fmt.Sprintf("the kernel holds everything the zone runs to %s of memory together, and to no swap", memory)
 	bytes, _ := settings.ParseMemory(memory)
 	has, swap, err := s.Machine.Memory(z.UID)

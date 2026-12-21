@@ -56,6 +56,34 @@ func build(t *testing.T) *Desired {
 	return d
 }
 
+// An override changes only the amount in the manager's drop-in. A zone
+// without an override must keep its exact bytes to avoid a restart.
+func TestZoneMemory(t *testing.T) {
+	base := build(t)
+	for _, tt := range []struct{ host, override, want string }{
+		{"4G", "8G", "8G"},
+		{"4G", "2G", "2G"},
+		{"4G", "4G", "4G"},
+		{"6G", "", "6G"},
+		{"", "8G", "8G"}, // offline plan with no machine settings
+	} {
+		cfg := load(t)
+		cfg.Zones[1].Memory = tt.override
+		d, problems := Build(cfg, map[string]int{"shared": 2000, "sso": 2001}, dns, tt.host, Sharing{})
+		if len(problems) != 0 {
+			t.Fatal(problems)
+		}
+		for i, want := range []string{tt.host, tt.want} {
+			z := d.Zones[i]
+			// The template names the value in its header and MemoryMax line.
+			unit := strings.ReplaceAll(string(base.Zones[i].DropIn.Content), "4G", want)
+			if z.Memory != want || string(z.DropIn.Content) != unit {
+				t.Errorf("host %q, override %q: %s has memory %q, want %q and matching unit:\n%s", tt.host, tt.override, z.Name, z.Memory, want, z.DropIn.Content)
+			}
+		}
+	}
+}
+
 // files lists every file of the plan.
 func files(d *Desired) []File {
 	all := []File{d.Rights, d.Firewall.Table, d.Firewall.Unit, d.Shared.Hosts, d.Shared.Containers}

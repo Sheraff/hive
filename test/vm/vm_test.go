@@ -1160,7 +1160,7 @@ func setup(t *testing.T, m *machine) {
 	// The same for the memory that a zone may take: the usual amount.
 	testkit.Wants(t, "a dry run before the setup", out,
 		"firewall: hive is not set up on this machine, so no setting names the DNS servers that zones may ask. This dry run assumes what \"hive setup\" would write, the nameservers of /etc/resolv.conf: dns = "+m.resolver+".",
-		"zones: hive is not set up on this machine, so no setting says how much memory a zone may take. This dry run assumes what \"hive setup\" would write: memory = 4G.")
+		"zones: hive is not set up on this machine. For zones without an override in zone.conf, this dry run assumes memory = 4G.")
 
 	out, status = m.sh(fresh + ` setup`)
 	if status != 1 || !strings.Contains(out, "This machine has no hive settings yet") {
@@ -1174,8 +1174,8 @@ func setup(t *testing.T, m *machine) {
 	testkit.Wants(t, "hive setup", out,
 		"No DNS server was named for the zones, so the nameservers of /etc/resolv.conf are taken: dns = "+m.resolver+". Zones may reach port 53 of each address of that line, and no other port.",
 		"To name others, edit the line \"dns\" of /etc/hive/hive.conf, or run: sudo hive setup --dns \"<addresses>\" --change.",
-		"No amount of memory was named for the zones, so the usual one is taken: memory = 4G. Everything a zone runs may take that much together, and no swap.",
-		"To name another, edit the line \"memory\" of /etc/hive/hive.conf, or run: sudo hive setup --memory <amount> --change.",
+		"Default zone memory = 4G. All apps in a zone share its limit with no swap. Override it in zones/<zone>/zone.conf.",
+		"To change the default, edit the line \"memory\" of /etc/hive/hive.conf, or run: sudo hive setup --memory <amount> --change.",
 		"The program is installed as /usr/local/bin/hive.",
 		"/etc/hive/hive.conf is written: config = "+configDir+", owner = owner, dns = "+m.resolver+", memory = 4G.",
 		"hive.socket, hive.service, hive-update.timer and hive-update.service are installed in /etc/systemd/system.",
@@ -1214,7 +1214,7 @@ cmp -s ` + fresh + ` /usr/local/bin/hive && echo 'same program'
 	for _, again := range []string{fresh + ` setup`, `/usr/local/bin/hive setup --owner owner --config ` + configDir} {
 		out = m.must(t, again)
 		testkit.Wants(t, again, out, "/etc/hive/hive.conf already says: config = "+configDir+", owner = owner, dns = "+m.resolver+", memory = 4G.", "hive.socket, hive.service, hive-update.timer and hive-update.service are installed already.", "hive-update.timer is enabled and runs", "hive's service answers.")
-		wantsNot(t, again, out, "is written", "are installed in", "No DNS server was named", "No amount of memory was named")
+		wantsNot(t, again, out, "is written", "are installed in", "No DNS server was named", "Default zone memory =")
 	}
 }
 

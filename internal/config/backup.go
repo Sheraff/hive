@@ -3,10 +3,8 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"path"
 	"strconv"
 	"strings"
@@ -50,10 +48,6 @@ const (
 	// The former export scripts, which Hive refuses now.
 	backupScriptName = "backup.sh"
 	verifyScriptName = "verify.sh"
-
-	// The most bytes hive reads of a backup.conf: far more than it needs,
-	// and little enough to hold in memory.
-	maxBackupFile = 1 << 20
 )
 
 // The classes of a [backup] or [retained] line.
@@ -188,57 +182,16 @@ func parseBackupConf(content []byte) (retained map[string]string, problems []str
 
 // backupConf reads a zone's backup.conf into z.
 func (l *loader) backupConf(z *Zone, path string) {
-	data, ok := l.readBounded(path)
+	data, ok := l.readZoneFile(path)
 	if !ok {
 		return
 	}
-	z.backupConf = append([]byte{}, data...)
+	z.backupConf = data
 	retained, problems := parseBackupConf(data)
 	for _, p := range problems {
 		l.problems = append(l.problems, path+", "+p)
 	}
 	z.Retained = retained
-}
-
-// readBounded is readPlain for backup.conf: a plain file of at most
-// maxBackupFile bytes that not every user may change.
-func (l *loader) readBounded(path string) ([]byte, bool) {
-	info, err := fs.Lstat(l.fsys, path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		l.problem(path, "this file is missing.")
-		return nil, false
-	case err != nil:
-		l.problem(path, "cannot be read: %v", err)
-		return nil, false
-	case !info.Mode().IsRegular():
-		l.problem(path, "this must be a plain file, not a folder or a link.")
-		return nil, false
-	case info.Mode().Perm()&0o002 != 0:
-		// It decides what the owner's backups keep: not everyone may
-		// change it.
-		l.problem(path, "every user of the machine may write to this file. Run chmod o-w on it.")
-		return nil, false
-	case info.Size() > maxBackupFile:
-		l.problem(path, "this file is larger than %d bytes. Keep it short: hive reads it whole.", maxBackupFile)
-		return nil, false
-	}
-	f, err := l.fsys.Open(path)
-	if err != nil {
-		l.problem(path, "cannot be read: %v", err)
-		return nil, false
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxBackupFile+1))
-	switch {
-	case err != nil:
-		l.problem(path, "cannot be read: %v", err)
-		return nil, false
-	case len(data) > maxBackupFile:
-		l.problem(path, "this file is larger than %d bytes. Keep it short: hive reads it whole.", maxBackupFile)
-		return nil, false
-	}
-	return data, true
 }
 
 // BackupDigest is the lowercase hex SHA-256 of every file of the config
@@ -262,6 +215,7 @@ func (c *Config) BackupDigest() string {
 		dir := zonesDir + "/" + z.Name + "/"
 		add(dir+NetworkFile, z.Network)
 		add(dir+backupConfName, z.backupConf)
+		add(dir+zoneConfName, z.zoneConf)
 		for _, a := range z.Apps {
 			add(a.ContainerPath(), a.Container)
 			add(a.ProxyPath(), a.Proxy)

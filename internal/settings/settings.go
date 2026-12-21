@@ -1,8 +1,7 @@
 // Package settings reads the program's own settings: where the config folder
-// is, who the owner is, which DNS servers zones may ask, how much memory
-// a zone may take and, on a machine that has some, which hostnames are
-// private. "hive setup"
-// writes them when hive is set up on a machine, and the owner may edit the
+// is, who the owner is, which DNS servers zones may ask, the default zone
+// memory limit and which hostnames are private. "hive setup" writes
+// them when hive is set up on a machine, and the owner may edit the
 // file by hand afterwards. They are not app config and are not in the config
 // folder: they say things about one machine.
 //
@@ -40,8 +39,7 @@ type Settings struct {
 	// other port: the one exception of the zones' firewall table. They are
 	// kept in the order of the file. Empty: zones may ask none.
 	DNS []netip.Addr
-	// Memory is the most memory that everything a zone runs may take
-	// together, the same for every zone, as the file has it: "4G".
+	// Memory is the default limit for a zone without its own memory setting.
 	Memory string
 	// Private lists the machine's tailnet-only suffixes in file order.
 	// Without this optional line the machine has no private hostnames.
@@ -278,9 +276,9 @@ func Format(s Settings) []byte {
 # config: the config folder. owner: the user who runs hive without sudo.
 # dns: the DNS servers that zones may ask, on port 53 only, as IP addresses
 # separated by spaces. "hive apply" writes the zones' firewall table from it.
-# memory: the most memory that everything a zone runs may take together, a
-# number and M, G or T, the same for every zone. "hive apply" writes the
-# settings of each zone from it.
+# memory: default limit shared by all processes within one zone, with no
+# swap. Use a whole number and M, G or T. The owner can raise or lower
+# this limit in zones/<zone>/zone.conf in the config folder.
 # private: optional, and written by hand. Separate suffixes with spaces,
 # for example "private = home.example.org lab.example.net". "hive apply"
 # requires sites under each suffix to be for the tailnet only.

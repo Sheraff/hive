@@ -118,7 +118,8 @@ Upgrade
   Review your scripts, timer, update policies and active work before
   switching versions. For existing public sites, add the hive_internal
   snippet and imports from hive help routes before upgrading. Check your
-  files with ./hive validate. Run setup without new settings.
+  files with ./hive validate. Review any zones/ZONE/zone.conf files.
+  Older versions ignored them. Run setup without new settings.
 
   sudo ./hive setup                     Install Hive and restart the service
   hive version --service --json         Check both hashes against your build
@@ -159,17 +160,28 @@ DNS
   Applying the change reloads the firewall without restarting apps.
 
 Memory
-  All processes in a zone share one ceiling with no swap. The default is
-  4G per zone. Use a whole number followed by M, G or T. The kernel can
-  kill processes at the limit. An app can set a lower MemoryMax= under
-  [Service] in its .container file.
+  All processes in a zone share one limit with no swap. The machine
+  default is 4G per zone. The owner can raise or lower the limit for
+  one zone. For example, put this line in zones/photos/zone.conf.
 
-  sudo hive setup --memory AMOUNT --change
+    memory = 8G
 
-  Applying a memory change updates each zone's MemoryMax= and
-  MemorySwapMax=0 and restarts the zones and their apps. Review the
-  entire plan before applying either settings change.
+  Use a positive whole number followed by M, G or T. Remove the line
+  to inherit the machine default again. A change to the limit restarts
+  the zone and its apps. Preview it before applying.
+
+    hive apply --zone photos --dry-run
+    hive apply --zone photos
+
+  Change the default for zones without an override and preview it.
+
+    sudo hive setup --memory AMOUNT --change
     hive apply --all --dry-run
+
+  Review all changes before applying. Hive sets MemoryMax= and
+  MemorySwapMax=0 on each zone's user manager. The kernel can kill
+  processes at the limit. An app can set a lower MemoryMax= under
+  [Service] in its .container file. Use hive check to verify the limits.
 
 Remove a zone
   Revoke shares while the zone is still declared. Check live storage,

@@ -108,7 +108,7 @@ sudo ./hive apply --all --dry-run --config "$HOME/.config/hive"
 
 `hive ports` and `hive list` never ask the service, set up or not: they read the config folder and the machine's list of users, and need no sudo. `hive list` shows what the config folder says, which can be ahead of the machine until the changes are applied. `hive status` shows what is running. Its hostnames are the ones of `hive status`, so it has Caddy read a copy of the proxy's files; where Caddy cannot be run, it shows the list without them and says so.
 
-The direct dry run needs sudo because the firewall tables, the zones' homes and `/etc/hive/secrets` can be read by root only. It has no settings to read, so for the zones' DNS servers and for the memory that a zone may take it assumes what `hive setup` would write, and says so in two notes. A real apply and `hive prune` accept no `--config`: they act on the folder that `/etc/hive/hive.conf` names.
+The direct dry run needs sudo because the firewall tables, the zones' homes and `/etc/hive/secrets` can be read by root only. It has no settings to read, so for the zones' DNS servers and for the default zone memory limit it assumes what `hive setup` would write, and says so in two notes. A real apply and `hive prune` accept no `--config`: they act on the folder that `/etc/hive/hive.conf` names.
 
 ## The config folder
 
@@ -118,6 +118,7 @@ The direct dry run needs sudo because the firewall tables, the zones' homes and 
   zones/
     <zone>/                 one folder per zone; becomes the user hive-<zone>
       zone.network          optional bridge for apps of this zone
+      zone.conf             optional memory limit for this zone
       backup.conf           optional backup policy of retained volumes
       <app>/                one folder per app; app names are unique on the machine
         <app>.container     what Podman runs (a Quadlet file)
@@ -171,7 +172,7 @@ memory = 4G
 - **`config`** is the config folder, as a full path.
 - **`owner`** is the user who runs hive without sudo.
 - **`dns`** names the DNS servers that zones may ask: IP addresses separated by spaces, IPv4 and IPv6 in any order. A name, a range, a port or an address written twice is refused, with the line.
-- **`memory`** is the most memory that everything a zone runs may take together, the same for every zone: a whole number and `M`, `G` or `T`.
+- **`memory`** sets the [default memory limit per zone](#zone-memory). The owner can raise or lower the limit for one zone in `zones/<zone>/zone.conf`.
 - **`private`** is optional. Write one or more lowercase DNS suffixes on one line, separated by spaces, as in `private = home.example.org lab.example.net`. Each needs at least two labels. Omit wildcards and leading or trailing dots. Hive rejects duplicates, nested suffixes and a blank value. Omit the line to have no private hostnames. Edit this setting by hand as root. `hive setup` preserves it. See [Private hostnames](#private-hostnames).
 
 **Why `dns`.** The zones' firewall table (`inet hive_zones`, installed as `/etc/hive/zones.nft`) refuses a zone everything that is not the internet: this machine, the private ranges, the tailnet. It has one exception, for every zone: port 53 of the servers of `dns`, and nothing else of them. A zone's user reads the machine's `/etc/resolv.conf` like every user and must resolve names to pull an image, so `dns` should name the servers of that file: a home router, or Tailscale's resolver (`100.100.100.100`, `fd7a:115c:a1e0::53`). Containers do not use them: they are given public resolvers. `hive apply --all` writes the table's two rules for DNS from the setting, one for IPv4 and one for IPv6, each only when it has an address, with the addresses sorted; the rest of the table is the same on every machine.
@@ -182,9 +183,51 @@ memory = 4G
 
 An empty `dns =` means no exception. The line itself must be there: a settings file without it is refused, like one without `config` or `owner`.
 
-**Why `memory`.** `hive apply --all` writes it into the settings of each zone's user manager, with no swap (`MemoryMax=<the value>`, `MemorySwapMax=0`). The kernel then holds everything the zone runs, its containers and a process that has left one, to that much memory together: a zone that takes more and more stops at its limit and takes nothing from the other zones or from the machine. At the limit the kernel kills the process of the zone that holds the most. When that is the main process of an app, the app's container ends, its unit fails, and its `Restart=on-failure` starts it again; the zone's user manager, the zone's other apps and the other zones go on (`TestChange` does this in the virtual machine). A zone gets no swap because swap comes before the kill: measured in the virtual machine with a limit of 300M and 1 GiB of swap, a process that took memory without end was killed after 1.2 s with `MemorySwapMax=0`, after 1.3 s and 64 MiB of swap with `MemorySwapMax=64M`, and after 3.4 s without a limit on swap, once the machine's whole swap was full. An app can have a lower limit of its own, `MemoryMax=` under `[Service]` in its `.container` file: it holds under the zone's (measured: the zone's systemd has the memory controller), and hive neither asks for such a line nor adds one.
+### Zone memory
 
-**Who writes it.** `hive setup --memory <amount>` does. Without `--memory`, a first setup writes `memory = 4G` and says so. Edited by hand, the line counts from the next command on: `hive apply --all --dry-run` shows the settings of every zone as changed, and `hive apply --all` installs them and restarts each zone's user manager, with its apps. The line must be there: a settings file without it is refused, with the line to add, and `hive setup` adds none to a file that it did not write whole. `hive check` reads from the kernel what each zone that runs is held to (`memory.max` and `memory.swap.max` of its user manager), and `hive status --app APP` says it next to the app's own use (`everything its zone runs may take 4.0 GiB together`; for a container with a lower limit of its own in Podman, and on a machine that has less memory than that, the lower number).
+Each zone has its own limit. All its apps and their helper processes
+share that limit. A limit reserves no RAM. Hive sets `MemoryMax=` and
+`MemorySwapMax=0` on the zone's systemd user manager. The kernel can
+kill processes when the zone reaches its limit. An app can set a lower
+`MemoryMax=` in the `[Service]` section of its `.container` file.
+
+On first setup, Hive writes `memory = 4G` to `/etc/hive/hive.conf` unless
+you specify `--memory`. The owner can override that default in the
+configuration folder without sudo. For example, give the photos zone
+8 GiB by creating `zones/photos/zone.conf` with this line.
+
+```ini
+memory = 8G
+```
+
+Use a positive whole number followed by `M`, `G` or `T` for MiB, GiB or
+TiB. The file accepts one `memory` line, blank lines and lines beginning
+with `#`. Use a regular file of at most 1 MiB, with no write access for
+others. Omit the line or remove the file to inherit the current default.
+
+Preview the change and check which apps will restart. Apply the same
+target once you have reviewed the plan.
+
+```sh
+hive apply --zone photos --dry-run
+hive apply --zone photos
+hive check
+```
+
+Changing a zone's limit restarts its user manager and all its apps.
+Other zones keep running. To change the machine default, run
+`sudo hive setup --memory AMOUNT --change` and review
+`hive apply --all --dry-run` before applying. Only zones that inherit the
+default pick up that change. `hive check` compares the kernel's
+`memory.max` and `memory.swap.max` with each zone's configuration.
+`hive status --app APP` shows the live limit alongside the app's usage.
+When inspecting a generated unit, read `MemoryMax=`. Hive retains the
+original comment about the shared default to avoid restarting unchanged
+zones on upgrade.
+
+**Upgrading.** Older versions warned about `zone.conf` and ignored it.
+Review any existing files before upgrading. Run `./hive validate` with
+the new build and check your [backup configuration](backup.md#compatibility).
 
 ## The service
 

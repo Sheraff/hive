@@ -66,6 +66,20 @@ func TestZoneApply(t *testing.T) {
 	files[sibling] = original
 	testkit.Wants(t, "apply zone", run(zone, false, exitDone), `"outcome": "applied"`, `"scope": "zone"`)
 
+	// A zone-wide memory change belongs to neither one app nor a sibling
+	// zone. Even a real apply with the wrong target must leave it untouched.
+	const memory = "zones/notes/zone.conf"
+	files[memory] = "memory = 8G\n"
+	for _, scope := range []string{"db", "zone:shared"} {
+		testkit.Wants(t, scope, run(scope, false, exitRefused), "outside_target")
+	}
+	testkit.Wants(t, "memory preview", run(zone, true, exitDone), "hive-zone.conf", "restart its user manager")
+	testkit.Wants(t, "raise limit", run(zone, false, exitDone), `"outcome": "applied"`)
+	files[memory] = "# same limit\nmemory = 8G\n"
+	testkit.Wants(t, "comment only", run(zone, true, exitDone), `"changes": []`)
+	delete(files, memory)
+	testkit.Wants(t, "inherit again", run(zone, false, exitDone), `"outcome": "applied"`)
+
 	// Add the worker with a writable view to the established bridge.
 	const view = config.FoldersDir + "/mirror/vault"
 	const worker = "zones/notes/mirror/mirror.container"

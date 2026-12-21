@@ -1669,7 +1669,7 @@ func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 // The file is text of the test: this machine's own is not read.
 func TestDryRunAssumesTheDNSServersWhereHiveIsNotSetUp(t *testing.T) {
 	const assumes = "firewall: hive is not set up on this machine, so no setting names the DNS servers that zones may ask. This dry run assumes what \"hive setup\" would write, the nameservers of <resolv.conf>"
-	const assumesMemory = "zones: hive is not set up on this machine, so no setting says how much memory a zone may take. This dry run assumes what \"hive setup\" would write: memory = 4G.\n"
+	const assumesMemory = "zones: hive is not set up on this machine. For zones without an override in zone.conf, this dry run assumes memory = 4G.\n"
 	const replace = "firewall: replace /etc/hive/zones.nft: its content differs"
 	tests := []struct {
 		name       string
@@ -2063,8 +2063,8 @@ func TestSetup(t *testing.T) {
 func TestSetupTakesTheMachinesResolvers(t *testing.T) {
 	first := []string{"--owner", "ada", "--config", "/srv/hive"}
 	const has = "config = /srv/hive\nowner = ada\nmemory = 6G\n"
-	const usual = "No amount of memory was named for the zones, so the usual one is taken: memory = 4G. Everything a zone runs may take that much together, and no swap.\n" +
-		"To name another, edit the line \"memory\" of <hive.conf>, or run: sudo hive setup --memory <amount> --change. Changing this limit restarts the zones. Review every proposed change with hive apply --all --dry-run.\ninstalled\n"
+	const usual = "Default zone memory = 4G. All apps in a zone share its limit with no swap. Override it in zones/<zone>/zone.conf.\n" +
+		"To change the default, edit the line \"memory\" of <hive.conf>, or run: sudo hive setup --memory <amount> --change. Applying a new default restarts zones that inherit it. Preview with hive apply --all --dry-run.\ninstalled\n"
 	tests := []struct {
 		name       string
 		content    string // the settings file; "": the first setup
@@ -2107,8 +2107,8 @@ func TestSetupTakesTheMachinesResolvers(t *testing.T) {
 		// Whoever names the servers, or has named them, is told nothing.
 		{name: "servers given on the command line", resolvConf: "nameserver 192.0.2.1\n", args: append(first, "--dns", "192.0.2.53"), wantDNS: "192.0.2.53", saysNot: []string{"No DNS server was named", "192.0.2.1"}},
 		{name: "a file that has the line", content: has + "dns = 192.0.2.53\n", resolvConf: "nameserver 192.0.2.1\n", wantDNS: "192.0.2.53", saysNot: []string{"No DNS server was named", "192.0.2.1"}},
-		{name: "a file whose line is empty", content: has + "dns =\n", resolvConf: "nameserver 192.0.2.1\n", wantDNS: "", saysNot: []string{"No DNS server was named", "192.0.2.1", "No amount of memory was named"}},
-		{name: "memory given on the command line", resolvConf: "nameserver 192.0.2.1\n", args: append(first, "--memory", "8G"), wantDNS: "192.0.2.1", says: []string{"are taken: dns = 192.0.2.1."}, saysNot: []string{"No amount of memory was named"}},
+		{name: "a file whose line is empty", content: has + "dns =\n", resolvConf: "nameserver 192.0.2.1\n", wantDNS: "", saysNot: []string{"No DNS server was named", "192.0.2.1", "Default zone memory ="}},
+		{name: "memory given on the command line", resolvConf: "nameserver 192.0.2.1\n", args: append(first, "--memory", "8G"), wantDNS: "192.0.2.1", says: []string{"are taken: dns = 192.0.2.1."}, saysNot: []string{"Default zone memory ="}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
