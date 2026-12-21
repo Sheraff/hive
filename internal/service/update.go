@@ -342,7 +342,7 @@ func printable(word string, most int) string {
 func (s *Server) appsOf(ctx context.Context, l *looker, z *plan.Zone) map[string]look.App {
 	of := look.ZoneOf{Name: z.Name, User: z.User, UID: z.UID}
 	for _, a := range z.Apps {
-		of.Apps = append(of.Apps, look.AppOf{Name: a.Name, Unit: a.Unit, Ports: a.Ports, Start: a.Start})
+		of.Apps = append(of.Apps, look.AppOf{Name: a.Name, Unit: a.Unit, Ports: a.Ports, Start: a.Start, Network: a.Network})
 	}
 	picture := look.Build(s.Now(), "", []look.ZoneOf{of}, map[string]look.ZoneAnswers{z.Name: l.zone(ctx, z)})
 	apps := map[string]look.App{}
@@ -355,6 +355,13 @@ func (s *Server) appsOf(ctx context.Context, l *looker, z *plan.Zone) map[string
 // stayWait is the time between the two looks at an app that counts as
 // running and whose unit does not wait for its health check (stays).
 const stayWait = 3 * time.Second
+
+func (s *Server) stabilityInterval() time.Duration {
+	if s.stayWait != 0 {
+		return s.stayWait
+	}
+	return stayWait
+}
 
 // stays looks a second time, a moment later, at an app that counts as
 // running after a restart, when its file has no wait for its
@@ -373,10 +380,7 @@ func (s *Server) stays(ctx context.Context, app *plan.App, first look.App, again
 	if app.Start.WaitsHealthy || !first.Up() {
 		return first, 0, 0
 	}
-	within = s.stayWait
-	if within == 0 {
-		within = stayWait
-	}
+	within = s.stabilityInterval()
 	select {
 	case <-ctx.Done():
 		return first, 0, 0

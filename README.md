@@ -99,6 +99,7 @@ workers, port overrides, verification and rollback.
 | Which apps opt into timer checks? | `hive release update --all --dry-run` shows declarations. Check `hive status` for holds. |
 | How can I recover an app? | [`hive release status --app notes`](docs/recovery.md) |
 | How do I restart only this app? | `hive restart --app notes` |
+| How do I restart all installed apps in one zone? | `hive restart --zone shared` |
 | How do I run a command inside it? | `hive shell --app notes -- id` |
 | What would a backup copy and stop? | [`hive backup plan --all`](docs/backup.md) |
 

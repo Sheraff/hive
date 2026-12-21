@@ -251,6 +251,7 @@ immediately. A manual account change can take up to five seconds to appear.
 | `GET /v1/history?app=&lines=` | `hive history --app APP` | latest per-app deployment observations |
 | `GET /v1/history/zone?zone=&lines=` | `hive history --zone ZONE` | latest deployments recorded for this zone |
 | `POST /v1/restart/result?app=` | `hive restart --app APP --json` | event stream with a structured result |
+| `POST /v1/restart/result?zone=` | `hive restart --zone ZONE --json` | event stream with one result for the zone and its apps |
 | `POST /v2/update/app?app=` | `hive release update --app APP` | [release result](recovery.md), owner or root |
 | `POST /v2/update/zone?zone=` | `hive release update --zone ZONE` | one zone, owner or root |
 | `POST /v2/update/all` | `hive release update --all` | automatic checks across zones, owner or root |
@@ -263,6 +264,7 @@ immediately. A manual account change can take up to five seconds to appear.
 | `GET /v1/logs?app=[&lines=][&since=][&follow=1]` | `hive logs --app APP` | a stream of events |
 | `GET /v1/check` | `hive check` | one JSON document |
 | `POST /v1/restart?app=` | `hive restart --app APP` | a stream of events |
+| `POST /v1/restart?zone=` | `hive restart --zone ZONE` | a stream of events for all installed apps in the zone |
 | `POST /v1/shell?app=[&arg=...][&tty=1&rows=&cols=]` | `hive shell --app APP [-- COMMAND ...]` with one `arg` per word | `101`, then frames in both directions |
 | `POST /v2/preview?intent=` | `hive apply TARGET --dry-run` | preview event stream, accepts an absolute `config` path |
 | `POST /v2/apply?intent=` | `hive apply TARGET` | apply event stream, accepts `no-dns-check=1` |

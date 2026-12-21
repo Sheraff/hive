@@ -51,6 +51,11 @@ func TestNoImplicitMutations(t *testing.T) {
 	for _, pair := range []struct{ path, query string }{
 		{wire.Restart, "app=demo-clock&dry-run=1"},
 		{wire.RestartResult, "app=demo-clock&app=demo-graph"},
+		{wire.Restart, "zone=shared&app=demo-clock"},
+		{wire.RestartResult, "zone=shared&zone=sso"},
+		{wire.Restart, "zone="},
+		{wire.Restart, "zone=shared&all=1"},
+		{wire.RestartResult, "zone=../shared"},
 		{wire.Shell, "app=demo-clock&app=demo-graph&arg=id"},
 		{wire.Shell, "app=demo-clock&args=id"},
 		{wire.Prune, "zone=old&dry-run=1"},

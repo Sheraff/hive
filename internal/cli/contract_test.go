@@ -132,6 +132,8 @@ func TestSelectorsReachTheService(t *testing.T) {
 		want url.Values
 	}{
 		{"restart --app web", wire.Restart, url.Values{"app": {"web"}}},
+		{"restart --zone apps", wire.Restart, url.Values{"zone": {"apps"}}},
+		{"--zone apps restart --json", wire.RestartResult, url.Values{"zone": {"apps"}}},
 		{"--app web restart", wire.Restart, url.Values{"app": {"web"}}},
 		{"release status --app web", wire.Recovery, url.Values{"app": {"web"}}},
 		{"release status --zone apps", wire.Recovery, url.Values{"zone": {"apps"}}},
@@ -170,6 +172,7 @@ func TestSelectorsReachTheService(t *testing.T) {
 		}
 	}
 	for _, args := range []string{"restart web", "restart --app web api", "diagnose --app web api", "release hold --app web api", "release update --app web api",
+		"restart", "restart --zone apps web", "restart --app web --zone apps", "restart --all", "restart --zone apps --zone second", "restart --zone bad/name",
 		"release status --app web --zone apps", "new --app web api", "prune old", "shell -- ls", "share --app web --at /music", "share --app web /a /b --at /music"} {
 		if out, diag, code := runEnv(t, Env{}, strings.Fields(args)...); code != exitUsage || out != "" || diag == "" {
 			t.Errorf("hive %s: status %d, %q %q", args, code, out, diag)

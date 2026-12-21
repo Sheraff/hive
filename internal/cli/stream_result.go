@@ -19,6 +19,7 @@ type streamResult struct {
 	OK                                *bool
 	Outcome, App, Zone, State, Health string
 	Action, Intent, Scope, Target     string
+	Apps                              []struct{ App, Outcome, State, Health string }
 	Zones                             []struct {
 		Zone, Outcome, Error string
 		Apps                 []struct{ App, Outcome string }
@@ -52,6 +53,12 @@ func validStreamResult(path string, q url.Values, code int, data []byte) bool {
 		if !zone.ValidName(r.Zone) || r.Zones != nil {
 			return false
 		}
+		if q.Has("zone") {
+			return r.Zone == q.Get("zone") && r.matchesZoneRestart(ok)
+		}
+		if r.Apps != nil {
+			return false
+		}
 		if ok {
 			return r.Outcome == "restarted" && r.State == look.Running && r.Health != "unhealthy"
 		}
@@ -74,6 +81,35 @@ func validStreamResult(path string, q url.Values, code int, data []byte) bool {
 		return r.matchesApply(q, path == wire.PreviewApply, ok)
 	}
 	return false
+}
+
+func (r streamResult) matchesZoneRestart(ok bool) bool {
+	if !ok && (r.Outcome == "refused" || r.Outcome == "unknown") {
+		return len(r.Apps) == 0
+	}
+	if len(r.Apps) == 0 || ok && r.Outcome != "restarted" || !ok && r.Outcome != "failed" {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, a := range r.Apps {
+		if !zone.ValidName(a.App) || seen[a.App] {
+			return false
+		}
+		seen[a.App] = true
+		switch a.Outcome {
+		case "restarted":
+			if a.State != look.Running || a.Health != "" && a.Health != "healthy" {
+				return false
+			}
+		case "failed", "unknown":
+			if ok {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (r streamResult) matchesUpdate(selected string, ok bool) bool {

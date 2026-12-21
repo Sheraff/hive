@@ -185,7 +185,7 @@ func (z *fakeZones) InZone(ctx context.Context, uid int, r Run) (int, error) {
 			close(z.follow)
 			return -1, ctx.Err()
 		}
-	case c[0] == "systemctl" && c[2] == "restart":
+	case c[0] == "systemctl" && c[2] == "restart", c[0] == "sh" && c[3] == "hive-restart-zone":
 		status, said := z.restart()
 		if r.Stderr != nil {
 			io.WriteString(r.Stderr, said)
@@ -251,8 +251,8 @@ func (z *fakeZones) status(pause string, units []string) string {
 			labels = `"org.opencontainers.image.version":"` + app.version + `"`
 		}
 		ps = append(ps, fmt.Sprintf(`{"Names":[%q],"Id":%q,"State":"running","Status":"Up About an hour%s","StartedAt":%d,"ExitCode":0,"Image":"registry.example/%s:latest","ImageID":%q,"Labels":{%s}}`,
-			name, id(name), health, since, name, id("image of "+name), labels))
-		stats = append(stats, fmt.Sprintf("%s|%s|%d|%d|2069430272|3|%d", name, id(name), 5_000_000_000, 24536678, now.UnixNano()))
+			name, id(name+app.start), health, since, name, id("image of "+name), labels))
+		stats = append(stats, fmt.Sprintf("%s|%s|%d|%d|2069430272|3|%d", name, id(name+app.start), 5_000_000_000, 24536678, now.UnixNano()))
 	}
 	measured := strings.Join(stats, "\n") + "\n" + separator + "\n"
 	text := strings.Join(show, "\n") + separator + "\n[" + strings.Join(ps, ",") + "]\n" + separator + "\n" + measured
@@ -1963,6 +1963,7 @@ func TestTheCommandsRunInZones(t *testing.T) {
 	show("hive logs --app web", logsCommand("web", "100", "", false))
 	show("hive logs --app web -n 20 --since=-1h -f", logsCommand("web", "20", "-1h", true))
 	show("hive restart --app web", restartCommand("web.service"))
+	show("hive restart --zone alpha", restartZoneCommand(&plan.Zone{Apps: []plan.App{{Unit: "api.service"}, {Unit: "web.service"}}}))
 	show("hive shell --app web", shellCommand("web", nil, true))
 	show("hive shell --app web -- ls -l (no terminal)", shellCommand("web", []string{"ls", "-l"}, false))
 	show("hive check, as the zone's user", probeCommand("/usr/local/bin/hive", false, []string{"tcp/127.0.0.1/22"}))

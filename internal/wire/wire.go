@@ -12,8 +12,8 @@
 //	GET  /v2/recovery ?zone=                     []recovery.Result for installed apps (owner)
 //	POST /v2/recovery ?app= &action=             recovery.Result (owner)
 //	POST /v2/recovery ?app= &action=rollback-to|retry-to &digest=    compare saved target (owner)
-//	POST /v1/restart  ?app=                       a stream
-//	POST /v1/restart/result ?app=                a stream with one JSON result
+//	POST /v1/restart  ?app= or ?zone=             a stream
+//	POST /v1/restart/result ?app= or ?zone=      a stream with one JSON result
 //	POST /v2/update/app ?app=                    one owner-selected app, recovery.Result
 //	POST /v2/update/zone[/result] ?zone=         automatic checks in one zone (owner)
 //	POST /v2/update/all[/result]                 automatic checks across zones (owner)

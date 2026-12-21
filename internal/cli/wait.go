@@ -10,9 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/look"
-	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/recovery"
 	"github.com/Sheraff/hive/internal/wire"
 	"github.com/Sheraff/hive/internal/zone"
@@ -207,32 +205,10 @@ func (w *zoneWait) observe(p look.Status) error {
 // Use the zone's single systemd and Podman sample. Only an app wait
 // needs the extra inspection that supplies the revision and digest.
 func readinessProblem(a look.App) string {
-	switch {
-	case a.Quadlet != look.QuadletMatching:
+	if a.Quadlet != look.QuadletMatching {
 		return "Hive could not confirm a matching installed Quadlet."
-	case a.Release != nil && a.Release.Unsettled():
-		return a.Release.Description()
-	case a.State != look.Running:
-		return "The app is " + a.State + "."
-	case a.Health != "" && a.Health != "healthy":
-		return "Container health is " + a.Health + "."
-	case !a.Ready():
-		return "Podman did not confirm a running image."
 	}
-	networks := a.Container.Networks
-	switch a.Network {
-	case config.NetworkFile:
-		if len(networks) != 1 || networks[0] != plan.NetworkName {
-			return "Podman did not confirm the expected zone.network attachment."
-		}
-	case "", "none":
-		if slices.Contains(networks, plan.NetworkName) || a.Network == "none" && len(networks) > 0 {
-			return "Podman reports an unexpected network attachment."
-		}
-	default:
-		return "Unknown network declaration."
-	}
-	return ""
+	return a.ReadinessProblem()
 }
 
 func (w zoneWait) finish(env Env, asJSON bool, duration time.Duration) int {

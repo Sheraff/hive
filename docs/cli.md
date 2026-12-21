@@ -118,8 +118,26 @@ the app with reloaded settings.
 
 ## Operate a running app
 
-`hive restart --app notes` restarts the installed service. Use
-`hive shell --app notes` for a shell or `hive shell --app notes -- id -u`
+`hive restart --app notes` restarts one installed service.
+`hive restart --zone shared` asks systemd to restart all installed apps
+in `shared` together, including stopped apps. It uses their loaded units
+and dependency ordering. The zone's user manager, network and mounts
+stay in place. Neither form applies edits. A unit with `Pull=always`
+can fetch a new image.
+
+Check `hive status --zone shared` first. Installed apps still count if
+you removed their declarations. New drafts are skipped. Hive checks the
+installed units and release records before interrupting the zone. A
+managed unit that differs from its draft or an unfinished deployment
+blocks the whole request. An automatic update hold alone is fine.
+
+Hive checks the restarted apps together and reports each result.
+If startup fails, some apps may already have restarted. Inspect
+`hive status --zone shared` before retrying, including after a disconnect.
+Repeated restarts can hit systemd's start limit. If one app failed,
+fix its startup problem and use `--app` to retry just that app.
+
+Use `hive shell --app notes` for a shell or `hive shell --app notes -- id -u`
 for one command. Arguments after `--` go to the container.
 
 To check a configured image tag, choose the intended update policy.

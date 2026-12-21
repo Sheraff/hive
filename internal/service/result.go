@@ -23,6 +23,7 @@ type operationResult struct {
 	Health  string            `json:"health,omitempty"`
 	Error   string            `json:"error,omitempty"`
 	Next    []look.Suggestion `json:"next,omitempty"`
+	Apps    []appResult       `json:"apps,omitempty"`
 	Zones   []zoneResult      `json:"zones,omitzero"`
 }
 

@@ -18,6 +18,7 @@ import (
 func TestCatalog(t *testing.T) {
 	chain(t,
 		step{"create a feed and its indexer alongside two running apps", installCatalog},
+		step{"restart the zone with its managed pair and bridge", restartCatalog},
 		step{"preview both services and refuse a concurrent sibling edit", guardCatalog},
 		step{"fail one member, recover, and replace the feed", recoverCatalog},
 		step{"reboot and remove both apps without removing their data", removeCatalog},
@@ -125,10 +126,32 @@ func verifyIndex(t *testing.T, m *machine, version string) {
 	m.must(t, until(10, `[ "$(in-zone apps podman exec indexer cat /state/version)" = "`+version+`" ]`, "worker indexed the replacement"))
 }
 
+func restartCatalog(t *testing.T, m *machine) {
+	before := map[string]string{}
+	for _, name := range []string{"feed", "indexer", "one", "two"} {
+		before[name] = m.started(t, "apps", name)
+	}
+	const network = "in-zone apps podman network inspect systemd-zone --format '{{.ID}}'"
+	bridge := m.must(t, network)
+	out := m.must(t, asOwner+"owner hive restart --zone apps --json")
+	for name, was := range before {
+		if m.started(t, "apps", name) == was || !strings.Contains(out, `"app": "`+name+`"`) {
+			t.Fatalf("missed %s: %s", name, out)
+		}
+	}
+	if bridge == "" || m.must(t, network) != bridge {
+		t.Fatal("restart replaced the zone network")
+	}
+	readyCatalog(t, m)
+}
+
 func guardCatalog(t *testing.T, m *machine) {
 	one := m.started(t, "apps", "one")
 	feed := m.started(t, "apps", "feed")
 	m.must(t, `for app in feed indexer; do echo '# new revision' >>`+appsDir+`/$app/$app.container; done`)
+	if out, code := m.sh(asOwner + "owner hive restart --zone apps --json"); code != 1 || !strings.Contains(out, `"outcome": "refused"`) {
+		t.Fatalf("restart with an edited managed unit (%d) %s", code, out)
+	}
 	if out, code := m.sh(asOwner + indexerScope + " --dry-run --json"); code != 1 || !strings.Contains(out, `"allowed": false`) {
 		t.Fatalf("indexer scope allowed a concurrent feed edit (%d) %s", code, out)
 	}

@@ -197,7 +197,7 @@ var commands = map[string]command{
 	"release restore":  {releaseCommand("restore"), helpReleaseRestore, []string{"--app", "--json"}},
 	"release replace":  {releaseCommand("replace"), helpReleaseReplace, []string{"--app", "--json"}},
 	"release retire":   {releaseCommand("retire"), helpReleaseRetire, []string{"--app", "--json"}},
-	"restart":          {restart, helpRestart, []string{"--app", "--json"}},
+	"restart":          {restart, helpRestart, []string{"--app", "--zone", "--json"}},
 	"release update":   {update, helpReleaseUpdate, []string{"--app", "--signal", "--all", "--zone", "--dry-run", "--config", "--offline", "--json"}},
 	"shell":            {shell, helpShell, []string{"--app"}},
 	"version":          {version, helpVersion, []string{"--service", "--json"}},
@@ -508,7 +508,7 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		if len(rest) > 0 || !oneSelector(o.all, o.appName, o.app.zone) {
 			return usage(env, chooseUpdate)
 		}
-	case "list", "ports", "status", "storage", "logs", "history", "diagnose", "wait", "release status":
+	case "list", "ports", "status", "storage", "logs", "history", "diagnose", "wait", "restart", "release status":
 		if len(rest) > 0 || o.appName != "" && o.app.zone != "" {
 			return usage(env, fmt.Sprintf("Choose one target. Use hive %s --app APP or hive %s --zone ZONE.", verb, verb))
 		}

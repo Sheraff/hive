@@ -368,6 +368,19 @@ const (
 // What Podman gives a health check that names no time of its own.
 const podmanHealthTimeout = 30
 
+// InstalledRuntime reads the startup and network expectations of an
+// already installed unit when its editable source differs or is absent.
+func InstalledRuntime(app string, content []byte) (Start, string) {
+	lines := settings(content)
+	start, _, _ := checkStart(app, lines)
+	for _, line := range lines {
+		if line.Section == "[Container]" && line.Key == "Network" {
+			return start, line.Value
+		}
+	}
+	return start, ""
+}
+
 // checkStart reads how a .container file makes its unit count as started.
 // It returns what hive refuses in that, and what the owner should know.
 //

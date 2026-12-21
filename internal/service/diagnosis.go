@@ -17,7 +17,9 @@ import (
 // installed lists apps by the files hive installs, independent of the
 // editable config and of anything the zone reports. A stopped app still
 // has a file. A container started by hand cannot nominate itself for exec.
-func (s *Server) installed() ([]plan.Zone, error) {
+// For a whole-zone restart, require a trusted file for every member of
+// that zone. A partial list is useful for diagnostics alone.
+func (s *Server) installed(whole string) ([]plan.Zone, error) {
 	users, _, err := s.accounts()
 	if err != nil {
 		return nil, err
@@ -25,7 +27,7 @@ func (s *Server) installed() ([]plan.Zone, error) {
 	var zones []plan.Zone
 	for _, u := range users {
 		name, ok := u.ZoneName()
-		if !ok {
+		if !ok || whole != "" && whole != name {
 			continue
 		}
 		dir := plan.QuadletsDir + "/" + strconv.Itoa(u.UID)
@@ -49,6 +51,8 @@ func (s *Server) installed() ([]plan.Zone, error) {
 				return nil, err
 			} else if ok {
 				z.Apps = append(z.Apps, plan.App{Name: app, Unit: app + ".service", Container: plan.File{Path: path}})
+			} else if whole != "" {
+				return nil, &problem{http.StatusConflict, fmt.Sprintf("Cannot verify the installed Quadlet of %s/%s. No restart requested.", name, app)}
 			}
 		}
 		if len(z.Apps) > 0 {
@@ -82,7 +86,7 @@ func (s *Server) installedApp(name string) (*plan.Zone, error) {
 	if refusal := zone.NotAName("an app", name); refusal != "" {
 		return nil, &problem{http.StatusBadRequest, refusal}
 	}
-	zones, err := s.installed()
+	zones, err := s.installed("")
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +104,7 @@ func (s *Server) installedTarget(app, selected string) (*plan.Zone, error) {
 	if selected == "" {
 		return s.installedApp(app)
 	}
-	zones, err := s.installed()
+	zones, err := s.installed("")
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +137,7 @@ func (l *looker) snapshot(name string) (snapshot, error) {
 	if !l.diagnose {
 		return snapshot{machine: m}, loadErr
 	}
-	zones, err := l.s.installed()
+	zones, err := l.s.installed("")
 	if err != nil {
 		return snapshot{}, err
 	}

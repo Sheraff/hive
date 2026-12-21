@@ -21,6 +21,11 @@ func TestUnexpectedStreamResult(t *testing.T) {
 		exit             int
 	}{
 		{"missing fields", "restart --app web", `{}`, 0},
+		{"other zone restarted", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"other","apps":[{"app":"web","outcome":"restarted","state":"running"}]}`, 0},
+		{"empty restart", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"apps","apps":[]}`, 0},
+		{"duplicate restart", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"apps","apps":[{"app":"web","outcome":"restarted","state":"running"},{"app":"web","outcome":"restarted","state":"running"}]}`, 0},
+		{"zone still starting", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"apps","apps":[{"app":"web","outcome":"restarted","state":"running","health":"starting"}]}`, 0},
+		{"partial success", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"apps","apps":[{"app":"web","outcome":"failed","state":"failed"}]}`, 0},
 		{"different app", "restart --app web", `{"app":"other","zone":"apps","state":"running","ok":true,"outcome":"restarted"}`, 0},
 		{"opposite exit", "restart --app web", `{"app":"web","zone":"apps","state":"running","ok":true,"outcome":"restarted"}`, 1},
 		{"failed restart", "restart --app web", `{"app":"web","zone":"apps","ok":false,"outcome":"failed"}`, 0},

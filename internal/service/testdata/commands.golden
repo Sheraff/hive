@@ -66,6 +66,23 @@
   --user
   restart
   web.service
+== hive restart --zone alpha
+  sh
+  -c
+  set -eu
+    | group=hive-restart-${INVOCATION_ID:?}.service
+    | busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+    |   org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
+    |   "$group" restart-dependencies 7 \
+    |   Type s oneshot CollectMode s inactive-or-failed \
+    |   Conditions 'a(sbbs)' 1 ConditionPathExists false true / \
+    |   ExecStart 'a(sasb)' 1 /usr/bin/true 1 /usr/bin/true false \
+    |   Wants as "$#" "$@" After as "$#" "$@" PropagatesStopTo as "$#" "$@" 0
+    | systemctl --user --job-mode=ignore-requirements start "$group" ||
+    |   [ "$(systemctl --user show --property=LoadState --value "$group")" = not-found ]
+  hive-restart-zone
+  api.service
+  web.service
 == hive shell --app web
   podman
   exec

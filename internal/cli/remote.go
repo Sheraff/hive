@@ -289,16 +289,20 @@ func logs(env Env, o options, _ []string) int {
 	return stream(env, c, "GET", path, query)
 }
 
-// restart is "hive restart --app APP".
+// Older services require exactly one app and refuse a zone selector.
 func restart(env Env, o options, _ []string) int {
 	c, ok := asked(env, "restart")
 	if !ok {
 		return exitRefused
 	}
-	if o.json {
-		return resultStream(env, c, wire.RestartResult, url.Values{"app": {o.appName}})
+	query := url.Values{"app": {o.appName}}
+	if o.app.zone != "" {
+		query = url.Values{"zone": {o.app.zone}}
 	}
-	return stream(env, c, "POST", wire.Restart, url.Values{"app": {o.appName}})
+	if o.json {
+		return resultStream(env, c, wire.RestartResult, query)
+	}
+	return stream(env, c, "POST", wire.Restart, query)
 }
 
 const chooseUpdate = "Choose exactly one target for hive release update. Use --app APP for an owner update, or --zone ZONE or --all for automatic checks."

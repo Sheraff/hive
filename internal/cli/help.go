@@ -47,7 +47,7 @@ Configure
 
 Operate
   shell        Run a command in a container
-  restart      Restart one app
+  restart      Restart one app or all installed apps in a zone
   release      Update, roll back or manage automatic updates
   backup       Plan, prepare, verify and restore app backups
   recovery     Release a restored machine's apps
@@ -437,15 +437,22 @@ Hive returns the command's exit code. An unavailable command can return
 `
 
 const helpRestart = `hive restart --app APP [--json]
+hive restart --zone ZONE [--json]
 
-Restart the loaded systemd unit. This interrupts the app and can start
-dependencies. Pull=always can fetch a different build. Your file edits
-are left unapplied.
+Restart loaded systemd units. This can start stopped apps and dependencies.
+Pull=always can fetch a different build. Your file edits are left unapplied.
 
-A successful restart means Hive observed a running container without a
-failing health check. An app without a startup gate can still be starting.
+With --app, a running container without a failing health check counts as
+started. An app without a startup gate can still be starting.
+
+With --zone, Hive checks every installed app before asking systemd to
+restart them together. The zone's user manager stays up. Hive waits for
+all apps to be ready together and reports each result. A failure can
+leave some apps restarted and others down.
+
 A restart can finish after a disconnect. Check before repeating it.
   hive status --app APP
+  hive status --zone ZONE
 
 Check startup errors and compare the installed files with your edits.
   hive diagnose --app APP

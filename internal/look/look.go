@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Sheraff/hive/internal/config"
+	"github.com/Sheraff/hive/internal/plan"
 )
 
 // Status combines the configured apps with what the machine reports.
@@ -149,6 +150,35 @@ func (a App) Up() bool {
 // also accepts a check that has not passed yet.
 func (a App) Ready() bool {
 	return a.Up() && a.Container.ID != "" && a.ImageID != "" && (a.Health == "" || a.Health == "healthy")
+}
+
+// ReadinessProblem checks the app, its release and its network in one
+// observation. Callers establish which installed units they are checking.
+func (a App) ReadinessProblem() string {
+	switch {
+	case a.Release != nil && a.Release.Unsettled():
+		return a.Release.Description()
+	case a.State != Running:
+		return "The app is " + a.State + "."
+	case a.Health != "" && a.Health != "healthy":
+		return "Container health is " + a.Health + "."
+	case !a.Ready():
+		return "Podman did not confirm a running image."
+	}
+	networks := a.Container.Networks
+	switch a.Network {
+	case config.NetworkFile:
+		if len(networks) != 1 || networks[0] != plan.NetworkName {
+			return "Podman did not confirm the expected zone.network attachment."
+		}
+	case "", "none":
+		if slices.Contains(networks, plan.NetworkName) || a.Network == "none" && len(networks) > 0 {
+			return "Podman reports an unexpected network attachment."
+		}
+	default:
+		return "Unknown network declaration."
+	}
+	return ""
 }
 
 // Sample is what Podman measured of one container at one moment.

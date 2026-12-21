@@ -215,7 +215,7 @@ Every scenario runs on a separate guest. A failure ends its own sequence. A gues
 |---|---|
 | Setup, edits, memory and boot | `TestHive`, `TestChange`, `TestReboot` |
 | Networking, proxy and private sites | `TestNetwork`, `TestZoneNetwork`, `TestPrivateDraft`, `TestPrivateSuffixes` |
-| Related services | `TestCatalog`, `TestReadingRollout`, `TestGuardedCatalog` |
+| Related services and zone restarts | `TestZoneRestart`, `TestCatalog`, `TestReadingRollout`, `TestGuardedCatalog` |
 | Interrupted work | `TestInterruptedApply`, `TestInterruptedProxy`, `TestGuardedInterruption`, `TestInterruptedFirstRelease` |
 | Release identity and lifecycle | `TestGuardedIndex`, `TestGuardedRecovery`, `TestGuardedTagAdoption`, `TestGuardedExitToNative` |
 | Data and retention | `TestLiveStorage`, `TestVolumeContract`, `TestPruneIdentity`, `TestSharePreview` |

@@ -34,7 +34,7 @@ const (
 	Logs     Action = "logs"     // read an app's output
 	Check    Action = "check"    // run every check
 	Recovery Action = "recovery" // inspect or change the release policy
-	Restart  Action = "restart"  // restart an app
+	Restart  Action = "restart"  // restart one app or all apps in a zone
 	Update   Action = "update"   // signal an automatic check for one app
 	Shell    Action = "shell"    // run a command inside an app's container
 	DryRun   Action = "dry-run"  // what "hive apply" would change
