@@ -57,7 +57,7 @@ func TestReleaseStatusChoices(t *testing.T) {
 		{"pinned", "pinned", pin, []string{"PINNED", pin.PinImage, "hive release retire --help"}, []string{retry, "Automatic updates are enabled"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if !releaseAnswer(tt.result, "recovery", "notes") {
+			if !releaseAnswer(tt.result, "status", "notes") {
 				t.Fatal("invalid fixture", tt.result)
 			}
 			d := describeRelease(tt.result, "status", "")

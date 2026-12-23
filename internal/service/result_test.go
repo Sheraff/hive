@@ -14,11 +14,11 @@ import (
 
 func TestOperationResult(t *testing.T) {
 	w := start(t)
-	check := func(code int, want string, args ...string) operationResult {
+	check := func(code int, want string, args ...string) look.OperationResult {
 		t.Helper()
 		out, diag, status := w.hive(append(args, "--json")...)
-		var r operationResult
-		if err := json.Unmarshal([]byte(out), &r); err != nil || status != code || r.OK != (code == 0) || r.Outcome != want {
+		var r look.OperationResult
+		if err := json.Unmarshal([]byte(out), &r); err != nil || status != code || r.OK == nil || *r.OK != (code == 0) || r.Outcome != want {
 			t.Fatalf("%v: %s (%d) stderr=%q err=%v", args, out, status, diag, err)
 		}
 		return r
@@ -58,8 +58,8 @@ func TestOperationResult(t *testing.T) {
 		t.Fatal(out, diag, code)
 	}
 	out, diag, code = w.hive("release", "update", "--all", "--json")
-	var denied operationResult
-	if code != 1 || json.Unmarshal([]byte(out), &denied) != nil || denied.OK || denied.Outcome != "refused" ||
+	var denied look.OperationResult
+	if code != 1 || json.Unmarshal([]byte(out), &denied) != nil || denied.OK == nil || *denied.OK || denied.Outcome != "refused" ||
 		strings.Contains(out+diag, "demo-graph") {
 		t.Fatal(out, diag, code)
 	}
@@ -73,8 +73,8 @@ func TestActiveUnitWithoutContainer(t *testing.T) {
 		t.Helper()
 		args := append(command, "--app", "demo-clock", "--json")
 		out, diag, code := w.hive(args...)
-		var r operationResult
-		if code != 1 || json.Unmarshal([]byte(out), &r) != nil || r.OK || r.Outcome != "failed" {
+		var r look.OperationResult
+		if code != 1 || json.Unmarshal([]byte(out), &r) != nil || r.OK == nil || *r.OK || r.Outcome != "failed" {
 			t.Error(args, out, diag, code)
 		}
 	}
@@ -99,8 +99,8 @@ func TestRestartHealthAndDiagnostics(t *testing.T) {
 	w.zones.restart = func() (int, string) { return 1, "raw systemd message" }
 	w.zones.journal = `{"MESSAGE":"journal entry","SYSLOG_IDENTIFIER":"systemd","PRIORITY":"6","__REALTIME_TIMESTAMP":"1796862999000000"}`
 	out, diag, code = w.hive("restart", "--app", "sso", "--json")
-	var r operationResult
-	if code != 1 || diag != "" || json.Unmarshal([]byte(out), &r) != nil || r.OK || r.Outcome != "failed" || r.Error == "" || len(r.Next) != 2 ||
+	var r look.OperationResult
+	if code != 1 || diag != "" || json.Unmarshal([]byte(out), &r) != nil || r.OK == nil || *r.OK || r.Outcome != "failed" || r.Error == "" || len(r.Next) != 2 ||
 		strings.Contains(out, "raw systemd message") || strings.Contains(out, "journal entry") {
 		t.Fatal(out, diag, code)
 	}
@@ -142,8 +142,8 @@ func TestAutomaticCheckResults(t *testing.T) {
 		"Check the installed files and container health.\n  hive diagnose --app demo-clock",
 		"FAILED   Zone shared   Apps   0 updated, 0 current, 1 skipped, 0 restored, 1 failed.")
 	out, diag, code = w.hive("release", "update", "--zone", "shared", "--json")
-	var r operationResult
-	if code != 1 || diag != "" || json.Unmarshal([]byte(out), &r) != nil || r.OK || r.Outcome != "failed" || r.Action != "update" ||
+	var r look.OperationResult
+	if code != 1 || diag != "" || json.Unmarshal([]byte(out), &r) != nil || r.OK == nil || *r.OK || r.Outcome != "failed" || r.Action != "update" ||
 		r.Scope != "zone" || r.Zone != "shared" || r.Intent != "automatic_check" || len(r.Zones) != 1 || len(r.Zones[0].Apps) != 2 {
 		t.Fatal(out, diag, code)
 	}
@@ -173,8 +173,8 @@ func TestAutomaticCheckEmptyScope(t *testing.T) {
 			testkit.Wants(t, "empty zone", out, "SKIPPED   Zone empty   No apps declared.", "Zones skipped   1")
 		}
 		out, diag, code = w.hive("release", "update", "--all", "--json")
-		var r operationResult
-		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &r) != nil || !r.OK || r.Outcome != "completed" ||
+		var r look.OperationResult
+		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &r) != nil || r.OK == nil || !*r.OK || r.Outcome != "completed" ||
 			r.Scope != "all" || r.Zone != "" || r.Intent != "automatic_check" || r.Zones == nil || len(r.Zones) != len(d.Zones) {
 			t.Fatal(out, diag, code)
 		}
@@ -216,8 +216,8 @@ func TestUpdateTerminalOutcomes(t *testing.T) {
 	stdout := look.Terminal{Writer: &out, Width: 48, Color: true}
 	stderr := look.Terminal{Writer: &diag, Width: 48, Color: true}
 	restored := automaticResult("notes", updateResult{release: recovery.Result{Outcome: recovery.Restored}})
-	r := operationResult{Outcome: "failed", Zones: []zoneResult{{Zone: "apps", Apps: []appResult{restored}}}}
-	r.printUpdates(stdout, stderr, "HOST")
+	r := look.OperationResult{Outcome: "failed", Zones: []look.ZoneResult{{Zone: "apps", Apps: []look.AppResult{restored}}}}
+	r.PrintUpdates(stdout, stderr, "HOST")
 	testkit.Wants(t, "failed automatic update", strings.Join(strings.Fields(diag.String()), " "), "31mRESTORED", "Startup failed.", "Next steps",
 		"hive logs --app notes -n 50", "31mFAILED", "1 restored")
 	if out.Len() != 0 || strings.Contains(diag.String(), "32m") {
@@ -225,8 +225,8 @@ func TestUpdateTerminalOutcomes(t *testing.T) {
 	}
 	diag.Reset()
 	r.Outcome = "completed"
-	r.Zones[0].Apps = []appResult{automaticResult("notes", updateResult{release: recovery.Result{Outcome: recovery.Held}})}
-	r.printUpdates(stdout, stderr, "HOST")
+	r.Zones[0].Apps = []look.AppResult{automaticResult("notes", updateResult{release: recovery.Result{Outcome: recovery.Held}})}
+	r.PrintUpdates(stdout, stderr, "HOST")
 	testkit.Wants(t, "paused", out.String(), "33mSKIPPED", "1 skipped")
 	if diag.Len() != 0 || strings.Contains(out.String(), "32m") {
 		t.Fatal(out.String(), diag.String())

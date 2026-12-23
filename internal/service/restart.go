@@ -54,7 +54,7 @@ func (s *Server) restart(w http.ResponseWriter, r *http.Request) {
 	}
 	out := newStream(w, r)
 	if r.URL.Path == wire.RestartResult {
-		out.result = &operationResult{App: app.Name, Zone: z.Name, Outcome: "failed"}
+		out.result = &look.OperationResult{App: app.Name, Zone: z.Name, Outcome: "failed"}
 	}
 	release := s.waitToRestart(r.Context(), out, z, app.Name)
 	if release == nil {
@@ -116,7 +116,7 @@ func restartStatus(app *plan.App) look.Suggestion {
 }
 
 // Keep native error text and journal excerpts out of machine-readable results.
-func restartProblem(w io.Writer, result *operationResult, z *plan.Zone, app *plan.App, outcome, problem string, next ...look.Suggestion) {
+func restartProblem(w io.Writer, result *look.OperationResult, z *plan.Zone, app *plan.App, outcome, problem string, next ...look.Suggestion) {
 	if result != nil {
 		result.Outcome, result.Error, result.Next = outcome, problem, next
 		return
@@ -156,7 +156,7 @@ const busy = "\"hive apply\" or \"hive prune\" is changing this machine right no
 // every question to a zone gives the zone's systemd work, and an app whose
 // file still has Notify=healthy loses Podman's message when that systemd is
 // busy at the wrong moment (README, "When an app counts as started").
-func (s *Server) restartApp(ctx context.Context, stdout, stderr io.Writer, z *plan.Zone, app *plan.App, result *operationResult) int {
+func (s *Server) restartApp(ctx context.Context, stdout, stderr io.Writer, z *plan.Zone, app *plan.App, result *look.OperationResult) int {
 	began := s.Now()
 	_, said, status, err := s.askLong(ctx, z.UID, restartCommand(app.Unit)...)
 	if errors.Is(err, ErrZoneStopped) {
@@ -176,7 +176,7 @@ func (s *Server) restartApp(ctx context.Context, stdout, stderr io.Writer, z *pl
 
 // afterRestart looks at the app once "systemctl restart" has returned, and
 // says what it sees.
-func (s *Server) afterRestart(ctx context.Context, stdout, stderr io.Writer, l *looker, z *plan.Zone, app *plan.App, said string, status int, began time.Time, result *operationResult) int {
+func (s *Server) afterRestart(ctx context.Context, stdout, stderr io.Writer, l *looker, z *plan.Zone, app *plan.App, said string, status int, began time.Time, result *look.OperationResult) int {
 	picture, err := l.look(ctx, app.Name)
 	if err != nil || len(picture.Zones) != 1 || len(picture.Zones[0].Apps) != 1 {
 		outcome := "unknown"

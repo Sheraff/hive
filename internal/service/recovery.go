@@ -281,7 +281,7 @@ func describeRelease(r recovery.Result, a look.App) *look.Release {
 	info := &look.Release{
 		Local: recovery.ValidLocalSource(r.Source), Policy: r.Policy, Held: r.Held, Pinned: r.Pinned,
 		Pending: r.Pending != "", InProgress: r.InProgress,
-		VerifiedDigest: r.CurrentDigest, PreviousDigest: r.PreviousDigest, PreviousImageID: r.Previous,
+		VerifiedDigest: r.CurrentDigest, PreviousDigest: r.PreviousDigest,
 	}
 	for _, img := range r.Rejected {
 		info.Rejected = append(info.Rejected, img.Digest)

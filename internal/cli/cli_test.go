@@ -22,6 +22,7 @@ import (
 	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/proxy"
 	"github.com/Sheraff/hive/internal/proxy/proxytest"
+	"github.com/Sheraff/hive/internal/reconcile"
 	"github.com/Sheraff/hive/internal/settings"
 	"github.com/Sheraff/hive/internal/state"
 	"github.com/Sheraff/hive/internal/statetest"
@@ -72,9 +73,14 @@ func runEnv(t *testing.T, env Env, args ...string) (stdout, stderr string, statu
 		env.Stdin = strings.NewReader("")
 	}
 	status = Run(args, env)
+	return checkedOutput(t, strings.Join(args, " "), &out, &errOut, status)
+}
+
+func checkedOutput(t *testing.T, command string, out, errOut *bytes.Buffer, status int) (string, string, int) {
+	t.Helper()
 	// Whatever the test is about: nothing printed holds a secret.
 	if shown := statetest.Shown(out.String() + errOut.String()); shown != "" {
-		t.Errorf("hive %s printed the content of a secret file (%q):\n%s%s", strings.Join(args, " "), shown, out.String(), errOut.String())
+		t.Errorf("hive %s printed the content of a secret file (%q):\n%s%s", command, shown, out.String(), errOut.String())
 	}
 	abs, err := filepath.Abs(fixture)
 	if err != nil {
@@ -99,12 +105,19 @@ func settingsFor(t *testing.T, folder string) string {
 	return path
 }
 
-// asRoot is the surroundings of "sudo hive apply" on a machine whose
-// settings file names the fixture.
-func asRoot(t *testing.T, f *state.Fake, folder string) (Env, *statetest.Machine) {
+// Exercise host changes with the same typed operations the service uses.
+func testHost(t *testing.T, f *state.Fake, folder string) (reconcile.Env, *statetest.Machine) {
 	t.Helper()
 	m := statetest.NewMachine(f, nil)
-	return Env{State: f, Machine: m, Root: true, SettingsPath: settingsFor(t, folder)}, m
+	return reconcile.Env{State: f, Machine: m, SettingsPath: settingsFor(t, folder)}, m
+}
+
+func hostReport(t *testing.T, env reconcile.Env, op func(reconcile.Env, reconcile.Request) int, req reconcile.Request) (string, string, int) {
+	t.Helper()
+	var out, diag bytes.Buffer
+	env.Stdout, env.Stderr = &out, &diag
+	code := op(env, req)
+	return checkedOutput(t, "apply", &out, &diag, code)
 }
 
 func desired(t *testing.T) *plan.Desired {
@@ -285,14 +298,7 @@ func TestDryRunWithoutTheService(t *testing.T) {
 	if !strings.Contains(out, "firewall: hive is not set up on this machine, so no setting names the DNS servers that zones may ask.") {
 		t.Errorf("the dry run does not say what it assumes for the DNS servers:\n%s", out)
 	}
-	// What changes the machine says so, and is still root's alone.
-	for _, args := range [][]string{{"apply", "--all"}, {"prune"}} {
-		out, errOut, status := runEnv(t, Env{State: fresh(t), Socket: socket, SettingsPath: settingsFor(t, fixture)}, args...)
-		if status != 1 || out != "" || !strings.Contains(errOut, "this command changes the machine directly, which needs root.") ||
-			!strings.Contains(errOut, "hive "+args[0]+" changes the machine and needs root. Run it with sudo") {
-			t.Errorf("hive %v: status %d, stdout %q, stderr %q", args, status, out, errOut)
-		}
-	}
+
 }
 
 func TestUsage(t *testing.T) {
@@ -492,8 +498,8 @@ func TestOpenPorts(t *testing.T) {
 	}
 	testkit.Golden(t, "dry-run-open-ports", shown(out, errOut))
 
-	env, _ := asRoot(t, f, dir)
-	out, errOut, status = runEnv(t, env, "apply", "--all")
+	env, _ := testHost(t, f, dir)
+	out, errOut, status = hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 0 || !strings.Contains(out, "The machine matches the config.\n"+notes) {
 		t.Errorf("the apply: status %d, and it does not say the notes after its changes:\n%s%s", status, out, errOut)
 	}
@@ -501,14 +507,18 @@ func TestOpenPorts(t *testing.T) {
 
 	// The ports are in the config and nothing is new: the notes are there
 	// all the same, at the apply and at the dry run.
-	for _, args := range [][]string{{"apply", "--all"}, {"apply", "--all", "--dry-run"}} {
-		out, errOut, status = runEnv(t, env, args...)
+	for _, dry := range []bool{false, true} {
+		op := reconcile.Apply
+		if dry {
+			op = reconcile.Preview
+		}
+		out, errOut, status = hostReport(t, env, op, reconcile.Request{})
 		prefix := "UNCHANGED   HOST   Configuration already installed.\n"
-		if slices.Contains(args, "--dry-run") {
+		if dry {
 			prefix = "PREVIEW   HOST   No changes made.\nPreflight passed for nft, Quadlet and Caddy. DNS and live checks run during apply.\n"
 		}
 		if want := prefix + "Config folder: " + dir + "\nNothing to change.\n" + notes; status != 0 || errOut != "" || out != want {
-			t.Errorf("hive %v with nothing to change: status %d, stderr %q, stdout:\n%s\nwant:\n%s", args, status, errOut, out, want)
+			t.Errorf("apply dry=%t with nothing to change: status %d, stderr %q, stdout:\n%s\nwant:\n%s", dry, status, errOut, out, want)
 		}
 	}
 
@@ -1223,8 +1233,8 @@ func TestApply(t *testing.T) {
 		{name: "apply-nothing", machine: func(t *testing.T) *state.Fake {
 			// What a first apply left.
 			f := fresh(t)
-			env, _ := asRoot(t, f, fixture)
-			if _, errOut, status := runEnv(t, env, "apply", "--all"); status != 0 {
+			env, _ := testHost(t, f, fixture)
+			if _, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{}); status != 0 {
 				t.Fatalf("the first apply failed: %s", errOut)
 			}
 			return f
@@ -1349,13 +1359,13 @@ func TestApply(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := tt.machine(t)
-			env, m := asRoot(t, f, fixture)
+			env, m := testHost(t, f, fixture)
 			if tt.arrange != nil {
 				tt.arrange(m)
 			}
 			env.Checks = tt.checks
 			before := snapshot(f)
-			out, errOut, status := runEnv(t, env, "apply", "--all")
+			out, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{})
 			if status != tt.status {
 				t.Errorf("status %d, want %d", status, tt.status)
 			}
@@ -1372,7 +1382,7 @@ func TestApply(t *testing.T) {
 func TestApplyJSONAfterFailure(t *testing.T) {
 	for _, step := range []string{"change", "checks"} {
 		t.Run(step, func(t *testing.T) {
-			env, m := asRoot(t, fresh(t), fixture)
+			env, m := testHost(t, fresh(t), fixture)
 			if step == "change" {
 				m.Fail["shared: (re)start demo-clock.service with the new settings"] = "private native diagnostic"
 			} else {
@@ -1380,7 +1390,7 @@ func TestApplyJSONAfterFailure(t *testing.T) {
 					return look.Report{}, errors.New("private native diagnostic")
 				}
 			}
-			out, diag, code := runEnv(t, env, "apply", "--all", "--json")
+			out, diag, code := hostReport(t, env, reconcile.Apply, reconcile.Request{JSON: true})
 			var r struct {
 				OK                           *bool
 				Code, Outcome, Scope, Checks string
@@ -1422,7 +1432,7 @@ func TestApplyGivesItsChecksItsLastComparison(t *testing.T) {
 		{"after its changes", fresh},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			env, _ := asRoot(t, tt.machine(t), fixture)
+			env, _ := testHost(t, tt.machine(t), fixture)
 			called := 0
 			env.Checks = func(_ []string, compared *diff.Result) (look.Report, error) {
 				called++
@@ -1436,7 +1446,7 @@ func TestApplyGivesItsChecksItsLastComparison(t *testing.T) {
 				report.Close()
 				return report, nil
 			}
-			if _, errOut, status := runEnv(t, env, "apply", "--all"); status != 0 {
+			if _, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{}); status != 0 {
 				t.Fatalf("status %d: %s", status, errOut)
 			}
 			if called != 1 {
@@ -1449,15 +1459,15 @@ func TestApplyGivesItsChecksItsLastComparison(t *testing.T) {
 // A second apply finds nothing to do and does nothing.
 func TestApplyTwice(t *testing.T) {
 	f := fresh(t)
-	env, m := asRoot(t, f, fixture)
-	if _, errOut, status := runEnv(t, env, "apply", "--all"); status != 0 {
+	env, m := testHost(t, f, fixture)
+	if _, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{}); status != 0 {
 		t.Fatalf("the first apply: status %d, stderr:\n%s", status, errOut)
 	}
 	done := len(m.Done)
 	if done == 0 {
 		t.Fatal("the first apply did nothing")
 	}
-	out, errOut, status := runEnv(t, env, "apply", "--all")
+	out, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 0 || errOut != "" || !strings.Contains(out, "Nothing to change.\n") {
 		t.Errorf("the second apply: status %d, stderr %q, stdout:\n%s", status, errOut, out)
 	}
@@ -1529,13 +1539,13 @@ func TestNothingPrintedHoldsASecret(t *testing.T) {
 			f := tt.machine(t)
 			// runEnv fails the test if a secret is printed.
 			out, errOut, _ := run(t, f, "apply", "--all", "--dry-run", "--config", fixture)
-			env, m := asRoot(t, f, fixture)
+			env, m := testHost(t, f, fixture)
 			if tt.arrange != nil {
 				tt.arrange(m)
 			} else if !strings.Contains(out+errOut, tt.says) {
 				t.Errorf("the dry run does not say %q:\n%s%s", tt.says, out, errOut)
 			}
-			out, errOut, _ = runEnv(t, env, "apply", "--all")
+			out, errOut, _ = hostReport(t, env, reconcile.Apply, reconcile.Request{})
 			if !strings.Contains(out+errOut, tt.says) {
 				t.Errorf("the apply does not say %q:\n%s%s", tt.says, out, errOut)
 			}
@@ -1547,20 +1557,20 @@ func TestNothingPrintedHoldsASecret(t *testing.T) {
 // dry run does not ask the DNS, and says so.
 func TestNoDNSCheck(t *testing.T) {
 	f := fresh(t)
-	env, m := asRoot(t, f, fixture)
-	if _, errOut, status := runEnv(t, env, "apply", "--all"); status != 0 || m.Options.NoDNSCheck {
+	env, m := testHost(t, f, fixture)
+	if _, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{}); status != 0 || m.Options.NoDNSCheck {
 		t.Fatalf("hive apply: status %d, the DNS left out: %v\n%s", status, m.Options.NoDNSCheck, errOut)
 	}
-	if _, errOut, status := runEnv(t, env, "apply", "--all", "--no-dns-check"); status != 0 || !m.Options.NoDNSCheck {
+	if _, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{NoDNSCheck: true}); status != 0 || !m.Options.NoDNSCheck {
 		t.Fatalf("hive apply --no-dns-check: status %d, the DNS left out: %v\n%s", status, m.Options.NoDNSCheck, errOut)
 	}
 	checked := m.Checked
-	_, errOut, status := runEnv(t, env, "apply", "--all", "--dry-run", "--no-dns-check")
+	_, errOut, status := runEnv(t, Env{}, "apply", "--all", "--dry-run", "--no-dns-check")
 	if status != 2 || !strings.Contains(errOut, "--no-dns-check goes with a real apply: a dry run does not ask the DNS.") || m.Checked != checked {
 		t.Errorf("hive apply --all --dry-run --no-dns-check: status %d\n%s", status, errOut)
 	}
 	for _, verb := range []string{"prune", "status", "check"} {
-		if _, errOut, status := runEnv(t, env, verb, "--no-dns-check"); status != 2 || !strings.Contains(errOut, "hive "+verb+" has no option --no-dns-check") {
+		if _, errOut, status := runEnv(t, Env{}, verb, "--no-dns-check"); status != 2 || !strings.Contains(errOut, "hive "+verb+" has no option --no-dns-check") {
 			t.Errorf("hive %s --no-dns-check: status %d\n%s", verb, status, errOut)
 		}
 	}
@@ -1572,7 +1582,7 @@ func TestNoDNSCheck(t *testing.T) {
 // changed, the apply installs it and loads the table again.
 func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 	f := converged(t)
-	env, _ := asRoot(t, f, fixture)
+	env, _ := testHost(t, f, fixture)
 	edit := func(dns string) {
 		t.Helper()
 		content, err := os.ReadFile(env.SettingsPath)
@@ -1595,7 +1605,7 @@ func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 		accept  = " meta l4proto { tcp, udp } th dport 53 accept\n"
 	)
 
-	out, errOut, status := runEnv(t, env, "apply", "--all", "--dry-run")
+	out, errOut, status := hostReport(t, env, reconcile.Preview, reconcile.Request{})
 	if status != 0 || errOut != "" || !strings.Contains(out, "Nothing to change.") || strings.Contains(out, "\nNotes\n") {
 		t.Fatalf("before any edit: status %d\n%s%s", status, out, errOut)
 	}
@@ -1605,11 +1615,11 @@ func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 
 	// The owner names two other servers, in no order.
 	edit("dns = 192.0.2.99 192.0.2.7")
-	out, errOut, status = runEnv(t, env, "apply", "--all", "--dry-run")
+	out, errOut, status = hostReport(t, env, reconcile.Preview, reconcile.Request{})
 	if status != 0 || errOut != "" || !strings.Contains(out, "Planned changes (2)\n"+replace+reload) {
 		t.Errorf("the dry run after an edit: status %d\n%s%s", status, out, errOut)
 	}
-	out, errOut, status = runEnv(t, env, "apply", "--all")
+	out, errOut, status = hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 0 || errOut != "" || !strings.Contains(out, "Making 2 changes:\n"+replace+reload+"APPLIED   HOST   Made 2 changes. The machine matches the config.\n") {
 		t.Errorf("the apply after an edit: status %d\n%s%s", status, out, errOut)
 	}
@@ -1618,13 +1628,13 @@ func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 	}
 	// The same servers in another order: the file does not change.
 	edit("dns = 192.0.2.7   192.0.2.99")
-	if out, _, _ = runEnv(t, env, "apply", "--all", "--dry-run"); !strings.Contains(out, "Nothing to change.") {
+	if out, _, _ = hostReport(t, env, reconcile.Preview, reconcile.Request{}); !strings.Contains(out, "Nothing to change.") {
 		t.Errorf("another order of the same servers changes something:\n%s", out)
 	}
 
 	// An empty line: no server, no rule, and nothing to say.
 	edit("dns =")
-	out, errOut, status = runEnv(t, env, "apply", "--all")
+	out, errOut, status = hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 0 || errOut != "" || !strings.Contains(out, replace+reload) || strings.Contains(out, "\nNotes\n") {
 		t.Errorf("the apply with an empty line: status %d\n%s%s", status, out, errOut)
 	}
@@ -1640,10 +1650,13 @@ func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 		"":                                ": the setting \"dns\" is missing.",
 	} {
 		edit(line)
-		for _, args := range [][]string{{"apply", "--all", "--dry-run"}, {"apply", "--all"}, {"apply", "--all", "--dry-run", "--config", fixture}} {
-			out, errOut, status = runEnv(t, env, args...)
+		for _, test := range []struct {
+			op     func(reconcile.Env, reconcile.Request) int
+			config string
+		}{{reconcile.Preview, ""}, {reconcile.Apply, ""}, {reconcile.Preview, fixture}} {
+			out, errOut, status = hostReport(t, env, test.op, reconcile.Request{Config: test.config})
 			if status != 1 || out != "" || !strings.Contains(errOut, "The settings of hive have 1 problem:\n  "+env.SettingsPath+problem) {
-				t.Errorf("hive %v with the line %q: status %d\n%s%s", args, line, status, out, errOut)
+				t.Errorf("settings with the line %q: status %d\n%s%s", line, status, out, errOut)
 			}
 		}
 	}
@@ -1653,7 +1666,7 @@ func TestApplyReadsTheDNSServersEachTime(t *testing.T) {
 
 	// Back to the first servers: the table comes back as it was.
 	edit("dns = 2001:db8::53 192.0.2.53")
-	if out, errOut, status = runEnv(t, env, "apply", "--all"); status != 0 || !strings.Contains(out, replace+reload) {
+	if out, errOut, status = hostReport(t, env, reconcile.Apply, reconcile.Request{}); status != 0 || !strings.Contains(out, replace+reload) {
 		t.Errorf("the apply with the first servers again: status %d\n%s%s", status, out, errOut)
 	}
 	if want := string(desired(t).Firewall.Table.Content); table() != want {
@@ -1721,193 +1734,24 @@ func TestDryRunAssumesTheDNSServersWhereHiveIsNotSetUp(t *testing.T) {
 	}
 }
 
-// A real apply never takes its config folder from the command line, and
-// never runs without root or without the settings file. On a machine where
-// hive is not installed, it can therefore change nothing.
-func TestApplyRefusesWhereItIsNotInstalled(t *testing.T) {
-	f := fresh(t)
-	before := snapshot(f)
-	m := statetest.NewMachine(f, nil)
-	missing := filepath.Join(t.TempDir(), "no-such-hive.conf")
-
-	check := func(what string, env Env, wantStatus int, wantErr string, args ...string) {
-		t.Helper()
-		env.State, env.Machine = f, m
-		out, errOut, status := runEnv(t, env, args...)
-		if status != wantStatus || out != "" || !strings.Contains(errOut, wantErr) {
-			t.Errorf("%s: status %d, stdout %q, stderr %q", what, status, out, errOut)
+// A missing socket must never turn apply or prune into a local mutation.
+// Even root with valid settings goes through the service's change gate.
+func TestHostChangesRequireService(t *testing.T) {
+	for _, root := range []bool{false, true} {
+		env := Env{Root: root, SettingsPath: settingsFor(t, fixture), Socket: filepath.Join(t.TempDir(), "missing.sock")}
+		for _, args := range [][]string{
+			{"apply", "--all"}, {"apply", "--app", "notes", "--refresh"}, {"apply", "--app", "notes", "--require-new-volume", "store", "--dry-run"},
+			{"apply", "--zone", "shared", "--json"}, {"prune"}, {"prune", "--zone", "old"},
+		} {
+			out, diag, code := runEnv(t, env, args...)
+			if code != exitRefused || !strings.Contains(out+diag, "socket") || strings.Contains(out+diag, "sudo hive "+args[0]) {
+				t.Errorf("root=%t %v: exit %d %s%s", root, args, code, out, diag)
+			}
 		}
 	}
-	check("no settings file", Env{Root: true, SettingsPath: missing}, 1,
-		"hive does not know where the config folder is: "+missing+" is missing.\nThis command changes the machine, and only from the folder that file names. hive is not set up on this machine until the file is written, and \"hive setup\" writes it:\n    sudo hive setup --owner <your user name> --config <config folder>\n", "apply", "--all")
-	check("a folder on the command line", Env{Root: true, SettingsPath: missing}, 2,
-		"hive apply takes no --config", "apply", "--all", "--config", fixture)
-	check("a folder on the command line, with a settings file", Env{Root: true, SettingsPath: settingsFor(t, fixture)}, 2,
-		"hive apply takes no --config", "apply", "--all", "--config", fixture)
-	check("quote the entire draft path and preserve both guards", Env{Root: true, SettingsPath: missing}, 2,
-		`hive apply --app web --require-new-volume v1 --dry-run --config '/tmp/Ada'\''s $draft'`, "apply", "--config", "/tmp/Ada's $draft", "--app", "web", "--require-new-volume", "v1")
-	check("not root", Env{SettingsPath: settingsFor(t, fixture)}, 1,
-		"hive apply changes the machine and needs root. Run it with sudo: sudo hive apply", "apply", "--all")
-	check("prune without a settings file", Env{Root: true, SettingsPath: missing}, 1,
-		"hive does not know where the config folder is", "prune", "--zone", "old")
-	check("prune, not root", Env{SettingsPath: settingsFor(t, fixture)}, 1,
-		"hive prune changes the machine and needs root", "prune")
-
-	if m.Checked != 0 || len(m.Done) != 0 || len(m.Deleted) != 0 || !reflect.DeepEqual(before, snapshot(f)) {
-		t.Error("something was done to the machine")
-	}
-}
-
-// withOld is a machine that matches the fixture and still has two zones
-// whose folders are gone, and a user in the zones' range that is no zone.
-func withOld(t *testing.T) *state.Fake {
-	f := converged(t)
-	for _, u := range []state.User{
-		{Name: "hive-old", UID: 2005, GID: 2005, Home: "/var/lib/hive/zones/old", Shell: "/usr/sbin/nologin"},
-		{Name: "hive-older", UID: 2003, GID: 2003, Home: "/var/lib/hive/zones/older", Shell: "/usr/sbin/nologin"},
-		{Name: "someone", UID: 2010, GID: 2010, Home: "/home/someone"},
-	} {
-		f.UserList = append(f.UserList, u)
-		f.PutDir(u.Home, 0o700, u.UID, u.GID)
-	}
-	return f
-}
-
-func TestPrune(t *testing.T) {
-	tests := []struct {
-		name    string
-		args    []string
-		stdin   string
-		fail    string // the user whose deletion fails
-		status  int
-		deleted []string
-		out     []string // parts of stdout
-		errOut  []string // parts of stderr
-	}{
-		{
-			name:    "a named zone is deleted without a question",
-			args:    []string{"prune", "--zone", "old"},
-			deleted: []string{"hive-old"},
-			out:     []string{"Deleted the zone old: the user hive-old (ID 2005), its containers, its settings and /var/lib/hive/zones/old.\n"},
-		},
-		{
-			name:    "several zones can be named",
-			args:    []string{"prune", "--zone", "old", "--zone", "older"},
-			deleted: []string{"hive-old", "hive-older"},
-		},
-		{
-			name:   "a repeated zone triggers no deletions",
-			args:   []string{"prune", "--zone", "old", "--zone", "older", "--zone", "old"},
-			status: exitUsage,
-			errOut: []string{`Zone "old" was given twice`},
-		},
-		{
-			name:   "a zone that has its folder is never deleted",
-			args:   []string{"prune", "--zone", "old", "--zone", "shared"},
-			status: 1,
-			errOut: []string{"hive prune refuses, for 1 reason:", "The zone shared has its folder, <config>/zones/shared. Only removed zones can be pruned. Review hive storage --live and backups before removing a zone.", "Nothing was deleted."},
-		},
-		{
-			name:   "a name that is no zone",
-			args:   []string{"prune", "--zone", "nothing"},
-			status: 1,
-			errOut: []string{"There is no zone nothing: no user hive-nothing with an ID from 2000 to 2999.", "Nothing was deleted."},
-		},
-		{
-			name:   "a user that hive did not make cannot be named",
-			args:   []string{"prune", "--zone", "someone"},
-			status: 1,
-			errOut: []string{"There is no zone someone"},
-		},
-		{
-			name:   "a word that cannot be a zone",
-			args:   []string{"prune", "--zone", "../etc"},
-			status: exitUsage,
-			errOut: []string{`Invalid --zone name "../etc"`},
-		},
-		{
-			name:    "without a name, each zone is asked about, lowest ID first",
-			args:    []string{"prune"},
-			stdin:   "older\n\n",
-			deleted: []string{"hive-older"},
-			out: []string{
-				"hive-older (ID 2003) has no folder zones/older any more.\nDeleting it deletes its containers, images and volumes, and its home, /var/lib/hive/zones/older. This cannot be undone.\nType the zone's name to delete it, or nothing to keep it: ",
-				"hive-old (ID 2005) has no folder zones/old any more.",
-				"old was kept.\n",
-				"Deleted the zone older: ",
-			},
-		},
-		{
-			name:  "only the zone's own name deletes it",
-			args:  []string{"prune"},
-			stdin: "yes\nolder\n",
-			out:   []string{"older was kept.\n", "old was kept.\n"},
-		},
-		{
-			name: "no answer keeps the zone, and says how to delete it from a script",
-			args: []string{"prune"},
-			out:  []string{"No answer: older was kept. Review backups before running sudo hive prune again.\n", "No answer: old was kept."},
-		},
-		{
-			name:    "a deletion that fails is said, and the others go on",
-			args:    []string{"prune", "--zone", "older", "--zone", "old"},
-			fail:    "hive-older",
-			status:  1,
-			deleted: []string{"hive-old"},
-			errOut:  []string{"FAILED: the zone older was not deleted, or not all of it: userdel said no\nLook at what is left of hive-older, then run \"hive prune --zone older\" again.\n"},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := withOld(t)
-			env, m := asRoot(t, f, fixture)
-			env.Stdin = strings.NewReader(tt.stdin)
-			if tt.fail != "" {
-				m.Fail["delete "+tt.fail] = "userdel said no"
-			}
-			out, errOut, status := runEnv(t, env, tt.args...)
-			if status != tt.status {
-				t.Errorf("status %d, want %d; stderr:\n%s", status, tt.status, errOut)
-			}
-			if !reflect.DeepEqual(m.Deleted, tt.deleted) {
-				t.Errorf("deleted %v, want %v", m.Deleted, tt.deleted)
-			}
-			for _, want := range tt.out {
-				if !strings.Contains(out, want) {
-					t.Errorf("stdout does not say %q:\n%s", want, out)
-				}
-			}
-			for _, want := range tt.errOut {
-				if !strings.Contains(errOut, want) {
-					t.Errorf("stderr does not say %q:\n%s", want, errOut)
-				}
-			}
-			if len(tt.errOut) == 0 && errOut != "" {
-				t.Errorf("stderr: %s", errOut)
-			}
-			// Whatever happens, the zones of the config and the user that
-			// is no zone stay.
-			for _, name := range []string{"hive-shared", "hive-sso", "someone"} {
-				found := false
-				for _, u := range f.UserList {
-					found = found || u.Name == name
-				}
-				if !found {
-					t.Errorf("the user %s is gone", name)
-				}
-			}
-		})
-	}
-}
-
-func TestPruneWithNothingToDelete(t *testing.T) {
-	env, m := asRoot(t, converged(t), fixture)
-	out, errOut, status := runEnv(t, env, "prune")
-	if status != 0 || errOut != "" || out != "Nothing to delete: every zone on this machine has its folder in <config>/zones.\n" {
-		t.Errorf("status %d, stdout %q, stderr %q", status, out, errOut)
-	}
-	if len(m.Deleted) > 0 {
-		t.Errorf("deleted %v", m.Deleted)
+	out, diag, code := runEnv(t, Env{Root: true}, "apply", "--config", "/tmp/Ada's $draft", "--app", "web", "--require-new-volume", "v1")
+	if code != exitUsage || out != "" || !strings.Contains(diag, `hive apply --app web --require-new-volume v1 --dry-run --config '/tmp/Ada'\''s $draft'`) {
+		t.Fatal(code, out, diag)
 	}
 }
 
@@ -1921,16 +1765,18 @@ func TestPruneFreesAnIDThatAZoneNeeds(t *testing.T) {
 	})
 	f := statetest.Debian()
 	f.UserList = append(f.UserList, state.User{Name: "hive-old", UID: 2001, GID: 2001, Home: "/var/lib/hive/zones/old", Shell: "/usr/sbin/nologin"})
-	env, m := asRoot(t, f, dir)
+	env, m := testHost(t, f, dir)
 
-	_, errOut, status := runEnv(t, env, "apply", "--all")
+	_, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 1 || !strings.Contains(errOut, "the user hive-old has that ID. Zone old has no folder here but may retain data. Keep it and use another block.") {
 		t.Fatalf("apply: status %d, stderr:\n%s", status, errOut)
 	}
-	if _, errOut, status = runEnv(t, env, "prune", "--zone", "old"); status != 0 || !reflect.DeepEqual(m.Deleted, []string{"hive-old"}) {
-		t.Fatalf("prune: status %d, deleted %v, stderr:\n%s", status, m.Deleted, errOut)
+	var outPrune, diag bytes.Buffer
+	env.Stdout, env.Stderr = &outPrune, &diag
+	if status := reconcile.Prune(env, []string{"old"}); status != 0 || !reflect.DeepEqual(m.Deleted, []string{"hive-old"}) {
+		t.Fatalf("prune: status %d, deleted %v, stderr:\n%s", status, m.Deleted, &diag)
 	}
-	out, errOut, status := runEnv(t, env, "apply", "--all")
+	out, errOut, status := hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 0 || !strings.Contains(out, "new: create the user hive-new, ID 2001") {
 		t.Errorf("apply after prune: status %d, stderr:\n%s\nstdout:\n%s", status, errOut, out)
 	}
@@ -2263,8 +2109,8 @@ func TestSharedFolders(t *testing.T) {
 
 	f := machine()
 	m := statetest.NewMachine(f, nil)
-	env := Env{State: f, Machine: m, Root: true, SettingsPath: settings}
-	out, errOut, status := runEnv(t, env, "apply", "--all", "--dry-run")
+	env := reconcile.Env{State: f, Machine: m, SettingsPath: settings}
+	out, errOut, status := hostReport(t, env, reconcile.Preview, reconcile.Request{})
 	if status != 0 || !strings.Contains(out, note) || !strings.HasPrefix(out, "PREVIEW   HOST   No changes made.\n") {
 		t.Errorf("the dry run: status %d, and it does not end with the note:\n%s%s", status, out, errOut)
 	}
@@ -2273,7 +2119,7 @@ func TestSharedFolders(t *testing.T) {
 		t.Fatalf("the dry run changed the machine: %q", m.Done)
 	}
 
-	out, errOut, status = runEnv(t, env, "apply", "--all")
+	out, errOut, status = hostReport(t, env, reconcile.Apply, reconcile.Request{})
 	if status != 0 || !strings.Contains(out, "The machine matches the config.\n"+note) {
 		t.Errorf("the apply: status %d, and it does not say the note after its changes:\n%s%s", status, out, errOut)
 	}
@@ -2281,14 +2127,18 @@ func TestSharedFolders(t *testing.T) {
 	if mount, _ := f.Mount(view); !mount.Mounted || !mount.IDMapped || !mount.NoExec {
 		t.Errorf("after the apply the view is %+v", mount)
 	}
-	for _, args := range [][]string{{"apply", "--all"}, {"apply", "--all", "--dry-run"}} {
-		out, errOut, status = runEnv(t, env, args...)
+	for _, dry := range []bool{false, true} {
+		op := reconcile.Apply
+		if dry {
+			op = reconcile.Preview
+		}
+		out, errOut, status = hostReport(t, env, op, reconcile.Request{})
 		prefix := "UNCHANGED   HOST   Configuration already installed.\n"
-		if slices.Contains(args, "--dry-run") {
+		if dry {
 			prefix = "PREVIEW   HOST   No changes made.\nPreflight passed for nft, Quadlet and Caddy. DNS and live checks run during apply.\n"
 		}
 		if want := prefix + "Config folder: " + dir + "\nNothing to change.\n" + note; status != 0 || errOut != "" || out != want {
-			t.Errorf("hive %v with nothing to change: status %d, stderr %q, stdout:\n%s\nwant:\n%s", args, status, errOut, out, want)
+			t.Errorf("apply dry=%t with nothing to change: status %d, stderr %q, stdout:\n%s\nwant:\n%s", dry, status, errOut, out, want)
 		}
 	}
 
@@ -2298,7 +2148,7 @@ func TestSharedFolders(t *testing.T) {
 		"Caddyfile":                         files["Caddyfile"],
 		"zones/media/tunes/tunes.container": "[Container]\nContainerName=tunes\nImage=registry.example/tunes:main\nUser=1000:1000\nPublishPort=127.0.0.1:20000:4533\n",
 	})
-	out, errOut, status = runEnv(t, env, "apply", "--all", "--dry-run", "--config", without)
+	out, errOut, status = hostReport(t, env, reconcile.Preview, reconcile.Request{Config: without})
 	testkit.Golden(t, "dry-run-shared-folder-removed", strings.ReplaceAll(shown(out, errOut), without, "<config>"))
 	if status != 0 || !strings.Contains(out, "unmount "+view) {
 		t.Errorf("the dry run without the folder: status %d\n%s%s", status, out, errOut)
@@ -2306,26 +2156,26 @@ func TestSharedFolders(t *testing.T) {
 
 	// Refused, and nothing changes: on a machine whose settings name no
 	// such owner, and for a folder that is not the owner's.
-	refused := func(name string, env Env, want string) {
+	refused := func(name string, env reconcile.Env, want string) {
 		t.Helper()
-		for _, args := range [][]string{{"apply", "--all", "--dry-run"}, {"apply", "--all"}} {
-			out, errOut, status := runEnv(t, env, args...)
+		for _, op := range []func(reconcile.Env, reconcile.Request) int{reconcile.Preview, reconcile.Apply} {
+			out, errOut, status := hostReport(t, env, op, reconcile.Request{})
 			if status != 1 || !strings.Contains(errOut, want) || !strings.Contains(errOut, "Nothing was changed.") {
-				t.Errorf("%s, hive %v: status %d, stdout %q, stderr:\n%s\nwant in it:\n%s", name, args, status, out, errOut, want)
+				t.Errorf("%s: status %d, stdout %q, stderr:\n%s\nwant in it:\n%s", name, status, out, errOut, want)
 			}
 		}
 	}
 	f = machine()
 	m = statetest.NewMachine(f, nil)
 	f.Nodes["/home/ada/Music"].Info.UID = 1002
-	refused("a folder of another user", Env{State: f, Machine: m, Root: true, SettingsPath: settings},
+	refused("a folder of another user", reconcile.Env{State: f, Machine: m, SettingsPath: settings},
 		"zones/media/tunes/hive.conf: music = /home/ada/Music: it belongs to the user ID 1002. An app shares a folder of ada, the owner that hive's settings name, and of nobody else.")
 	if len(m.Done) != 0 {
 		t.Errorf("a refused apply changed the machine: %q", m.Done)
 	}
 	f = statetest.Debian()
 	m = statetest.NewMachine(f, nil)
-	refused("no such owner", Env{State: f, Machine: m, Root: true, SettingsPath: settings},
+	refused("no such owner", reconcile.Env{State: f, Machine: m, SettingsPath: settings},
 		"zones/media/tunes/hive.conf: an app shares a folder of this machine's owner, and the owner that hive's settings name, ada, is not a user of this machine. Correct the line \"owner\" of the settings.")
 	if len(m.Done) != 0 {
 		t.Errorf("a refused apply changed the machine: %q", m.Done)

@@ -28,7 +28,7 @@ type previewResult struct {
 	Error     string            `json:"error,omitempty"`
 	Next      []look.Suggestion `json:"next,omitempty"`
 	Changed   bool              `json:"changed"`
-	Guard     *guard            `json:"guard,omitempty"`
+	Guard     *Guard            `json:"guard,omitempty"`
 	Config    string            `json:"config"`
 	Preflight string            `json:"preflight"`
 	Changes   []previewChange   `json:"changes"`
@@ -36,7 +36,8 @@ type previewResult struct {
 	Notes     []string          `json:"notes"`
 }
 
-func preview(env Env, o Request) int {
+// Preview compares the host with a draft or the installed configuration.
+func Preview(env Env, o Request) int {
 	var diag bytes.Buffer
 	if o.JSON {
 		env.Stderr = &diag
@@ -76,7 +77,7 @@ func preview(env Env, o Request) int {
 	// Never give an alternate directory to privileged native validators.
 	// Only the config selected by the installed settings is eligible for apply.
 	if len(result.Refusals) == 0 {
-		if o.Config != "" || !env.Root || env.Machine == nil {
+		if o.Config != "" || env.Machine == nil {
 			p.Preflight = "skipped"
 		} else {
 			v, err := env.Machine.Check(m.Desired, execute.Options{Preview: true})

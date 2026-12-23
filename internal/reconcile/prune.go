@@ -15,8 +15,12 @@ import (
 )
 
 // Prune deletes only zones whose config folders have been removed.
-// With no names, the local owner must confirm each zone.
+// The CLI resolves interactive selections before sending the request.
 func Prune(env Env, names []string) int {
+	if len(names) == 0 {
+		fmt.Fprintln(env.Stderr, "Name the zones to delete.")
+		return exitRefused
+	}
 	var o Request
 	if status, ok := mayChange(env, &o, "prune"); !ok {
 		return status
@@ -38,39 +42,25 @@ func Prune(env Env, names []string) int {
 		return exitRefused
 	}
 	gone := map[string]state.User{} // by zone name
-	var order []string
 	for _, u := range candidates {
 		name := strings.TrimPrefix(u.Name, zone.UserPrefix)
 		gone[name] = u
-		order = append(order, name)
 	}
 
 	out := env.Stdout
-	if len(names) > 0 {
-		var problems []string
-		for _, name := range names {
-			switch _, isGone := gone[name]; {
-			case HasZone(m.Config, name):
-				problems = append(problems, fmt.Sprintf("The zone %s has its folder, %s/zones/%s. Only removed zones can be pruned. Review hive storage --live and backups before removing a zone.", name, m.Folder, name))
-			case !isGone:
-				problems = append(problems, fmt.Sprintf("There is no zone %s: no user %s with an ID from %d to %d.", name, zone.User(name), zone.UIDFirst, zone.UIDLast))
-			}
+	var problems []string
+	for _, name := range names {
+		switch _, isGone := gone[name]; {
+		case HasZone(m.Config, name):
+			problems = append(problems, fmt.Sprintf("The zone %s has its folder, %s/zones/%s. Only removed zones can be pruned. Review hive storage --live and backups before removing a zone.", name, m.Folder, name))
+		case !isGone:
+			problems = append(problems, fmt.Sprintf("There is no zone %s: no user %s with an ID from %d to %d.", name, zone.User(name), zone.UIDFirst, zone.UIDLast))
 		}
-		if len(problems) > 0 {
-			List(env.Stderr, "hive prune refuses, for", "reason", problems)
-			fmt.Fprintln(env.Stderr, look.Bold(env.Stderr, "Nothing was deleted."))
-			return exitRefused
-		}
-	} else {
-		if len(order) == 0 {
-			NothingToPrune(out, m.Folder)
-			return exitDone
-		}
-		var candidates []GoneZone
-		for _, name := range order {
-			candidates = append(candidates, GoneZone{name, gone[name].Name, gone[name].UID, gone[name].Home})
-		}
-		names = AskWhich(env, candidates, "sudo hive prune")
+	}
+	if len(problems) > 0 {
+		List(env.Stderr, "hive prune refuses, for", "reason", problems)
+		fmt.Fprintln(env.Stderr, look.Bold(env.Stderr, "Nothing was deleted."))
+		return exitRefused
 	}
 
 	failed := 0
@@ -107,7 +97,7 @@ func Prune(env Env, names []string) int {
 	return exitDone
 }
 
-// NothingToPrune is shared by the local and service-backed commands.
+// NothingToPrune reports an empty set of candidates.
 func NothingToPrune(w io.Writer, folder string) {
 	fmt.Fprintf(w, "Nothing to delete: every zone on this machine has its folder in %s.\n", look.Bold(w, folder+"/zones"))
 }
@@ -139,20 +129,24 @@ func GoneZones(cfg *config.Config, users []state.User, names []string) ([]state.
 	return gone, nil
 }
 
-// GoneZone is a zone that "hive prune" asks about.
-type GoneZone struct {
-	Name, User string
-	UID        int
-	Home       string
+// Gone lists the removed zones offered for review.
+type Gone struct {
+	Config string     `json:"config"` // the config folder
+	Zones  []GoneZone `json:"zones"`
 }
 
-// AskWhich asks about each zone whose folder is gone, and returns the names
-// of those to delete: the ones whose name was typed. command is how prune
-// is run on this machine, for the advice.
-func AskWhich(env Env, candidates []GoneZone, command string) []string {
-	out := env.Stdout
+// GoneZone is one zone whose folder is gone from the config.
+type GoneZone struct {
+	Name string `json:"name"`
+	User string `json:"user"`
+	UID  int    `json:"uid"`
+	Home string `json:"home"`
+}
+
+// AskWhich returns only the names the owner typed in full.
+func AskWhich(in io.Reader, out io.Writer, candidates []GoneZone) []string {
 	var names []string
-	answers := bufio.NewReader(env.Stdin)
+	answers := bufio.NewReader(in)
 	for _, z := range candidates {
 		if _, ok := out.(look.Terminal); ok {
 			look.Headline(out, "PRUNE", z.Name, "The folder zones/"+z.Name+" is gone.")
@@ -167,7 +161,7 @@ func AskWhich(env Env, candidates []GoneZone, command string) []string {
 		case strings.TrimSpace(answer) == z.Name:
 			names = append(names, z.Name)
 		case err != nil && strings.TrimSpace(answer) == "":
-			fmt.Fprintf(out, "\nNo answer: %s was kept. Review backups before running %s again.\n", look.Bold(out, z.Name), look.Command(out, command))
+			fmt.Fprintf(out, "\nNo answer: %s was kept. Review backups before running %s again.\n", look.Bold(out, z.Name), look.Command(out, "hive prune"))
 		default:
 			fmt.Fprintf(out, "%s was kept.\n", look.Bold(out, z.Name))
 		}

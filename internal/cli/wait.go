@@ -141,7 +141,7 @@ func waitCommand(env Env, o options, _ []string) int {
 	}
 	matched := errors.New("matched")
 	err = c.Watch(ctx, wire.Status, query, func(data []byte) error {
-		picture, ok := readStatus(data, name, o.app.zone)
+		picture, ok := readStatus(data, query)
 		if !ok {
 			return errUnknownStatus
 		}

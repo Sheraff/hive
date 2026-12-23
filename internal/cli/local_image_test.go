@@ -153,7 +153,7 @@ func TestLocalReleaseReport(t *testing.T) {
 	r.Source, r.Policy = ownerTag, recovery.Manual
 	r.PinImage = r.Pin()
 	var out strings.Builder
-	describeRelease(r, "recovery", "").print(&out)
+	describeRelease(r, "status", "").print(&out)
 	testkit.Wants(t, "saved local image", out.String(), "zone's image store", r.CurrentDigest, r.Current, "Pull=never")
 	r.Outcome = recovery.Current
 	if got := describeRelease(r, "update", "").Message; !strings.Contains(got, "local build") || strings.Contains(got, "published") {

@@ -13,15 +13,11 @@ import (
 	"github.com/Sheraff/hive/internal/wire"
 )
 
-func releaseCommand(verb string) func(Env, options, []string) int {
+func releaseCommand(action string) func(Env, options, []string) int {
 	return func(env Env, o options, _ []string) int {
-		action := verb
-		if verb == "recovery" {
-			action = "status"
-		}
 		zoneStatus := action == "status" && o.app.zone != ""
 		app := o.appName
-		if o.releaseDigest != "" && ((verb != "rollback" && verb != "retry") || !recovery.ValidDigest(o.releaseDigest)) {
+		if o.releaseDigest != "" && ((action != "rollback" && action != "retry") || !recovery.ValidDigest(o.releaseDigest)) {
 			return usage(env, "Give the full sha256: release digest shown by hive release status --app "+app+".")
 		}
 		c := env.service()
@@ -33,11 +29,11 @@ func releaseCommand(verb string) func(Env, options, []string) int {
 			return releaseError(env, o, app, action, "refused", fmt.Errorf("Hive's service socket is missing at %s.", socket),
 				suggestion{"Review how to set up the service on this host.", "hive setup --help"})
 		}
-		method, path, operation := "GET", wire.Recovery, verb
+		method, path, operation := "GET", wire.Recovery, action
 		q := url.Values{"app": {app}}
-		if verb == "update" {
+		if action == "update" {
 			method, path = "POST", wire.UpdateOnly
-		} else if verb != "recovery" {
+		} else if action != "status" {
 			method = "POST"
 			if o.releaseDigest != "" {
 				operation += "-to"
@@ -64,7 +60,7 @@ func releaseCommand(verb string) func(Env, options, []string) int {
 		}
 		if err != nil {
 			if refused, ok := errors.AsType[*client.Refused](err); ok && refused.Status >= 400 && refused.Status < 500 {
-				if verb == "update" && refused.Status == 404 {
+				if action == "update" && refused.Status == 404 {
 					return releaseError(env, o, app, action, "refused", fmt.Errorf("%w\nNo zone fallback. Check the app name.", err),
 						suggestion{"Compare client and service versions for single-app update support.", "hive version --service"})
 				}
@@ -140,7 +136,7 @@ func releaseError(env Env, o options, app, action, outcome string, err error, ne
 // Only accept a result that belongs to the requested app and operation.
 // Older services may refuse a request. Never retry under a broader scope.
 func releaseAnswer(r recovery.Result, action, app string) bool {
-	if r.App != app || r.InProgress && (action != "recovery" || r.Pending == "") ||
+	if r.App != app || r.InProgress && (action != "status" || r.Pending == "") ||
 		r.AttemptedDigest != "" && !recovery.ValidDigest(r.AttemptedDigest) ||
 		r.PinImage != "" && r.PinImage != r.Pin() {
 		return false
@@ -148,17 +144,17 @@ func releaseAnswer(r recovery.Result, action, app string) bool {
 	if r.Outcome == recovery.Failed {
 		return !r.OK && r.Error != "" && (r.Version == 0 && r.Record.Equal(recovery.Record{Key: r.Key}) || r.Check(r.Key) == nil)
 	}
-	if r.Error != "" || r.OK && action != "recovery" && r.Pending != "" {
+	if r.Error != "" || r.OK && action != "status" && r.Pending != "" {
 		return false
 	}
 	if r.Version == 0 {
-		return action == "recovery" && r.Outcome == recovery.Status && r.OK && r.Record.Equal(recovery.Record{Key: r.Key}) && r.Key.Valid()
+		return action == "status" && r.Outcome == recovery.Status && r.OK && r.Record.Equal(recovery.Record{Key: r.Key}) && r.Key.Valid()
 	}
 	if r.Check(r.Key) != nil {
 		return false
 	}
 	switch action {
-	case "recovery":
+	case "status":
 		return r.OK && r.Outcome == recovery.Status
 	case "hold":
 		return r.OK && r.Outcome == recovery.Held && r.Held

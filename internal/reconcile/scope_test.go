@@ -63,13 +63,13 @@ func TestRequireAbsent(t *testing.T) {
 		}
 		return problem
 	}}
-	fresh := func() *guard { return &guard{Target: "notes", Allowed: true} }
+	fresh := func() *Guard { return &Guard{Target: "notes", Allowed: true} }
 	for _, name := range []string{"wrong", "../notes-data", "--help", "data.volume", "data:rw", "bad name"} {
 		if err := fresh().requireAbsent(env, d, name); err == nil {
 			t.Errorf("accepted %q", name)
 		}
 	}
-	for _, g := range []*guard{nil, {Target: "notes"}, {Target: "unknown", Allowed: true}} {
+	for _, g := range []*Guard{nil, {Target: "notes"}, {Target: "unknown", Allowed: true}} {
 		if g.requireAbsent(env, d, "notes-data") == nil {
 			t.Errorf("accepted %v", g)
 		}
@@ -91,12 +91,12 @@ func TestRequireAbsent(t *testing.T) {
 		t.Fatal(g, err, calls)
 	}
 	for _, target := range []string{"share:sibling/books", "share:notes/", "share:notes/../books"} {
-		g = &guard{Target: target, Allowed: true}
+		g = &Guard{Target: target, Allowed: true}
 		if g.requireAbsent(env, d, "notes-data") == nil || calls != 1 {
 			t.Fatalf("wrong consumer %s: %v", target, g)
 		}
 	}
-	g = &guard{Target: "share:notes/books", Allowed: true}
+	g = &Guard{Target: "share:notes/books", Allowed: true}
 	if err := g.requireAbsent(env, d, "notes-data"); err != nil || !g.Allowed || g.VolumeApp != "notes" || calls != 2 {
 		t.Fatal(g, err, calls)
 	}
@@ -140,7 +140,7 @@ func TestRequireMultipleAbsent(t *testing.T) {
 				}
 				return nil
 			}}
-			g := &guard{Target: req.Scope, Allowed: true}
+			g := &Guard{Target: req.Scope, Allowed: true}
 			err := g.requireAbsent(env, d, req.NewVolumes...)
 			if g.Allowed != (err == nil) || (err != nil) != (tc.claimed || tc.retained) || !slices.Equal(called, tc.want) {
 				t.Fatal(g, called, err)
@@ -154,7 +154,7 @@ func TestRequireMultipleAbsent(t *testing.T) {
 
 func TestScopeHintsKeepVolumeGuard(t *testing.T) {
 	o := Request{Scope: "notes", NewVolumes: []string{"notes-data"}}
-	g := guard{Target: o.Scope, NewVolume: o.NewVolumes[0]}
+	g := Guard{Target: o.Scope, NewVolumes: o.NewVolumes}
 	const want = " --app notes --require-new-volume notes-data"
 	if o.ScopeFlags() != want || o.review("Preview.").Command != "hive apply"+want+" --dry-run" {
 		t.Fatal(o.ScopeFlags(), g.reason())

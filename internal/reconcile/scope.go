@@ -11,16 +11,15 @@ import (
 	"github.com/Sheraff/hive/internal/zone"
 )
 
-// A scope is an assertion on the entire current plan, never a filter.
+// Guard records whether the entire plan fits the requested scope.
 // Unknown kinds and actions on shared resources block the operation.
 // Match the actual plan objects, not filenames, descriptions or a scope
 // string (a zone can itself be called "proxy").
-type guard struct {
+type Guard struct {
 	Target     string   `json:"target"`
 	Allowed    bool     `json:"allowed"`
 	Refresh    bool     `json:"refresh,omitempty"`
 	VolumeApp  string   `json:"volumeApp,omitempty"`
-	NewVolume  string   `json:"newVolume,omitempty"` // The original single-volume result.
 	NewVolumes []string `json:"newVolumes,omitempty"`
 	Effects    []string `json:"-"`
 }
@@ -66,7 +65,7 @@ func scopeApp(d *plan.Desired, name string) (*plan.Zone, *plan.App, error) {
 	return z, app, nil
 }
 
-func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, error) {
+func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*Guard, error) {
 	if app, folder, share := shareScope(scope); share {
 		return checkShareScope(d, changes, scope, app, folder)
 	}
@@ -79,7 +78,7 @@ func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, e
 	if name, ok := strings.CutPrefix(scope, "zone:"); ok {
 		return checkZoneScope(d, changes, scope, name)
 	}
-	g := &guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
+	g := &Guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
 	z, app, err := scopeApp(d, scope)
 	if err != nil {
 		return nil, err
@@ -119,7 +118,7 @@ func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*guard, e
 // A refresh never hides pending work. An interrupted install can leave
 // a missing service with its Quadlet already on disk. Reload before
 // starting it, even when a plain comparison would only ask for a start.
-func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*guard, error) {
+func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*Guard, error) {
 	if o.Refresh && (!zone.ValidName(o.Scope) || o.Config != "" || len(o.NewVolumes) != 0 || o.NoDNSCheck) {
 		return nil, fmt.Errorf("--refresh needs one app and the installed configuration")
 	}
@@ -128,11 +127,7 @@ func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*guard, error)
 	}
 	g, err := checkScope(d, result.Changes, o.Scope)
 	if g != nil {
-		if len(o.NewVolumes) == 1 {
-			g.NewVolume = o.NewVolumes[0]
-		} else {
-			g.NewVolumes = o.NewVolumes
-		}
+		g.NewVolumes = o.NewVolumes
 	}
 	if err != nil || !o.Refresh {
 		return g, err
@@ -161,18 +156,18 @@ func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*guard, error)
 	return nil, fmt.Errorf("No declared app %s for --refresh.", o.Scope)
 }
 
-func (g *guard) outside() bool {
+func (g *Guard) outside() bool {
 	return slices.Contains(g.Effects, "outside")
 }
 
-func (g *guard) reason() string {
+func (g *Guard) reason() string {
 	return fmt.Sprintf("The plan includes changes outside %s. Resolve them separately.", Request{Scope: g.Target}.Target().label())
 }
 
 // Validate the caller's assertion against the very plan we are about to
 // use. Check after native preflight, under the change gate on real apply.
 // The owner still needs a trusted zone. This does not reserve any names.
-func (g *guard) requireAbsent(env Env, d *plan.Desired, names ...string) error {
+func (g *Guard) requireAbsent(env Env, d *plan.Desired, names ...string) error {
 	if len(names) == 0 {
 		return nil
 	}

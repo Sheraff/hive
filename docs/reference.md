@@ -106,7 +106,7 @@ sudo ./hive apply --all --dry-run --config "$HOME/.config/hive"
 
 `hive ports` and `hive list` never ask the service, set up or not: they read the config folder and the machine's list of users, and need no sudo. `hive list` shows what the config folder says, which can be ahead of the machine until the changes are applied. `hive status` shows what is running. Its hostnames are the ones of `hive status`, so it has Caddy read a copy of the proxy's files; where Caddy cannot be run, it shows the list without them and says so.
 
-The direct dry run needs sudo because the firewall tables, the zones' homes and `/etc/hive/secrets` can be read by root only. It has no settings to read, so for the zones' DNS servers and for the default zone memory limit it assumes what `hive setup` would write, and says so in two notes. A real apply and `hive prune` accept no `--config`: they act on the folder that `/etc/hive/hive.conf` names.
+The direct dry run needs sudo because the firewall tables, the zones' homes and `/etc/hive/secrets` can be read by root only. It has no settings to read, so for the zones' DNS servers and for the default zone memory limit it assumes what `hive setup` would write, and says so in two notes. A real apply and `hive prune` always require the running service or its activation socket, even for root. They use the folder named by `/etc/hive/hive.conf`. Guarded previews with `--refresh` or `--require-new-volume` also require the service.
 
 ## The config folder
 

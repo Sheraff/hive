@@ -21,12 +21,12 @@ import (
 	"github.com/Sheraff/hive/internal/wire"
 )
 
-func restartShared(t *testing.T, w *world, want string) operationResult {
+func restartShared(t *testing.T, w *world, want string) look.OperationResult {
 	t.Helper()
 	out, diag, code := w.hive("restart", "--zone", "shared", "--json")
-	var got operationResult
+	var got look.OperationResult
 	if json.Unmarshal([]byte(out), &got) != nil || diag != "" || got.Outcome != want ||
-		got.App != "" || got.Zone != "shared" || got.OK != (want == "restarted") || (code == 0) != got.OK {
+		got.App != "" || got.Zone != "shared" || got.OK == nil || *got.OK != (want == "restarted") || (code == 0) != *got.OK {
 		t.Fatalf("want %s, got exit %d: %s %s", want, code, out, diag)
 	}
 	return got

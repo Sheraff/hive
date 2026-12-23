@@ -35,6 +35,11 @@ func asked(env Env, verb string) (*client.Client, bool) {
 	if c := env.service(); c != nil {
 		return c, true
 	}
+	missingService(env, verb)
+	return nil, false
+}
+
+func missingService(env Env, verb string) {
 	socket := env.Socket
 	if socket == "" {
 		socket = wire.Socket
@@ -46,7 +51,6 @@ func asked(env Env, verb string) (*client.Client, bool) {
 	} else {
 		fmt.Fprintf(env.Stderr, "hive %s asks hive's service, which is not set up on this machine: there is no socket %s.\nSet it up once, as root: sudo hive setup --owner <your user name> --config <config folder>\n", verb, socket)
 	}
-	return nil, false
 }
 
 // failed prints why the service could not be asked, or what it refused.
@@ -107,7 +111,7 @@ func applyRemote(env Env, c *client.Client, o options) int {
 // here, where the terminal is; the service is sent the names.
 func pruneRemote(env Env, c *client.Client, names []string) int {
 	if len(names) == 0 {
-		var gone wire.Gone
+		var gone reconcile.Gone
 		if err := c.JSON(context.Background(), "GET", wire.Prune, nil, &gone); err != nil {
 			return failed(env, err)
 		}
@@ -115,11 +119,7 @@ func pruneRemote(env Env, c *client.Client, names []string) int {
 			reconcile.NothingToPrune(env.Stdout, gone.Config)
 			return exitDone
 		}
-		var candidates []reconcile.GoneZone
-		for _, z := range gone.Zones {
-			candidates = append(candidates, reconcile.GoneZone{Name: z.Name, User: z.User, UID: z.UID, Home: z.Home})
-		}
-		if names = reconcile.AskWhich(env.local(), candidates, "hive prune"); len(names) == 0 {
+		if names = reconcile.AskWhich(env.Stdin, env.Stdout, gone.Zones); len(names) == 0 {
 			return exitDone
 		}
 	}
@@ -149,7 +149,7 @@ func status(env Env, o options, _ []string) int {
 		return exitRefused
 	}
 	show := func(data []byte, again bool) error {
-		picture, ok := readStatus(data, o.appName, o.app.zone)
+		picture, ok := readStatus(data, query)
 		if !ok {
 			return errUnknownStatus
 		}
@@ -222,7 +222,9 @@ func status(env Env, o options, _ []string) int {
 
 // Empty hosts can have "zones":null. A missing field or a CLI result in
 // place of the service snapshot cannot establish what the caller asked for.
-func readStatus(data []byte, app, zoneName string) (look.Status, bool) {
+func readStatus(data []byte, q url.Values) (look.Status, bool) {
+	app, zoneName := q.Get("app"), q.Get("zone")
+	details := app != "" || q.Has("details")
 	var fields cliResult
 	var p look.Status
 	if json.Unmarshal(data, &fields) != nil || fields["zones"] == nil ||
@@ -253,7 +255,7 @@ func readStatus(data []byte, app, zoneName string) (look.Status, bool) {
 				state, _ = look.Verdict(p.Time, config.Start{}, a.Systemd, a.Container)
 			}
 			if seen[a.Name] || !zone.ValidName(a.Name) || a.Zone != z.Name || a.Unit != a.Name+".service" ||
-				a.State != state || (a.Detail != nil) != (app != "") ||
+				a.State != state || (a.Detail != nil) != details ||
 				a.Container == nil && a.Health != "" ||
 				a.Container != nil && (z.State != look.ZoneRunning || a.Container.Name != a.Name ||
 					a.Container.Health != a.Health || a.Container.ImageID != a.ImageID) {
@@ -579,10 +581,8 @@ func resultStream(env Env, c *client.Client, path string, q url.Values) int {
 		if selector.Target != "" {
 			result["target"] = selector.Target
 		}
-		if names := q["new-volume"]; len(names) > 1 {
+		if names := q["new-volume"]; len(names) > 0 {
 			result["requestedNewVolumes"] = names
-		} else if len(names) == 1 {
-			result["requestedNewVolume"] = names[0]
 		}
 		if q.Get("intent") == string(wire.ApplyRefresh) {
 			result["requestedRefresh"] = true

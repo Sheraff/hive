@@ -25,7 +25,7 @@ func releaseZoneAnswer(results []recovery.Result, selected string) bool {
 			}
 			continue
 		}
-		if !releaseAnswer(r, "recovery", r.App) || r.Source != "" && !r.Valid() || r.Policy != "" && !r.ValidPolicy(r.Policy) {
+		if !releaseAnswer(r, "status", r.App) || r.Source != "" && !r.Valid() || r.Policy != "" && !r.ValidPolicy(r.Policy) {
 			return false
 		}
 		if r.Pinned {

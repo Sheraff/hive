@@ -12,7 +12,6 @@ import (
 
 	"github.com/Sheraff/hive/internal/client"
 	"github.com/Sheraff/hive/internal/config"
-	"github.com/Sheraff/hive/internal/diff"
 	"github.com/Sheraff/hive/internal/execute"
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/plan"
@@ -49,29 +48,16 @@ type Env struct {
 	State state.Reader
 	// InspectLocal reads only the ID and exposed ports of an owner build.
 	InspectLocal func(plan.Owner, string) (string, error)
-	// Machine changes it. Only "hive apply" and "hive prune" use it.
-	Machine execute.Machine
 	// Root says that the command runs as root.
 	Root bool
 
-	// Socket is where hive's service listens. When the socket is there,
-	// everything that touches the machine is asked of the service, and
-	// State and Machine are not used. Empty: there is no service to ask,
-	// and the command acts on the machine itself, without a word about
-	// it; that is the service carrying out a command, and the tests.
+	// Socket is where the service listens for host operations.
 	Socket string
 	// Install sets hive up on the machine. Only "hive setup" uses it.
 	Install func(execute.Setup, func(line string)) error
 	// Serve runs hive's service until it is stopped, and returns the exit
 	// status. Only "hive serve" uses it, which systemd starts.
 	Serve func() int
-	// Checks makes the checks of "hive check" on the machine itself, for
-	// "hive apply" to end with. fresh names the hostnames that the proxy
-	// was just given. compared is the comparison of the machine with the
-	// config that the apply made after its last change, a moment ago: the
-	// checks read it and do not compare a second time. Nil: apply ends
-	// without them.
-	Checks func(fresh []string, compared *diff.Result) (look.Report, error)
 	// Adapt gives Caddy's own reading of a set of the proxy's files, from a
 	// copy of them. List and validate can ask about separate sites
 	// concurrently. Status asks the service. Nil: Caddy cannot be asked.
@@ -88,20 +74,6 @@ func (env Env) service() *client.Client {
 		return c
 	}
 	return nil
-}
-
-// direct says that the command acts on the machine itself because there
-// is no service: it reads it (a dry run), or changes it. It says nothing
-// where no service is expected.
-func (env Env) direct(changes bool) {
-	if env.Socket == "" {
-		return
-	}
-	does := "reads the machine directly"
-	if changes {
-		does = "changes the machine directly"
-	}
-	look.Warn(env.Stderr, fmt.Sprintf("hive's service is not set up on this machine (there is no socket %s): this command %s, which needs root. \"sudo hive setup\" sets the service up.", env.Socket, does))
 }
 
 // options is the command line, read.
@@ -170,7 +142,7 @@ var commands = map[string]command{
 	"check":            {check, helpCheck, []string{"--failures", "--json"}},
 	"setup":            {setup, helpSetup, []string{"--owner", "--config", "--dns", "--memory", "--change"}},
 	"release":          {nil, helpRelease, nil},
-	"release status":   {releaseCommand("recovery"), helpReleaseStatus, []string{"--app", "--zone", "--json"}},
+	"release status":   {releaseCommand("status"), helpReleaseStatus, []string{"--app", "--zone", "--json"}},
 	"release hold":     {releaseCommand("hold"), helpReleaseHold, []string{"--app", "--json"}},
 	"release resume":   {releaseCommand("resume"), helpReleaseResume, []string{"--app", "--json"}},
 	"release retry":    {releaseCommand("retry"), helpReleaseRetry, []string{"--app", "--json", "--release-digest"}},
@@ -558,9 +530,9 @@ func helpPage(o options, verb string, rest []string) (text, problem string) {
 }
 
 func (env Env) local() reconcile.Env {
-	return reconcile.Env{Stdout: env.Stdout, Stderr: env.Stderr, Stdin: env.Stdin,
+	return reconcile.Env{Stdout: env.Stdout, Stderr: env.Stderr,
 		SettingsPath: env.SettingsPath, ResolvConf: env.ResolvConf,
-		State: env.State, Machine: env.Machine, Root: env.Root, Checks: env.Checks}
+		State: env.State}
 }
 
 func apply(env Env, o options, _ []string) int {
@@ -587,24 +559,25 @@ func apply(env Env, o options, _ []string) int {
 	if c := env.service(); c != nil {
 		return applyRemote(env, c, o)
 	}
-	if o.refresh {
-		return failed(env, errors.New("--refresh needs Hive's service. No changes were made."))
+	// Only comparisons can run before setup. Even root needs the
+	// service's change gate and Podman checks for guarded operations.
+	req := reconcile.Request{Config: o.config, Scope: o.scope, JSON: o.json, NewVolumes: o.newVolumes, Refresh: o.refresh}
+	if !o.dryRun || o.refresh || len(o.newVolumes) > 0 {
+		missingService(env, "apply"+req.ScopeFlags())
+		return exitRefused
 	}
-	if len(o.newVolumes) > 0 {
-		return failed(env, errors.New("--require-new-volume needs Hive's service to check Podman. No changes were made."))
+	if env.Socket != "" {
+		look.Warn(env.Stderr, fmt.Sprintf("hive's service is not set up on this machine (there is no socket %s): this command reads the machine directly, which needs root. \"sudo hive setup\" sets the service up.", env.Socket))
 	}
-	env.direct(!o.dryRun)
-	return reconcile.Apply(env.local(), reconcile.Request{Config: o.config, Scope: o.scope, DryRun: o.dryRun, NoDNSCheck: o.noDNSCheck, JSON: o.json})
+	return reconcile.Preview(env.local(), req)
 }
 
-// prune deletes the zones whose folder is gone. Named zones are deleted
-// without a question; with no name, each zone is asked about.
 func prune(env Env, o options, _ []string) int {
-	if c := env.service(); c != nil {
-		return pruneRemote(env, c, o.zones)
+	c, ok := asked(env, "prune")
+	if !ok {
+		return exitRefused
 	}
-	env.direct(true)
-	return reconcile.Prune(env.local(), o.zones)
+	return pruneRemote(env, c, o.zones)
 }
 
 func portsCommand(env Env, o options, _ []string) int {

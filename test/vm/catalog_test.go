@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -66,7 +67,17 @@ func installCatalog(t *testing.T, m *machine) {
 	m.must(t, "sed -i 's/^Volume=indexer-state:/Volume=leftover:/' "+worker)
 	const probe = indexerScope + " --require-new-volume leftover"
 	plan := m.must(t, asOwner+probe+" --dry-run --json")
-	testkit.Wants(t, "worker with fresh storage", plan, `"volumeApp": "indexer"`, `"newVolume": "leftover"`, `"allowed": true`)
+	var preview struct {
+		Guard struct {
+			Allowed    bool
+			VolumeApp  string
+			NewVolumes []string
+		}
+	}
+	if json.Unmarshal([]byte(plan), &preview) != nil || !preview.Guard.Allowed || preview.Guard.VolumeApp != "indexer" ||
+		!slices.Equal(preview.Guard.NewVolumes, []string{"leftover"}) {
+		t.Fatal("wrong fresh volume guard", plan)
+	}
 	m.must(t, "in-zone apps podman volume create leftover")
 	if out, code := m.sh(asOwner + probe + " --json 2>&1"); code != 1 || !strings.Contains(out, "already exists") {
 		t.Fatalf("worker allowed reuse (%d) %s", code, out)

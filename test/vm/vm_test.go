@@ -1196,6 +1196,15 @@ cmp -s ` + fresh + ` /usr/local/bin/hive && echo 'same program'
 		t.Errorf("after hive setup:\n%s\nwant:\n%s", got, want)
 	}
 
+	// With real settings and root privileges, hiding the socket from just
+	// this client must still leave all host changes to the service.
+	for _, args := range []string{"apply --all", "prune --zone missing"} {
+		out, code := m.sh("systemd-run --quiet --wait --pipe --collect -p InaccessiblePaths=/run/hive " + hive + " " + args)
+		if code != 1 || !strings.Contains(out, "there is no socket /run/hive/hive.sock") {
+			t.Fatalf("root %s without the socket: exit %d\n%s", args, code, out)
+		}
+	}
+
 	// Run again with other answers, it refuses and changes nothing. Run
 	// again with nothing said, or with the same answers, it is an upgrade.
 	out, status = m.sh(fresh + ` setup --owner bob`)

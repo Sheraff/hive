@@ -123,7 +123,7 @@ func TestScaffoldVolume(t *testing.T) {
 		t.Fatal(code, custom, advice)
 	}
 	out, errout, code := run("notes", "/var/lib/notes", "--dry-run")
-	if code != 0 || !strings.Contains(errout, "reuses") || !strings.Contains(errout, "--volume-name notes-data") || !strings.Contains(out, "Volume=notes-notes:/var/lib/notes\n+User=1000:1000") {
+	if code != 0 || !strings.Contains(errout, "reuses notes-notes") || !strings.Contains(errout, "--require-new-volume notes-notes") || !strings.Contains(out, "Volume=notes-notes:/var/lib/notes\n+User=1000:1000") {
 		t.Fatalf("preview (%d): %s %s", code, errout, out)
 	}
 	file := filepath.Join(dir, "zones/shared/notes/notes.container")

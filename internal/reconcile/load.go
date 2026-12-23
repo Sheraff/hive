@@ -1,5 +1,5 @@
 // Package reconcile plans and applies changes to a host. The service and
-// the direct, local commands share these operations. There is no command
+// the CLI share the read-only planning code. There is no command
 // line parser, HTTP client or socket selection in this package.
 package reconcile
 
@@ -35,21 +35,19 @@ const (
 // Env supplies the host and the caller's output streams.
 type Env struct {
 	Stdout, Stderr           io.Writer
-	Stdin                    io.Reader
 	SettingsPath, ResolvConf string
 	State                    state.Reader
 	Machine                  execute.Machine
-	Root                     bool
 	VolumeAbsent             func(zone string, uid int, names []string) error
 	Checks                   func(fresh []string, compared *diff.Result) (look.Report, error)
 }
 
 // Request describes an apply. Config is valid only for a preview.
 type Request struct {
-	Config, Scope                     string
-	NewVolumes                        []string
-	DryRun, NoDNSCheck, JSON, Refresh bool
-	changes                           bool
+	Config, Scope             string
+	NewVolumes                []string
+	NoDNSCheck, JSON, Refresh bool
+	changes                   bool
 }
 
 // SettingsFile is the settings file as a command found it. A command reads it once

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sheraff/hive/internal/config"
 	"github.com/Sheraff/hive/internal/proxy"
 	"github.com/Sheraff/hive/internal/state"
 	"github.com/Sheraff/hive/internal/statetest"
@@ -304,7 +305,8 @@ func TestNewJSON(t *testing.T) {
 	env := Env{SettingsPath: t.TempDir()}
 	args := []string{"new", "--app", "notes", "--json", "--offline", "--config", dir, "--zone", "shared", "--zone-network", "--image", "registry.example/team/notes:main", "--port", "3100", "--host", "notes.home.example.com", "--private", "--updates", "automatic", "--volume", "/data"}
 	type result struct {
-		Outcome, Config, Zone, App, Host, VolumeName            string
+		Outcome, Config, Zone, App, Host                        string
+		Volumes                                                 []config.DraftVolume
 		Updates                                                 string
 		Offline, PrivateGuard, PortsProvisional, CreatesNetwork bool
 		HostPort                                                *int
@@ -321,7 +323,7 @@ func TestNewJSON(t *testing.T) {
 		return got
 	}
 	got := run(append(args, "--dry-run")...)
-	if got.Outcome != "preview" || got.Config != dir || got.Zone != "shared" || got.App != "notes" || !got.Offline || got.Updates != "automatic" || !got.PrivateGuard || !got.PortsProvisional || !got.CreatesNetwork || got.Host != "notes.home.example.com" || got.HostPort == nil || *got.HostPort != 20001 || got.VolumeName != "notes-data" || len(got.Files) != 4 || len(got.Notes) == 0 {
+	if got.Outcome != "preview" || got.Config != dir || got.Zone != "shared" || got.App != "notes" || !got.Offline || got.Updates != "automatic" || !got.PrivateGuard || !got.PortsProvisional || !got.CreatesNetwork || got.Host != "notes.home.example.com" || got.HostPort == nil || *got.HostPort != 20001 || len(got.Volumes) != 1 || got.Volumes[0].Name != "notes-data" || len(got.Files) != 4 || len(got.Notes) == 0 {
 		t.Fatalf("wrong preview: %+v", got)
 	}
 	for _, f := range got.Files {
@@ -343,7 +345,7 @@ func TestNewJSON(t *testing.T) {
 		t.Fatal(code, stderr, out)
 	}
 	worker := run("new", "--app", "worker", "--json", "--offline", "--config", dir, "--zone", "shared", "--after", "notes", "--zone-network", "--health-command", "node check.mjs", "--image", "registry.example/team/worker:main", "--dry-run")
-	if worker.Zone != "shared" || worker.CreatesNetwork || worker.HostPort != nil || worker.PrivateGuard || len(worker.Files) != 2 || worker.Updates != "automatic" || !strings.Contains(worker.Files[1].Content, "After=notes.service") || worker.VolumeName != "" {
+	if worker.Zone != "shared" || worker.CreatesNetwork || worker.HostPort != nil || worker.PrivateGuard || len(worker.Files) != 2 || worker.Updates != "automatic" || !strings.Contains(worker.Files[1].Content, "After=notes.service") || worker.Volumes == nil || len(worker.Volumes) != 0 {
 		t.Fatalf("wrong worker: %+v", worker)
 	}
 }

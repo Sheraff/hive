@@ -32,7 +32,7 @@ func (s *Server) restartZone(w http.ResponseWriter, r *http.Request, name string
 	z := &zones[0]
 	out := newStream(w, r)
 	if r.URL.Path == wire.RestartResult {
-		out.result = &operationResult{Zone: name}
+		out.result = &look.OperationResult{Zone: name}
 	}
 	ctx := r.Context()
 	release := s.waitToRestart(ctx, out, z, "")
@@ -230,8 +230,8 @@ func (s *Server) observeRestart(ctx context.Context, l *looker, z *plan.Zone, st
 	}
 }
 
-func restartedMember(before, now look.App) appResult {
-	r := appResult{App: now.Name, State: now.State, Health: now.Health, Outcome: "failed"}
+func restartedMember(before, now look.App) look.AppResult {
+	r := look.AppResult{App: now.Name, State: now.State, Health: now.Health, Outcome: "failed"}
 	problem := now.ReadinessProblem()
 	switch {
 	case now.State == look.Unknown:

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strings"
 
 	"github.com/Sheraff/hive/internal/assets"
 	"github.com/Sheraff/hive/internal/plan"
@@ -201,9 +200,4 @@ func writeIfDiffers(path string, content []byte) (changed bool, err error) {
 		return false, err
 	}
 	return true, writeFile(path, content, 0o644, 0, 0)
-}
-
-// Installed lists everything "hive setup" puts on a machine, for the help.
-func Installed(settingsPath string) string {
-	return strings.Join([]string{Program, settingsPath, socketUnitAt, serviceUnitAt, updateTimerAt, updateUnitAt}, ", ")
 }

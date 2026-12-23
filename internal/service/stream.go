@@ -19,7 +19,7 @@ type stream struct {
 	mu     sync.Mutex
 	w      http.ResponseWriter
 	closed bool
-	result *operationResult
+	result *look.OperationResult
 	stdout io.Writer
 	stderr io.Writer
 }
@@ -94,7 +94,7 @@ func (w streamWriter) Write(p []byte) (int, error) {
 // Exit ends the stream with the command's exit status.
 func (s *stream) Exit(status int) {
 	if s.result != nil {
-		s.result.OK = status == 0
+		s.result.OK = new(status == 0)
 		data, _ := json.MarshalIndent(s.result, "", "  ")
 		s.send(wire.Event{Out: string(data) + "\n"})
 	}

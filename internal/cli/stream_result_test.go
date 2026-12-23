@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,10 @@ func TestUnexpectedStreamResult(t *testing.T) {
 		exit             int
 	}{
 		{"missing fields", "restart --app web", `{}`, 0},
+		{"missing confirmation", "restart --app web", `{"app":"web","zone":"apps","outcome":"failed"}`, 1},
+		{"unknown health", "restart --app web", `{"app":"web","zone":"apps","ok":true,"outcome":"restarted","state":"running","health":"bogus"}`, 0},
+		{"duplicate zone", "release update --all", `{"action":"update","intent":"automatic_check","scope":"all","ok":true,"outcome":"completed","zones":[{"zone":"apps","outcome":"skipped","apps":[]},{"zone":"apps","outcome":"skipped","apps":[]}]}`, 0},
+		{"duplicate update", "release update --zone apps", `{"action":"update","intent":"automatic_check","scope":"zone","zone":"apps","ok":true,"outcome":"completed","zones":[{"zone":"apps","outcome":"completed","apps":[{"app":"web","outcome":"held"},{"app":"web","outcome":"held"}]}]}`, 0},
 		{"other zone restarted", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"other","apps":[{"app":"web","outcome":"restarted","state":"running"}]}`, 0},
 		{"empty restart", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"apps","apps":[]}`, 0},
 		{"duplicate restart", "restart --zone apps", `{"ok":true,"outcome":"restarted","zone":"apps","apps":[{"app":"web","outcome":"restarted","state":"running"},{"app":"web","outcome":"restarted","state":"running"}]}`, 0},
@@ -71,7 +76,7 @@ func TestUnexpectedStreamResult(t *testing.T) {
 			if strings.Contains(tc.args, "--refresh") && (got["scope"] != "app" || got["target"] != "web" || got["requestedRefresh"] != true || got["guard"] != nil) {
 				t.Fatal(out)
 			}
-			if strings.Contains(tc.args, "--require-new-volume") && (got["scope"] != "share" || got["target"] != "web/books" || got["requestedNewVolume"] != "saved" || got["guard"] != nil) {
+			if strings.Contains(tc.args, "--require-new-volume") && (got["scope"] != "share" || got["target"] != "web/books" || !reflect.DeepEqual(got["requestedNewVolumes"], []any{"saved"}) || got["guard"] != nil) {
 				t.Fatal(out)
 			}
 		})
@@ -84,10 +89,10 @@ func TestStreamedApplySafeguards(t *testing.T) {
 	share := url.Values{"intent": {"fresh"}, "scope": {"share:web/docs"}, "new-volume": {"store"}}
 	refresh := url.Values{"intent": {"refresh"}, "scope": {"web"}}
 	all := url.Values{"intent": {"all"}}
-	const fresh = `{"scope":"share","target":"web/docs","guard":{"target":"share:web/docs","allowed":true,"newVolume":"store","volumeApp":"web"},"ok":true,"outcome":"applied","checks":"passed"}`
+	const fresh = `{"scope":"share","target":"web/docs","guard":{"target":"share:web/docs","allowed":true,"newVolumes":["store"],"volumeApp":"web"},"ok":true,"outcome":"applied","checks":"passed"}`
 	const preview = `{"scope":"app","target":"web","guard":{"target":"web","allowed":true},"preflight":"passed","refusals":[],"changes":[]}`
 	many := url.Values{"intent": {"fresh"}, "scope": {"share:web/docs"}, "new-volume": {"store", "index"}}
-	both := strings.Replace(fresh, `"newVolume":"store"`, `"newVolumes":["store","index"]`, 1)
+	both := strings.Replace(fresh, `"newVolumes":["store"]`, `"newVolumes":["store","index"]`, 1)
 	const zonePreview = `{"scope":"zone","target":"web","guard":{"target":"zone:web","allowed":true},"preflight":"passed","refusals":[],"changes":[]}`
 	for _, tc := range []struct {
 		path  string

@@ -2,16 +2,13 @@ package service
 
 import (
 	"context"
-	"io"
 	"log"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/Sheraff/hive/internal/diff"
 	"github.com/Sheraff/hive/internal/execute"
-	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/plan"
 	"github.com/Sheraff/hive/internal/state"
 )
@@ -57,20 +54,4 @@ func Main(settingsPath, resolvConf string) int {
 	}
 	logger.Print("hive's service stops: systemd asked it to")
 	return 0
-}
-
-// Checks is "hive check" for a command that acts on the machine itself,
-// without the service: "sudo hive apply" on a machine where the service is
-// not set up yet. It needs root.
-func Checks(settingsPath string) func(fresh []string, compared *diff.Result) (look.Report, error) {
-	return func(fresh []string, compared *diff.Result) (look.Report, error) {
-		server := &Server{
-			SettingsPath: settingsPath,
-			State:        state.Real{},
-			Machine:      Real{},
-			Log:          log.New(io.Discard, "", 0),
-			Now:          time.Now,
-		}
-		return server.runChecks(context.Background(), fresh, compared)
-	}
 }

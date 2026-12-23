@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -19,7 +20,7 @@ import (
 
 func TestStatusZoneSelection(t *testing.T) {
 	w := start(t)
-	for _, query := range []string{"zone=", "zone=bad/name", "zone=shared&app=demo-clock", "zone=shared&zone=sso", "app=", "app=sso&app=worker"} {
+	for _, query := range []string{"zone=", "zone=bad/name", "zone=shared&app=demo-clock", "zone=shared&zone=sso", "app=", "app=sso&app=worker", "details=1", "app=sso&details=1", "zone=shared&details=1&watch=1", "zone=shared&details=1&details=1", "zone=shared&details=0"} {
 		w.dial().send(get(wire.Status + "?" + query)).head(400)
 	}
 	if out, diag, code := w.hive("status", "--zone", "absent"); code != 1 || out != "" || !strings.Contains(diag, "no zone absent") {
@@ -27,6 +28,7 @@ func TestStatusZoneSelection(t *testing.T) {
 	}
 	w.caller.Store(sharedID)
 	w.dial().send(get(wire.Status + "?zone=shared")).head(403)
+	w.dial().send(get(wire.Status + "?zone=shared&details=1")).head(403)
 	w.caller.Store(ownerID)
 	if ran := w.zones.commands(); len(ran) != 0 {
 		t.Fatal("entered zones on refused requests", ran)
@@ -113,5 +115,36 @@ func TestWaitZone(t *testing.T) {
 		got.Apps[1].App != "worker" || got.Apps[1].State != "stopped" || got.Apps[1].Problem == "" ||
 		!strings.Contains(out, "hive status --zone sso") || strings.Contains(out, "demo-clock") {
 		t.Fatal(code, out, diag)
+	}
+}
+
+// A zone diagnosis takes one inventory and one systemd/Podman sample,
+// followed by an inspection of each immutable pair of IDs in that sample.
+func TestDiagnosisSamplesZoneOnce(t *testing.T) {
+	w := start(t)
+	reads := countQuadletReads(w)
+	var picture look.Status
+	q := url.Values{"zone": {"shared"}, "details": {"1"}}
+	if err := client.New(w.socket).JSON(t.Context(), "GET", wire.Status, q, &picture); err != nil {
+		t.Fatal(err)
+	}
+	if len(picture.Zones) != 1 || picture.Zone != "shared" || len(picture.Zones[0].Apps) != 2 {
+		t.Fatal(picture)
+	}
+	for _, app := range picture.Zones[0].Apps {
+		if app.Detail == nil || !app.Detail.ProxyChecked || len(app.Detail.Recent) != 0 || len(app.Detail.Secrets) != 0 || len(app.Detail.Volumes) != 0 || app.CPUPercent != nil {
+			t.Errorf("unexpected diagnostic detail for %s: %+v", app.Name, app.Detail)
+		}
+	}
+	want := map[string]int{"2000/demo-clock.container": 1, "2000/demo-graph.container": 1}
+	if got := reads.take(); !maps.Equal(got, want) {
+		t.Fatalf("quadlet reads %v, want %v", got, want)
+	}
+	cmds := []string{"2000: hive-status none demo-clock.service demo-graph.service"}
+	for _, name := range []string{"demo-clock", "demo-graph"} {
+		cmds = append(cmds, "2000: hive-detail "+name+" "+id(name)+" "+id("image of "+name))
+	}
+	if got := w.zones.commands(); !slices.Equal(got, cmds) {
+		t.Fatalf("calls %v, want %v", got, cmds)
 	}
 }

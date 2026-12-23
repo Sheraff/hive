@@ -50,8 +50,8 @@ func TestEveryZoneIsUpdated(t *testing.T) {
 	w.caller.Store(rootID)
 	w.zones.set("demo-clock", stopped_)
 	out, diag, code := w.hive("release", "update", "--all", "--json")
-	var result operationResult
-	if code != 1 || json.Unmarshal([]byte(out), &result) != nil || result.OK || len(result.Zones) != 2 {
+	var result look.OperationResult
+	if code != 1 || json.Unmarshal([]byte(out), &result) != nil || result.OK == nil || *result.OK || len(result.Zones) != 2 {
 		t.Fatalf("%d: %s %s", code, out, diag)
 	}
 	got := map[string]string{}

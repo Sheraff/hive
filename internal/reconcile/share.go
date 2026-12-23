@@ -11,7 +11,7 @@ import (
 // A share scope names one read-only view. It permits creating the
 // mount and installing its consumer, never replacing an existing mount,
 // altering permissions, removing files, or changing the proxy.
-func checkShareScope(d *plan.Desired, changes []diff.Change, scope, app, folder string) (*guard, error) {
+func checkShareScope(d *plan.Desired, changes []diff.Change, scope, app, folder string) (*Guard, error) {
 	for i := range d.Zones {
 		z := &d.Zones[i]
 		for j := range z.Apps {
@@ -23,7 +23,7 @@ func checkShareScope(d *plan.Desired, changes []diff.Change, scope, app, folder 
 			if f == nil || !f.ReadOnly || !f.Used {
 				return nil, fmt.Errorf("%s needs a declared read-only view mounted by %s. Check hive storage --app %s", scope, app, app)
 			}
-			g := &guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
+			g := &Guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
 			unit, view, mount := false, false, false
 			for _, ch := range changes {
 				if ch.Zone != z {

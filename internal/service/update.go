@@ -84,7 +84,7 @@ func (s *Server) signal(w http.ResponseWriter, r *http.Request, name string) {
 		}
 	}
 	if r.URL.Path == wire.SignalResult {
-		out.result = &operationResult{App: name, Outcome: contact.Outcome}
+		out.result = &look.OperationResult{App: name, Outcome: contact.Outcome}
 	} else if contact.Outcome == "busy" {
 		fmt.Fprintln(out.Err(), busy)
 	} else {
@@ -185,7 +185,7 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 	if selected != "" {
 		scope, label = "zone", "Zone "+selected
 	}
-	summary := operationResult{Action: "update", Intent: "automatic_check", Scope: scope, Zone: selected, Outcome: "completed", Zones: []zoneResult{}}
+	summary := look.OperationResult{Action: "update", Intent: "automatic_check", Scope: scope, Zone: selected, Zones: []look.ZoneResult{}}
 	if r.URL.Path == wire.UpdateAllResult || r.URL.Path == wire.UpdateZoneResult {
 		out.result = &summary
 	} else {
@@ -217,12 +217,10 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 		})
 	}
 	zones.Wait()
-	exit := 0
 	for i, rs := range results {
 		z := &targets[i]
-		zr := zoneResult{Zone: z.Name, Outcome: "completed", Apps: []appResult{}}
+		zr := look.ZoneResult{Zone: z.Name, Apps: []look.AppResult{}}
 		if len(rs) == 0 {
-			zr.Outcome = "skipped"
 			switch {
 			case !m.created[z.Name]:
 				zr.Reason = "The zone account does not exist yet."
@@ -234,23 +232,22 @@ func (s *Server) updateZones(w http.ResponseWriter, r *http.Request, selected st
 			}
 		}
 		for j, res := range rs {
-			a := automaticResult(z.Apps[j].Name, res)
-			zr.Apps = append(zr.Apps, a)
-			if a.Outcome == recovery.Failed || a.Outcome == recovery.Restored {
-				zr.Outcome, exit = "failed", 1
-			}
+			zr.Apps = append(zr.Apps, automaticResult(z.Apps[j].Name, res))
 		}
 		if err := cleanup[i]; err != nil {
-			zr.Error, zr.Outcome, exit = err.Error(), "failed", 1
+			zr.Error = err.Error()
 			zr.Next = []look.Suggestion{{Purpose: "Check free space on the host's filesystems.", Command: "df -h"}}
 		}
+		zr.Outcome = zr.UpdateOutcome()
 		summary.Zones = append(summary.Zones, zr)
 	}
-	if exit != 0 {
-		summary.Outcome = "failed"
+	summary.Outcome = summary.UpdateOutcome()
+	exit := 0
+	if summary.Outcome != "completed" {
+		exit = 1
 	}
 	if out.result == nil {
-		summary.printUpdates(out.Out(), out.Err(), label)
+		summary.PrintUpdates(out.Out(), out.Err(), label)
 	}
 	out.Exit(exit)
 }
@@ -393,20 +390,10 @@ func (s *Server) stays(ctx context.Context, app *plan.App, first look.App, again
 	return second, max(second.Restarts-first.Restarts, 0), within
 }
 
-// times and seconds write a count and a short time for a sentence.
+// times writes a count for a sentence.
 func times(n int) string {
 	if n == 1 {
 		return "once"
 	}
 	return fmt.Sprintf("%d times", n)
-}
-
-func seconds(d time.Duration) string {
-	if d == time.Second {
-		return "second"
-	}
-	if d%time.Second != 0 {
-		return d.String()
-	}
-	return fmt.Sprintf("%d seconds", int(d.Seconds()))
 }

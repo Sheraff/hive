@@ -40,7 +40,7 @@ or omit both for the whole host. A zone name can equal an app name.
 | `hive history --app APP` or `--zone ZONE` | Recorded deployments | `app` or `zone`, `entries[].outcome`, `entries[].attemptedDigest`, `entries[].verifiedDigest` |
 | `hive wait --app APP --revision SHA` | Live observations until the requested build passes its checks or times out | `matched`, `revision`, `imageDigest`, `verifiedDigest`, `health` |
 | `hive diagnose --app APP` | App state, file comparisons, optional local HTTPS request | `ok`, `state`, `health`, `quadlet`, `checks[]`, `route.status` |
-| `hive diagnose --zone ZONE` | Individual observations without HTTPS | `zone`, `apps[].ok`, `apps[].checks[]` |
+| `hive diagnose --zone ZONE` | One zone sample with per-app inspections, no HTTPS | `zone`, `apps[].ok`, `apps[].checks[]` |
 | `hive wait --zone ZONE` | Readiness of all declared members in one sample | `zone`, `matched`, `apps[].matched`, `apps[].problem` |
 | `hive check` | Host, zones, workloads and routes | `ok`, `checks[]` |
 | `hive check --failures` | Same checks and exit status, only failed rows | `total`, `failed`, `checks[].part`, `checks[].problem` |
@@ -57,9 +57,8 @@ hive new --app notes --zone shared --image registry.example/team/notes:main \
 
 A successful preview returns `outcome: preview`. Review the contents and notes before repeating without `--dry-run`. The write recomputes assignments while holding the editor lock. Check the returned `outcome: written` and review the actual files relative to `config`. If a write loses its reply, inspect the folder before retrying. Neither command starts an app. A null `hostPort` means no host publication. `privateGuard` records a generated `import private`. It cannot verify ingress. A draft cannot establish whether the port is live or data already exists.
 
-Read the ordered `volumes` array for all named mounts. The older
-`volumeName` field holds the name for a single mount and an empty string
-for zero or multiple mounts.
+Read the ordered `volumes` array for named mounts. Each entry has a
+`name` and `target`. An app without mounts returns an empty array.
 [Multiple mounts and environment settings](storage.md#mount-several-volumes)
 are visible in the preview. Keep secrets out of `--env`.
 
@@ -272,8 +271,8 @@ The second command is a real apply. Use it only after review. The first command 
 
 The top-level `scope` is `app`, `share`, `zone` or `all`. The `target` is
 the app name, `APP/NAME` or zone name, and is omitted for `all`.
-On a lost reply, `requestedRefresh`, `requestedNewVolume` or
-`requestedNewVolumes` can describe options the client sent. Only a response
+On a lost reply, `requestedRefresh` and `requestedNewVolumes` describe
+the options sent when present. Only a response
 from the service can confirm which checks ran. A refusal with
 `code: outside_target` means the plan included other actions. Resolve those
 separately and repeat the same guarded preview.
@@ -284,8 +283,8 @@ For a first deployment into an existing zone, add
 `--require-new-volume notes-data` to both scoped commands if the data
 must be fresh. The service repeats the [volume check](storage.md#require-an-unused-name-on-first-deploy)
 after native validation. Repeat the flag for each name that must be fresh.
-The guard echoes a single name as `newVolume` or multiple names in order
-as `newVolumes`. Look for a successful result as well as the expected guard.
+The guard echoes every requested name in order in `guard.newVolumes`,
+including a single name. Check the result and the exact list together.
 A successful check records an observation and does not reserve the names.
 
 For one new read-only mount use [`--share reader/library`](storage.md#what-changes-in-the-draft)

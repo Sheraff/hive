@@ -105,9 +105,8 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 			}
 			switch kind {
 			case wire.FrameStdin:
-				if _, err := stdinWrite.Write(payload); err != nil {
-					// The command reads no more; what follows is dropped.
-				}
+				// Keep handling resizes and disconnects after the command closes stdin.
+				_, _ = stdinWrite.Write(payload)
 			case wire.FrameStdinEnd:
 				stdinWrite.Close()
 			case wire.FrameResize:

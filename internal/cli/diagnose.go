@@ -127,31 +127,18 @@ func diagnoseZone(env Env, o options) int {
 	return exitDone
 }
 
-// The zone sample names the apps. Each later app sample includes its own
-// container inspection and proxy comparison. Recheck membership before
-// using any detail because the app may have moved between samples.
 func inspectZone(c *client.Client, selected string) ([]diagnosis, error) {
 	if c == nil {
 		return nil, fmt.Errorf("Missing service socket. Check hive.socket or see hive setup --help.")
 	}
-	sample := func(scope, target string) (look.Status, error) {
-		q := url.Values{"stats": {"0"}, scope: {target}}
-		if scope == "app" {
-			q.Set("recent", "0")
-		}
-		var data json.RawMessage
-		if err := c.JSON(context.Background(), "GET", wire.Status, q, &data); err != nil {
-			return look.Status{}, err
-		}
-		p, ok := readStatus(data, q.Get("app"), q.Get("zone"))
-		if !ok {
-			return look.Status{}, fmt.Errorf("Hive could not verify the apps in zone %s. Check hive version --service.", selected)
-		}
-		return p, nil
-	}
-	p, err := sample("zone", selected)
-	if err != nil {
+	q := url.Values{"zone": {selected}, "details": {"1"}}
+	var data json.RawMessage
+	if err := c.JSON(context.Background(), "GET", wire.Status, q, &data); err != nil {
 		return nil, err
+	}
+	p, ok := readStatus(data, q)
+	if !ok {
+		return nil, fmt.Errorf("Hive could not verify the apps in zone %s. Check hive version --service.", selected)
 	}
 	z := p.Zones[0]
 	if len(z.Apps) == 0 {
@@ -159,15 +146,8 @@ func inspectZone(c *client.Client, selected string) ([]diagnosis, error) {
 	}
 	apps := make([]diagnosis, 0, len(z.Apps))
 	for _, a := range z.Apps {
-		d := diagnosis{App: a.Name, Zone: selected, Action: "diagnose", RouteState: "skipped"}
-		d.Time = time.Now()
-		detail, err := sample("app", a.Name)
-		if err != nil || detail.Zones[0].Name != selected {
-			d.Add("status", "Hive can inspect "+a.Name+" in "+selected, "Could not confirm the app in this zone. It may have moved or been removed.")
-			d.suggest(suggestion{"Check the current apps in this zone.", "hive status --zone " + selected})
-		} else {
-			d.inspect(detail, nil)
-		}
+		d := diagnosis{App: a.Name, Action: "diagnose", RouteState: "skipped"}
+		d.inspectApp(p, z, a, nil)
 		d.finish()
 		apps = append(apps, d)
 	}
@@ -180,7 +160,10 @@ func (d *diagnosis) inspect(p look.Status, get func(host, path string, private b
 		return
 	}
 	z := p.Zones[0]
-	a := z.Apps[0]
+	d.inspectApp(p, z, z.Apps[0], get)
+}
+
+func (d *diagnosis) inspectApp(p look.Status, z look.Zone, a look.App, get func(host, path string, private bool) (int, string)) {
 	d.Time, d.Zone, d.Quadlet = p.Time, z.Name, a.Quadlet
 	d.State, d.Health, d.Restarts = a.State, a.Health, a.Restarts
 	d.latestCheckFailed = a.LatestCheckFailed()

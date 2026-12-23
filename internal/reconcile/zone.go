@@ -10,7 +10,7 @@ import (
 // A zone owns its account, manager, declared apps and their resources.
 // Check the objects in the plan: a zone can be called "proxy" and a
 // Caddy site belongs to an app, even though its file has no Zone.
-func checkZoneScope(d *plan.Desired, changes []diff.Change, scope, name string) (*guard, error) {
+func checkZoneScope(d *plan.Desired, changes []diff.Change, scope, name string) (*Guard, error) {
 	var z *plan.Zone
 	for i := range d.Zones {
 		if d.Zones[i].Name == name {
@@ -73,7 +73,7 @@ func checkZoneScope(d *plan.Desired, changes []diff.Change, scope, name string) 
 		}
 	}
 
-	g := &guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
+	g := &Guard{Target: scope, Allowed: true, Effects: make([]string, len(changes))}
 	// A reload needs a preceding installation it can be attributed to.
 	var proxyChanged, quadletChanged, systemChanged bool
 	for i, ch := range changes {

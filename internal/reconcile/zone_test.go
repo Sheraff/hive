@@ -29,9 +29,13 @@ func TestZoneApply(t *testing.T) {
 			"hive.conf": "owner = sam\nconfig = " + testkit.Config(t, files) + "\ndns = 192.0.2.53\nmemory = 4G\n",
 		})
 		var out, diag bytes.Buffer
-		env := Env{Root: true, SettingsPath: settings + "/hive.conf", State: fake, Machine: machine, Stdout: &out, Stderr: &diag}
+		env := Env{SettingsPath: settings + "/hive.conf", State: fake, Machine: machine, Stdout: &out, Stderr: &diag}
 		before := len(machine.Done)
-		code := Apply(env, Request{Scope: scope, DryRun: dry, JSON: true})
+		op := Apply
+		if dry {
+			op = Preview
+		}
+		code := op(env, Request{Scope: scope, JSON: true})
 		if code != want || !json.Valid(out.Bytes()) || statetest.Shown(out.String()+diag.String()) != "" {
 			t.Fatalf("exit %d, want %d\n%s%s", code, want, &out, &diag)
 		}

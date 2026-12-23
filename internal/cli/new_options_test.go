@@ -39,17 +39,16 @@ func TestNewAudiobookshelf(t *testing.T) {
 		t.Fatal("preview wrote the draft", err)
 	}
 	type result struct {
-		VolumeName string
-		Volumes    []config.DraftVolume
-		Files      []draftFile
-		Next       []suggestion
+		Volumes []config.DraftVolume
+		Files   []draftFile
+		Next    []suggestion
 	}
 	run := func(extra ...string) result {
 		t.Helper()
 		out, diag, code := runEnv(t, Env{}, append(args, extra...)...)
 		var got result
 		if code != exitDone || diag != "" || json.Unmarshal([]byte(out), &got) != nil ||
-			got.VolumeName != "" || !slices.Equal(got.Volumes, want) || len(got.Files) != 2 {
+			!slices.Equal(got.Volumes, want) || len(got.Files) != 2 {
 			t.Fatal(code, out, diag)
 		}
 		return got
@@ -112,11 +111,10 @@ func TestNewVolumeOptions(t *testing.T) {
 	} {
 		out, diag, code := runEnv(t, Env{}, append(append(args, volume...), "--dry-run", "--json")...)
 		var got struct {
-			VolumeName string
-			Volumes    []config.DraftVolume
+			Volumes []config.DraftVolume
 		}
-		if code != exitDone || diag != "" || json.Unmarshal([]byte(out), &got) != nil || got.VolumeName != "cache" ||
-			!slices.Equal(got.Volumes, []config.DraftVolume{{Name: "cache", Target: "/.cache"}}) || strings.Contains(out, "previous name") {
+		if code != exitDone || diag != "" || json.Unmarshal([]byte(out), &got) != nil ||
+			!slices.Equal(got.Volumes, []config.DraftVolume{{Name: "cache", Target: "/.cache"}}) {
 			t.Fatal(code, out, diag)
 		}
 	}

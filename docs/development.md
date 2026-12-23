@@ -146,6 +146,9 @@ Lower both limits together on a smaller host, or omit both to use the defaults b
 
 ```sh
 HIVE_VM_MACHINES=2 go test -tags vm -parallel 2 -count=1 -v -timeout 90m ./test/vm
+
+# For a specific upgrade, supply the existing Hive executable.
+export HIVE_TEST_PREVIOUS=/path/to/previous/hive
 test/recovery/run.sh
 test/recovery/run.sh postgres
 test/recovery/guarded.sh
@@ -153,7 +156,7 @@ test/recovery/guarded.sh
 
 Match `-parallel` to `HIVE_VM_MACHINES` so Go excludes the wait for a slot from each test's duration. Otherwise that wait can add minutes to a short test. The verbose `VM` line separates time queued at both limits from time running, including startup and cleanup. Both limits apply per invocation. Concurrent runs compete for the same host resources.
 
-Allow roughly half an hour for the regular VM suite with two concurrent guests on the test host. Use a longer timeout on a slower machine. Regular runs skip the opt-in load, release and previous-binary drills. Use the workload commands below for the first two. The [recovery drill](../test/recovery/README.md) covers upgrade, downgrade, replacement and reboot. For the last three commands use a full clone or supply a compatible baseline via `HIVE_TEST_PREVIOUS`. Each [example](../examples/) has its own instructions. Keep real data and credentials out of every guest.
+Allow roughly half an hour for the regular VM suite with two concurrent guests on the test host. Use a longer timeout on a slower machine. Regular runs skip the opt-in load, release and previous-binary drills. Use the workload commands below for the first two. The [recovery drill](../test/recovery/README.md) covers upgrade, downgrade, replacement and reboot. Each [example](../examples/) has its own instructions. Keep real data and credentials out of every guest.
 
 ## Before release
 

@@ -319,9 +319,6 @@ func newCommand(env Env, o options, _ []string) int {
 		for _, v := range volumes {
 			preview.NewVolumes = append(preview.NewVolumes, v.Name)
 		}
-		if len(volumes) == 1 && opt.volumes[0].Name == "" && strings.HasPrefix(opt.volumes[0].Target, "/") && volumes[0].Name != name+"-data" {
-			note("--volume %s now defaults to %s. Use --volume-name %s-data to keep the previous name.", volumes[0].Target, volumes[0].Name, name)
-		}
 		note("Podman reuses %s if already present in zone %s. Check hive storage --live on the target.", strings.Join(preview.NewVolumes, ", "), opt.zone)
 		if !newZone && !createNetwork {
 			note("For fresh data, keep%s on both preview and apply.", preview.ScopeFlags())
@@ -379,16 +376,12 @@ func newCommand(env Env, o options, _ []string) int {
 		next = append(next, newPreview(preview, opt.zone, retained, newZone, createNetwork))
 	}
 	if o.json {
-		var volumeName string
-		if len(volumes) == 1 {
-			volumeName = volumes[0].Name
-		}
 		reply := map[string]any{
 			"outcome": outcome, "config": m.Folder, "offline": o.offline,
 			"zone": opt.zone, "app": name, "changed": !o.dryRun, "next": next,
 			"updates": opt.updates, "createsNetwork": createNetwork,
 			"host": opt.host, "privateGuard": opt.private, "hostPort": hostPort,
-			"portsProvisional": o.offline, "volumeName": volumeName, "volumes": volumes,
+			"portsProvisional": o.offline, "volumes": volumes,
 			"files": files, "notes": notes,
 		}
 		if opt.localImage != "" {

@@ -1,57 +1,18 @@
 package service
 
 import (
-	"fmt"
-	"io"
 	"strings"
 
 	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/recovery"
 )
 
-// A receiver gets only the named app and its outcome. Zone summaries
-// are restricted to the owner.
-type operationResult struct {
-	OK      bool              `json:"ok"`
-	Outcome string            `json:"outcome"`
-	Action  string            `json:"action,omitempty"`
-	Scope   string            `json:"scope,omitempty"`
-	Intent  string            `json:"intent,omitempty"`
-	App     string            `json:"app,omitempty"`
-	Zone    string            `json:"zone,omitempty"`
-	State   string            `json:"state,omitempty"`
-	Health  string            `json:"health,omitempty"`
-	Error   string            `json:"error,omitempty"`
-	Next    []look.Suggestion `json:"next,omitempty"`
-	Apps    []appResult       `json:"apps,omitempty"`
-	Zones   []zoneResult      `json:"zones,omitzero"`
-}
-
-type zoneResult struct {
-	Zone    string            `json:"zone"`
-	Outcome string            `json:"outcome"`
-	Reason  string            `json:"reason,omitempty"`
-	Error   string            `json:"error,omitempty"`
-	Apps    []appResult       `json:"apps"`
-	Next    []look.Suggestion `json:"next,omitempty"`
-}
-
-type appResult struct {
-	App     string            `json:"app"`
-	Outcome string            `json:"outcome"`
-	Message string            `json:"message,omitempty"`
-	Error   string            `json:"error,omitempty"`
-	State   string            `json:"state,omitempty"`
-	Health  string            `json:"health,omitempty"`
-	Next    []look.Suggestion `json:"next,omitempty"`
-}
-
 // Keep owner explanations separate from the intentionally terse replies
 // consumed by signal receivers. Only a failed check or an automatic
 // fallback fails the command. A skipped app is expected.
-func automaticResult(app string, res updateResult) appResult {
+func automaticResult(app string, res updateResult) look.AppResult {
 	r := res.release
-	a := appResult{App: app, Outcome: r.Outcome, State: res.seen.State, Health: res.seen.Health, Error: r.Error}
+	a := look.AppResult{App: app, Outcome: r.Outcome, State: res.seen.State, Health: res.seen.Health, Error: r.Error}
 	if res.err != nil {
 		a.Outcome, a.Error = recovery.Failed, res.err.Error()
 	}
@@ -82,70 +43,4 @@ func automaticResult(app string, res updateResult) appResult {
 		}
 	}
 	return a
-}
-
-func (r operationResult) printUpdates(stdout, stderr io.Writer, label string) {
-	if len(r.Zones) == 0 {
-		look.HeadlineAs(stdout, "COMPLETED", "HOST", "No zones declared.", "SKIPPED")
-		return
-	}
-	var updated, current, skipped, restored, failed, zonesSkipped, cleanupFailed int
-	for _, z := range r.Zones {
-		for _, a := range z.Apps {
-			writer, headline, detail := stdout, "SKIPPED", a.Message
-			switch a.Outcome {
-			case recovery.Promoted:
-				updated++
-				headline = "UPDATED"
-			case recovery.Current:
-				current++
-				headline = "CURRENT"
-			case recovery.Restored:
-				restored++
-				writer, headline = stderr, "RESTORED"
-			case recovery.Failed:
-				failed++
-				writer, headline, detail = stderr, "FAILED", a.Error
-				if len(detail) > 0 && detail[0] >= 'a' && detail[0] <= 'z' {
-					detail = strings.ToUpper(detail[:1]) + detail[1:]
-				}
-			default:
-				skipped++
-			}
-			meaning := headline
-			if a.Outcome == recovery.Restored {
-				// Restoring the previous image means this update failed.
-				meaning = "FAILED"
-			}
-			look.HeadlineAs(writer, headline, z.Zone+"/"+a.App, detail, meaning)
-			look.PrintSuggestions(writer, a.Next)
-		}
-		switch {
-		case z.Outcome == "skipped":
-			zonesSkipped++
-			look.Headline(stdout, "SKIPPED", "Zone "+z.Zone, z.Reason)
-			look.PrintSuggestions(stdout, z.Next)
-		case z.Error != "":
-			cleanupFailed++
-			look.Headline(stderr, "FAILED", "Zone "+z.Zone, "Image cleanup failed. Hive "+z.Error+".")
-			look.PrintSuggestions(stderr, z.Next)
-		}
-	}
-	text := fmt.Sprintf("Apps   %d updated, %d current, %d skipped", updated, current, skipped)
-	if restored+failed != 0 {
-		text += fmt.Sprintf(", %d restored, %d failed", restored, failed)
-	}
-	if zonesSkipped != 0 {
-		text += fmt.Sprintf(". Zones skipped   %d", zonesSkipped)
-	}
-	if cleanupFailed != 0 {
-		text += fmt.Sprintf(". Image cleanup failures   %d", cleanupFailed)
-	}
-	if r.Outcome == "failed" {
-		look.Headline(stderr, "FAILED", label, text+".")
-	} else if updated+current == 0 {
-		look.HeadlineAs(stdout, "COMPLETED", label, text+".", "SKIPPED")
-	} else {
-		look.Headline(stdout, "COMPLETED", label, text+".")
-	}
 }

@@ -143,7 +143,7 @@ func TestSelectorsReachTheService(t *testing.T) {
 		{"release update --all", wire.UpdateAll, url.Values{}},
 		{"diagnose --app web", wire.Status, url.Values{"app": {"web"}, "stats": {"0"}, "recent": {"0"}}},
 		{"wait --app web --revision 1234567", wire.Status, url.Values{"app": {"web"}, "stats": {"0"}, "recent": {"0"}, "watch": {"1"}, "interval": {"1"}}},
-		{"diagnose --zone apps", wire.Status, url.Values{"zone": {"apps"}, "stats": {"0"}}},
+		{"diagnose --zone apps", wire.Status, url.Values{"zone": {"apps"}, "details": {"1"}}},
 		{"prune --zone old --zone older", wire.Prune, url.Values{"zone": {"old", "older"}}},
 		{"shell --app web", wire.Shell, url.Values{"app": {"web"}}},
 		{"shell --app web ls --app other", wire.Shell, url.Values{"app": {"web"}, "arg": {"ls", "--app", "other"}}},

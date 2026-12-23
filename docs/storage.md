@@ -60,9 +60,8 @@ names, overlapping paths and two names for the same mount. For a shared
 host directory, use [`hive share`](#share-an-existing-owner-folder).
 
 Hive joins the app name and the last directory in the path with a dash,
-even for a single mount. Earlier versions defaulted to `APP-data`.
-To keep that name for the reader's `/config`, use
-`--volume /config --volume-name reader-data`. Existing files are unchanged.
+even for a single mount. To select a specific name, use
+`--volume /config --volume-name reader-data`.
 Names must start with a lowercase letter or digit and contain 1 to 63
 lowercase letters, digits, hyphens or underscores. If the generated name
 would be invalid, choose one explicitly, as in `--volume reader-cache:/.cache`.

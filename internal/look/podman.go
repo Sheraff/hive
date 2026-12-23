@@ -109,7 +109,6 @@ type Release struct {
 	Policy           recovery.Policy `json:"policy,omitempty"`
 	VerifiedDigest   string          `json:"verifiedDigest,omitempty"`
 	PreviousDigest   string          `json:"previousDigest,omitempty"`
-	PreviousImageID  string          `json:"previousImageId,omitempty"`
 	Rejected         []string        `json:"rejected,omitempty"`
 	Held             bool            `json:"held"`
 	Pending          bool            `json:"pending"`

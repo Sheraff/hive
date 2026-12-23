@@ -11,11 +11,8 @@ import (
 	"github.com/Sheraff/hive/internal/look"
 )
 
-// Apply compares the config with the host and, unless previewing, reconciles it.
+// Apply reconciles the configured host under the service's change gate.
 func Apply(env Env, o Request) int {
-	if o.DryRun {
-		return preview(env, o)
-	}
 	summary := applyResult{ApplyTarget: o.Target(), Outcome: "refused", Checks: "skipped"}
 	output := env.Stdout
 	if o.JSON {
@@ -49,7 +46,7 @@ type applyResult struct {
 	OK          bool              `json:"ok"`
 	Outcome     string            `json:"outcome"`
 	Config      string            `json:"config,omitempty"`
-	Guard       *guard            `json:"guard,omitempty"`
+	Guard       *Guard            `json:"guard,omitempty"`
 	Planned     int               `json:"planned"`
 	Made        int               `json:"made"`
 	Failed      int               `json:"failed"`
@@ -92,7 +89,7 @@ func failedAction(e execute.Event) applyFailure {
 	return f
 }
 
-// ApplyTarget describes what the caller allowed. guard describes what the
+// ApplyTarget describes what the caller allowed. Guard describes what the
 // planner found, so it can be absent on early refusals and full applies.
 type ApplyTarget struct {
 	Scope  string `json:"scope"`
@@ -122,13 +119,13 @@ func (t ApplyTarget) label() string {
 
 func (o Request) review(why string) look.Suggestion {
 	cmd := "hive apply" + o.ScopeFlags() + " --dry-run"
-	if o.Config != "" && o.DryRun {
+	if o.Config != "" {
 		cmd += " --config '" + strings.ReplaceAll(o.Config, "'", "'\\''") + "'"
 	}
 	return look.Suggestion{Purpose: why, Command: cmd}
 }
 
-func refused(out io.Writer, target ApplyTarget, reasons []string, guard *guard) {
+func refused(out io.Writer, target ApplyTarget, reasons []string, guard *Guard) {
 	look.Headline(out, "REFUSED", target.label(), "Nothing was changed.")
 	for _, reason := range reasons {
 		if _, ok := out.(look.Terminal); ok {
@@ -231,10 +228,7 @@ func (o Request) ScopeFlags() string {
 	return flags
 }
 
-// mayChange checks what every command that changes the machine needs: no
-// --config, and root. The config folder of such a command is the one the
-// settings file names, and no other: a folder named on the command line
-// must never be applied to the machine by mistake.
+// Only the service supplies an executor. Never apply an alternate folder.
 func mayChange(env Env, o *Request, verb string) (status int, ok bool) {
 	o.changes = true
 	if o.Config != "" {
@@ -242,12 +236,8 @@ func mayChange(env Env, o *Request, verb string) (status int, ok bool) {
 		fmt.Fprintf(env.Stderr, "%s\nSee: %s\n", look.Bad(env.Stderr, message), look.Command(env.Stderr, "hive --help"))
 		return exitUsage, false
 	}
-	if !env.Root {
-		command := verb
-		if verb == "apply" {
-			command += o.ScopeFlags()
-		}
-		fmt.Fprintf(env.Stderr, "%s Run it with sudo: %s\n", look.Bad(env.Stderr, "hive "+verb+" changes the machine and needs root."), look.Command(env.Stderr, "sudo hive "+command))
+	if env.Machine == nil {
+		fmt.Fprintln(env.Stderr, "Host changes require Hive's service.")
 		return exitRefused, false
 	}
 	return exitDone, true

@@ -120,9 +120,10 @@ func (s *Server) askFor(ctx context.Context, most time.Duration, uid int, silent
 // keeps the last measurement of each zone, so that the next look can say
 // what each app used since.
 type looker struct {
-	s        *Server
-	diagnose bool   // include installed apps outside the config
-	zoneName string // limit every sample to this zone
+	s           *Server
+	diagnose    bool   // include installed apps outside the config
+	zoneName    string // limit every sample to this zone
+	zoneDetails bool   // inspect all members of one zone for diagnosis
 	// A readiness check needs no stats calls or sampling delay.
 	unmeasured  bool
 	skipJournal bool // wait and diagnose use the inspections alone
@@ -181,7 +182,6 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 	}
 
 	answers := map[string]look.ZoneAnswers{}
-	details := map[string]*look.Detail{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for i := range zones {
@@ -191,21 +191,8 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 			if m.created[z.Name] {
 				a = l.zone(ctx, z)
 			}
-			var d *look.Detail
-			if only != nil && a.State == look.ZoneRunning {
-				var target look.Container
-				for _, c := range a.Containers {
-					if c.Name == only.Name {
-						target = c
-					}
-				}
-				d = l.detail(ctx, z, only, target)
-			}
 			mu.Lock()
 			answers[z.Name] = a
-			if d != nil {
-				details[only.Name] = d
-			}
 			mu.Unlock()
 		})
 	}
@@ -270,19 +257,33 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 	if note := sites.Note(sitesErr); note != "" {
 		status.Notes = append(status.Notes, note)
 	}
+	// One systemd and Podman sample fixes membership and container IDs.
+	// Inspect only those IDs, even if a container is replaced in the meantime.
+	if only != nil || l.zoneDetails {
+		z := &status.Zones[0]
+		for i := range z.Apps {
+			if err := ctx.Err(); err != nil {
+				return look.Status{}, err
+			}
+			app := &z.Apps[i]
+			d := &look.Detail{Recent: []look.LogLine{}}
+			if z.State == look.ZoneRunning {
+				l.inspect(ctx, z.UID, app, d)
+			}
+			if l.diagnose && m.cfg != nil && app.Quadlet != look.QuadletInstalled {
+				d.ProxyChecked = true
+				d.ProxyProblem = s.proxyProblem(m.desired.Proxy, app.Name)
+			}
+			app.Detail = d
+		}
+	}
+	// Zone diagnosis needs no mount, secret or resource inventory.
 	if only != nil {
 		status.App = only.Name
 		app := &status.Zones[0].Apps[0]
-		d := details[only.Name]
-		if d == nil {
-			d = &look.Detail{Recent: []look.LogLine{}}
-		}
+		d := app.Detail
 		if only.Source != "" {
 			d.Source = m.folder + "/" + only.Source
-			if l.diagnose {
-				d.ProxyChecked = true
-				d.ProxyProblem = s.proxyProblem(m.desired.Proxy, only.Name)
-			}
 		}
 		if app.Quadlet != look.QuadletDesired {
 			d.Installed = only.Container.Path
@@ -302,7 +303,6 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 		if memory, _, err := s.Machine.Memory(zones[0].UID); err == nil {
 			d.ZoneMemory, _ = strconv.ParseInt(memory, 10, 64)
 		}
-		app.Detail = d
 		if l.diagnose {
 			status.Next, status.Explore = status.Suggestions()
 		}
@@ -386,21 +386,23 @@ func readUnits(text string, names []string, failed bool) (units map[string]look.
 	return units, !failed || absent
 }
 
-// detail asks a zone for the extra facts shown by "hive status --app APP".
-// What cannot be read is left out.
-func (l *looker) detail(ctx context.Context, z *plan.Zone, app *plan.App, target look.Container) *look.Detail {
-	d := &look.Detail{Recent: []look.LogLine{}, InspectedState: look.Unknown}
-	if l.skipJournal && target.ID == "" && target.ImageID == "" {
-		return d
+func (l *looker) inspect(ctx context.Context, uid int, app *look.App, d *look.Detail) {
+	d.InspectedState = look.Unknown
+	var containerID string
+	if app.Container != nil {
+		containerID = app.Container.ID
 	}
-	cmd := detailCommand(app.Name, target.ID, target.ImageID, !l.skipJournal)
-	out, _, _, err := l.s.ask(ctx, z.UID, true, cmd...)
+	if l.skipJournal && containerID == "" && app.ImageID == "" {
+		return
+	}
+	cmd := detailCommand(app.Name, containerID, app.ImageID, !l.skipJournal)
+	out, _, _, err := l.s.ask(ctx, uid, true, cmd...)
 	if err != nil {
-		return d
+		return
 	}
 	parts := strings.Split(out, separator+"\n")
 	if len(parts) != 3 {
-		return d
+		return
 	}
 	look.ParseInspect(parts[0], d)
 	look.ParseImage(parts[1], d)
@@ -412,7 +414,6 @@ func (l *looker) detail(ctx context.Context, z *plan.Zone, app *plan.App, target
 			d.Recent = append(d.Recent, entry)
 		}
 	}
-	return d
 }
 
 // status answers GET /v1/status.
@@ -424,7 +425,13 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Status accepts at most one app or zone name.")
 		return
 	}
-	l := &looker{s: s, diagnose: true, zoneName: selected, unmeasured: q.Get("stats") == "0", skipJournal: q.Get("recent") == "0"}
+	details := q.Has("details")
+	if details && (selected == "" || len(q["details"]) != 1 || q.Get("details") != "1" || q.Has("watch")) {
+		fail(w, http.StatusBadRequest, "Details require one zone and a single observation.")
+		return
+	}
+	l := &looker{s: s, diagnose: true, zoneName: selected, zoneDetails: details,
+		unmeasured: details || q.Get("stats") == "0", skipJournal: details || q.Get("recent") == "0"}
 	first, err := l.look(r.Context(), app)
 	if err != nil {
 		answer(w, err)

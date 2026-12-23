@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Sheraff/hive/internal/client"
+	"github.com/Sheraff/hive/internal/look"
 	"github.com/Sheraff/hive/internal/wire"
 )
 
@@ -72,8 +73,8 @@ func TestZoneUpdateOnlyChecksSelectedZone(t *testing.T) {
 	w := releaseWorld(t)
 	w.zones.set("demo-graph", stopped_)
 	out, diag, code := w.hive("release", "update", "--zone=shared", "--json")
-	var result operationResult
-	if code != 1 || !strings.Contains(diag+out, "demo-graph") || json.Unmarshal([]byte(out), &result) != nil || result.OK || result.Zone != "shared" || len(result.Zones) != 1 || result.Zones[0].Outcome != "failed" || len(result.Zones[0].Apps) != 2 {
+	var result look.OperationResult
+	if code != 1 || !strings.Contains(diag+out, "demo-graph") || json.Unmarshal([]byte(out), &result) != nil || result.OK == nil || *result.OK || result.Zone != "shared" || len(result.Zones) != 1 || result.Zones[0].Outcome != "failed" || len(result.Zones[0].Apps) != 2 {
 		t.Fatalf("%d: %s %s", code, out, diag)
 	}
 	out, diag, code = w.hive("release", "update", "--zone", "missing")

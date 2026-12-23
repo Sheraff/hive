@@ -115,8 +115,9 @@ Check the running or stopped app, its health and whether installed files
 match your configuration. Hive makes no request to the app unless you
 supply --path. A failed check exits with 1.
 
-With --zone, inspect each app in turn, including installed apps missing
-from the configuration. To test a route, select one app with --app.
+With --zone, inspect all apps from one zone sample, including installed
+apps missing from the configuration. To test a route, select one app
+with --app.
 
 Test a safe GET path through local Caddy over HTTPS.
   hive diagnose --app APP --path /ready
@@ -313,7 +314,6 @@ do its job. A file or directory on a volume can survive a failed start.
 
 Repeat --volume for each directory. The default name uses the last part
 of the path, so /data gets APP-data and /var/cache gets APP-cache.
-To keep the previous default for any path, add --volume-name APP-data.
 With several mounts, put each --volume-name after the path it names.
 These forms are equivalent.
 
@@ -381,6 +381,7 @@ hive apply --app APP --refresh [--dry-run] [--json]
 Preview or install the configured files on this host. Choose one target
 even for a preview. Hive checks the entire plan each time. Changes outside
 the target block the request. With --all, unrelated changes can run too.
+A real apply, --refresh and --require-new-volume need the Hive service.
 
   --app APP         Install one app's unit or site and start or restart it
   --share APP/NAME  Add one read-only view and its app, without site changes
@@ -491,10 +492,10 @@ Verify that the service runs the installed build.
 
 const helpPrune = `hive prune [--zone ZONE]...
 
-Permanently delete zones whose folders are gone from the configured
-checkout. This deletes their accounts, homes, containers, images, named
-volumes and release records. Applying the configuration leaves these
-zones running.
+Ask the Hive service to permanently delete zones whose folders are gone
+from the configured checkout. This deletes their accounts, homes,
+containers, images, named volumes and release records. Applying the
+configuration leaves these zones running.
 
   hive prune        Type each zone name to delete it or press Enter to keep it
   --zone ZONE       Delete without prompting. Repeat --zone for each zone.

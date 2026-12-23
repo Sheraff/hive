@@ -1674,31 +1674,139 @@ func TestPrune(t *testing.T) {
 	if status != 0 || errOut != "" || out != "Nothing to delete: every zone on this machine has its folder in <config>/zones.\n" {
 		t.Errorf("status %d, stderr %q, stdout %q", status, errOut, out)
 	}
-	// A zone whose folder is gone.
-	old := state.User{Name: "hive-old", UID: 2005, GID: 2005, Home: "/var/lib/hive/zones/old", Shell: "/usr/sbin/nologin"}
-	w.state.UserList = append(w.state.UserList, old)
+}
 
-	// The question is asked by the command, where the terminal is.
-	out, _, status = w.hiveWith("\n", "prune")
-	if status != 0 || !strings.Contains(out, "hive-old (ID 2005) has no folder zones/old any more.") || !strings.Contains(out, "old was kept.") {
-		t.Errorf("kept: status %d, stdout:\n%s", status, out)
+func TestPruneBatch(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		stdin   string
+		fail    string // the user whose deletion fails
+		status  int
+		deleted []string
+		out     []string // parts of stdout
+		errOut  []string // parts of stderr
+	}{
+		{
+			name:    "a named zone is deleted without a question",
+			args:    []string{"prune", "--zone", "old"},
+			deleted: []string{"hive-old"},
+			out:     []string{"Deleted the zone old: the user hive-old (ID 2005), its containers, its settings and /var/lib/hive/zones/old.\n"},
+		},
+		{
+			name:    "several zones can be named",
+			args:    []string{"prune", "--zone", "old", "--zone", "older"},
+			deleted: []string{"hive-old", "hive-older"},
+		},
+		{
+			name:   "a repeated zone triggers no deletions",
+			args:   []string{"prune", "--zone", "old", "--zone", "older", "--zone", "old"},
+			status: 2,
+			errOut: []string{`Zone "old" was given twice`},
+		},
+		{
+			name:   "a zone that has its folder is never deleted",
+			args:   []string{"prune", "--zone", "old", "--zone", "shared"},
+			status: 1,
+			errOut: []string{"hive prune refuses, for 1 reason:", "The zone shared has its folder, <config>/zones/shared. Only removed zones can be pruned. Review hive storage --live and backups before removing a zone.", "Nothing was deleted."},
+		},
+		{
+			name:   "a name that is no zone",
+			args:   []string{"prune", "--zone", "nothing"},
+			status: 1,
+			errOut: []string{"There is no zone nothing: no user hive-nothing with an ID from 2000 to 2999.", "Nothing was deleted."},
+		},
+		{
+			name:   "a user that hive did not make cannot be named",
+			args:   []string{"prune", "--zone", "someone"},
+			status: 1,
+			errOut: []string{"There is no zone someone"},
+		},
+		{
+			name:   "a word that cannot be a zone",
+			args:   []string{"prune", "--zone", "../etc"},
+			status: 2,
+			errOut: []string{`Invalid --zone name "../etc"`},
+		},
+		{
+			name:    "without a name, each zone is asked about, lowest ID first",
+			args:    []string{"prune"},
+			stdin:   "older\n\n",
+			deleted: []string{"hive-older"},
+			out: []string{
+				"hive-older (ID 2003) has no folder zones/older any more.\nDeleting it deletes its containers, images and volumes, and its home, /var/lib/hive/zones/older. This cannot be undone.\nType the zone's name to delete it, or nothing to keep it: ",
+				"hive-old (ID 2005) has no folder zones/old any more.",
+				"old was kept.\n",
+				"Deleted the zone older: ",
+			},
+		},
+		{
+			name:  "only the zone's own name deletes it",
+			args:  []string{"prune"},
+			stdin: "yes\nolder\n",
+			out:   []string{"older was kept.\n", "old was kept.\n"},
+		},
+		{
+			name: "no answer keeps the zone, and says how to delete it from a script",
+			args: []string{"prune"},
+			out:  []string{"No answer: older was kept. Review backups before running hive prune again.\n", "No answer: old was kept."},
+		},
+		{
+			name:    "a deletion that fails is said, and the others go on",
+			args:    []string{"prune", "--zone", "older", "--zone", "old"},
+			fail:    "hive-older",
+			status:  1,
+			deleted: []string{"hive-old"},
+			errOut:  []string{"FAILED: the zone older was not deleted, or not all of it: userdel said no\nLook at what is left of hive-older, then run \"hive prune --zone older\" again.\n"},
+		},
 	}
-	if len(w.changer.Deleted) != 0 {
-		t.Fatalf("deleted %q without the name being typed", w.changer.Deleted)
-	}
-	// Without an answer, the advice has no sudo: the service deletes.
-	out, _, _ = w.hive("prune")
-	testkit.Wants(t, "the advice", out, "Review backups before running hive prune again.\n")
-
-	if _, errOut, status := w.hive("prune", "--zone", "shared"); status != 1 || !strings.Contains(errOut, "The zone shared has its folder") {
-		t.Errorf("a zone that has its folder: status %d, stderr %q", status, errOut)
-	}
-	out, errOut, status = w.hiveWith("old\n", "prune")
-	if status != 0 || !strings.Contains(out, "Deleted the zone old: the user hive-old (ID 2005)") {
-		t.Errorf("status %d, stderr %q, stdout:\n%s", status, errOut, out)
-	}
-	if !reflect.DeepEqual(w.changer.Deleted, []string{"hive-old"}) {
-		t.Errorf("deleted %q", w.changer.Deleted)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := start(t)
+			f, m := w.state, w.changer
+			for _, u := range []state.User{
+				{Name: "hive-old", UID: 2005, GID: 2005, Home: "/var/lib/hive/zones/old", Shell: "/usr/sbin/nologin"},
+				{Name: "hive-older", UID: 2003, GID: 2003, Home: "/var/lib/hive/zones/older", Shell: "/usr/sbin/nologin"},
+				{Name: "someone", UID: 2010, GID: 2010, Home: "/home/someone"},
+			} {
+				f.UserList = append(f.UserList, u)
+				f.PutDir(u.Home, 0o700, u.UID, u.GID)
+			}
+			if tt.fail != "" {
+				m.Fail["delete "+tt.fail] = "userdel said no"
+			}
+			out, errOut, status := w.hiveWith(tt.stdin, tt.args...)
+			if status != tt.status {
+				t.Errorf("status %d, want %d; stderr:\n%s", status, tt.status, errOut)
+			}
+			if !reflect.DeepEqual(m.Deleted, tt.deleted) {
+				t.Errorf("deleted %v, want %v", m.Deleted, tt.deleted)
+			}
+			for _, want := range tt.out {
+				if !strings.Contains(out, want) {
+					t.Errorf("stdout does not say %q:\n%s", want, out)
+				}
+			}
+			for _, want := range tt.errOut {
+				if !strings.Contains(errOut, want) {
+					t.Errorf("stderr does not say %q:\n%s", want, errOut)
+				}
+			}
+			if len(tt.errOut) == 0 && errOut != "" {
+				t.Errorf("stderr: %s", errOut)
+			}
+			// Whatever happens, the zones of the config and the user that
+			// is no zone stay.
+			for _, name := range []string{"hive-shared", "hive-sso", "someone"} {
+				found := false
+				for _, u := range f.UserList {
+					found = found || u.Name == name
+				}
+				if !found {
+					t.Errorf("the user %s is gone", name)
+				}
+			}
+		})
 	}
 }
 

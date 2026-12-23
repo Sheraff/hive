@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,9 +36,11 @@ func TestDiagnoseArguments(t *testing.T) {
 }
 
 func TestDiagnoseZoneRequiresMembership(t *testing.T) {
-	const member = `{"name":"web","zone":"apps","unit":"web.service","state":"failed","systemd":{"active":"failed"}}`
+	const member = `{"name":"web","zone":"apps","unit":"web.service","state":"failed","systemd":{"active":"failed"},"detail":{}}`
 	for _, body := range []string{
 		statusWeb,
+		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[` + strings.Replace(member, `"zone":"apps"`, `"zone":"private"`, 1) + `]}]}`,
+		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[` + strings.Replace(member, `,"detail":{}`, "", 1) + `]}]}`,
 		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[]}]}`,
 		`{` + statusHeader + `,"zone":"apps","zones":[{"name":"apps","state":"running","apps":[` + member + `,` + member + `]}]}`,
 		`{` + statusHeader + `,"zone":"private","zones":[{"name":"private","state":"running","apps":[]}]}`,
@@ -57,8 +60,7 @@ func TestDiagnoseZone(t *testing.T) {
 		{"healthy", ""},
 		{"proxy", "installed file changed"},
 		{"replaced", "no longer confirmed running"},
-		{"moved", "Could not confirm the app"},
-		{"missing", "Could not confirm the app"},
+		{"missing inspection", "no longer confirmed running"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			socket := filepath.Join(t.TempDir(), "status.sock")
@@ -66,41 +68,28 @@ func TestDiagnoseZone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			var calls atomic.Int32
 			server := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "GET" || r.URL.Path != wire.Status {
+				calls.Add(1)
+				if r.Method != "GET" || r.URL.Path != wire.Status || r.URL.RawQuery != "details=1&zone=apps" {
 					t.Errorf("unexpected request %s %s", r.Method, r.URL)
 				}
-				p := look.Status{Time: time.Now(), Config: "/config"}
-				z := look.Zone{Name: "apps", State: look.ZoneRunning}
-				app := func(name string) look.App {
-					return look.App{Name: name, Zone: z.Name, Unit: name + ".service", Quadlet: look.QuadletMatching,
-						State: look.Running, Systemd: look.Unit{Active: "active"}, Container: &look.Container{Name: name, State: "running"}}
+				p := look.Status{Time: time.Now(), Config: "/config", Zone: "apps"}
+				z := look.Zone{Name: p.Zone, State: look.ZoneRunning}
+				for _, name := range []string{"web", "db"} {
+					d := &look.Detail{ProxyChecked: true, InspectedState: "running", Secrets: []string{"private-key"}}
+					z.Apps = append(z.Apps, look.App{Name: name, Zone: z.Name, Unit: name + ".service", Quadlet: look.QuadletMatching,
+						State: look.Running, Systemd: look.Unit{Active: "active"}, Container: &look.Container{Name: name, State: "running"},
+						Detail: d, Hostnames: []string{name + ".test"}})
 				}
-				switch r.URL.RawQuery {
-				case "stats=0&zone=apps":
-					p.Zone, z.Apps = z.Name, []look.App{app("web"), app("db")}
-				case "app=web&recent=0&stats=0", "app=db&recent=0&stats=0":
-					p.App = r.URL.Query().Get("app")
-					a := app(p.App)
-					a.Hostnames = []string{p.App + ".test"}
-					a.Detail = &look.Detail{ProxyChecked: true, InspectedState: "running", Secrets: []string{"private-key"}}
-					if p.App == "web" {
-						switch tc.name {
-						case "proxy":
-							a.Detail.ProxyProblem = tc.problem
-						case "replaced":
-							a.Detail.InspectedState = "exited"
-						case "moved":
-							z.Name, a.Zone, a.Detail.ProxyProblem = "private", "private", "private detail"
-						case "missing":
-							w.WriteHeader(404)
-							json.NewEncoder(w).Encode(wire.Error{Error: "private details"})
-							return
-						}
-					}
-					z.Apps = []look.App{a}
-				default:
-					t.Errorf("unexpected status request %s", r.URL)
+				web := z.Apps[0].Detail
+				switch tc.name {
+				case "proxy":
+					web.ProxyProblem = tc.problem
+				case "replaced":
+					web.InspectedState = "exited"
+				case "missing inspection":
+					web.InspectedState = look.Unknown
 				}
 				p.Zones = []look.Zone{z}
 				json.NewEncoder(w).Encode(p)
@@ -116,7 +105,7 @@ func TestDiagnoseZone(t *testing.T) {
 				OK           bool
 			}
 			wantOK := tc.problem == ""
-			if (code == exitDone) != wantOK || diag != "" || json.Unmarshal([]byte(out), &result) != nil ||
+			if calls.Load() != 1 || (code == exitDone) != wantOK || diag != "" || json.Unmarshal([]byte(out), &result) != nil ||
 				result.Action != "diagnose" || result.Zone != "apps" || result.OK != wantOK || len(result.Apps) != 2 ||
 				result.Apps[0].App != "web" || result.Apps[0].OK != wantOK || result.Apps[1].App != "db" || !result.Apps[1].OK ||
 				strings.Contains(out, "private") || !strings.Contains(out, tc.problem) {
@@ -128,7 +117,7 @@ func TestDiagnoseZone(t *testing.T) {
 				}
 			}
 			out, diag, code = runEnv(t, env, "diagnose", "--zone", "apps")
-			if (code == exitDone) != wantOK || diag != "" || strings.Count(out, "no HTTPS request") != 2 ||
+			if calls.Load() != 2 || (code == exitDone) != wantOK || diag != "" || strings.Count(out, "no HTTPS request") != 2 ||
 				!strings.Contains(out, "apps/web") || !strings.Contains(out, "apps/db") || strings.Contains(out, "private") || !strings.Contains(out, tc.problem) {
 				t.Fatal(code, out, diag)
 			}

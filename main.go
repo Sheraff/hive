@@ -24,12 +24,10 @@ func main() {
 		SettingsPath: settings.Path,
 		ResolvConf:   settings.ResolvConf,
 		State:        state.Real{},
-		Machine:      execute.Real{}.ForApply(),
 		Root:         os.Geteuid() == 0,
 		Socket:       wire.Socket,
 		Install:      execute.Install,
 		Serve:        func() int { return service.Main(settings.Path, settings.ResolvConf) },
-		Checks:       service.Checks(settings.Path),
 		Adapt:        execute.Adapt,
 	}))
 }

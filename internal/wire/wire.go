@@ -3,6 +3,7 @@
 //
 //	GET  /v1/version                             buildinfo.Info
 //	GET  /v1/status   ?app= &watch=1 &interval= &stats=0 &recent=0   look.Status, as JSON; with watch, one per line
+//	GET  /v1/status   ?zone= &details=1          one zone sample with inspected apps, no stats or journal
 //	GET  /v1/history  ?app= &lines=              []look.Deployment, latest first
 //	GET  /v1/history/zone ?zone= &lines=         []look.Deployment, latest first
 //	GET  /v1/logs     ?app= &lines= &since= &follow=1   a stream
@@ -125,20 +126,6 @@ const (
 	JSON       = "json"
 	NoDNSCheck = "no-dns-check"
 )
-
-// Gone is the answer to GET /v1/prune.
-type Gone struct {
-	Config string     `json:"config"` // the config folder
-	Zones  []GoneZone `json:"zones"`
-}
-
-// GoneZone is one zone whose folder is gone from the config.
-type GoneZone struct {
-	Name string `json:"name"`
-	User string `json:"user"`
-	UID  int    `json:"uid"`
-	Home string `json:"home"`
-}
 
 // ShellProtocol is what the connection speaks after the answer 101.
 const ShellProtocol = "hive-shell"

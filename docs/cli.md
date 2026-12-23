@@ -77,7 +77,8 @@ For several apps in the same zone, choose the view that fits the question.
 
 Zone logs mark each line with the app name. The line limit applies to
 the combined journal. History can include past deployments of apps that
-have since moved or been removed. Diagnosis inspects each app in turn.
+have since moved or been removed. Diagnosis samples the zone once, then
+inspects each container by its sampled ID.
 Select an individual app to test a specific HTTPS path or wait for a build.
 
 A successful status query can show a failed app. Check the app’s actual
@@ -185,11 +186,9 @@ For scripts that generate `proxy.caddy`, include the
 each public site. Migrate existing sites and the Caddyfile before updating
 Hive. Private sites keep their whole-site guard.
 
-Check scripts that generate app files with `hive new --volume`. A path
-such as `/state` now defaults to `APP-state`. To keep the old name for
-`indexer`, use `--volume /state --volume-name indexer-data`. Hive leaves
-existing files and volumes in place. [Check the volume names](storage.md#mount-several-volumes)
-in your preview and in any `--require-new-volume` flags.
+For named volumes, read the arrays `volumes` in `hive new`, `guard.newVolumes`
+in an apply result and `requestedNewVolumes` if the service reply is lost.
+The same fields cover one volume and several.
 
 Use the [automation reference](automation.md) for result fields. Check
 the exit code before reading a response. Hive uses 0 for success, 1 for

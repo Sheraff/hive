@@ -5,23 +5,20 @@ configuration, data and secrets. Keep those two operations separate.
 
 ## Rehearse on disposable machines
 
-From the repository root, with Go, a full Git clone and the
+From the repository root, with Go and the
 [VM harness](../vm/vm.sh) prerequisites (Linux x86-64, KVM, QEMU, SSH and
 internet access for image pulls), choose a drill and run it as a regular user.
+Set `HIVE_TEST_PREVIOUS` to the absolute path of the trusted Linux x86-64
+Hive executable you want to test against. Use the build you run today
+to rehearse an upgrade. The candidate comes from the working tree,
+including local edits. Check the two SHA-256 digests printed by the drill.
 
 ```sh
+export HIVE_TEST_PREVIOUS=/path/to/previous/hive
 test/recovery/run.sh                     # SQLite and HTTPS
 test/recovery/run.sh postgres            # PostgreSQL over a shared socket
 HIVE_RECOVERY_SCALE=1 test/recovery/run.sh  # also measure 6 and 24 apps
 ```
-
-The drills compare the first public Hive commit with the working tree,
-including local edits. They strip debug symbols from the baseline so setup
-replaces the executable even when both builds use the same source. Such a
-run tests replacement and recovery. To check a specific upgrade or use a
-shallow clone, set `HIVE_TEST_PREVIOUS` to the absolute path of a trusted,
-distinct Linux x86-64 Hive binary that supports the current CLI and release
-format. Check the SHA-256 digests printed by the drill.
 
 `run.sh` uses two fresh Debian 13 disks in succession and discards the temporary
 files and guests on exit. The reusable VM base and harness key stay in the

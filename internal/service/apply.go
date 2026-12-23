@@ -26,12 +26,11 @@ func (s *Server) host(ctx context.Context, out *stream) reconcile.Env {
 		changer = real.ForApply()
 	}
 	return reconcile.Env{
-		Stdout: out.Out(), Stderr: out.Err(), Stdin: strings.NewReader(""),
+		Stdout: out.Out(), Stderr: out.Err(),
 		SettingsPath: s.SettingsPath,
 		ResolvConf:   s.ResolvConf,
 		State:        s.State,
 		Machine:      whileCalled{Machine: changer, ctx: ctx},
-		Root:         true,
 		VolumeAbsent: func(zone string, uid int, names []string) error {
 			return s.volumeAbsent(ctx, zone, uid, names)
 		},
@@ -72,18 +71,19 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	preview := r.URL.Path == wire.PreviewApply
 	req := reconcile.Request{
-		DryRun: r.URL.Path != wire.Apply, JSON: q.Has(wire.JSON), NoDNSCheck: q.Has(wire.NoDNSCheck),
+		JSON: q.Has(wire.JSON), NoDNSCheck: q.Has(wire.NoDNSCheck),
 		Config: q.Get("config"), Scope: q.Get("scope"), NewVolumes: q["new-volume"],
 	}
 	switch {
-	case req.Config != "" && !req.DryRun:
+	case req.Config != "" && !preview:
 		fail(w, http.StatusBadRequest, fmt.Sprintf("hive apply takes no --config: it changes this machine, from the config folder that %s names.", s.SettingsPath))
 		return
 	case req.Config != "" && (!filepath.IsAbs(req.Config) || strings.ContainsRune(req.Config, 0)):
 		fail(w, http.StatusBadRequest, "The service needs the full path of the config folder.")
 		return
-	case req.DryRun && req.NoDNSCheck:
+	case preview && req.NoDNSCheck:
 		fail(w, http.StatusBadRequest, "A preview does not accept no-dns-check.")
 		return
 	}
@@ -103,9 +103,9 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Expected all, scoped, fresh or refresh intent with its exact guard options.")
 		return
 	}
-	if req.DryRun {
+	if preview {
 		out := newStream(w, r)
-		out.Exit(reconcile.Apply(s.host(r.Context(), out), req))
+		out.Exit(reconcile.Preview(s.host(r.Context(), out), req))
 		return
 	}
 	s.change(w, r, "apply", func(env reconcile.Env) int { return reconcile.Apply(env, req) })
@@ -179,9 +179,9 @@ func (s *Server) gone(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, fmt.Sprintf("hive prune refuses: %v. Nothing was deleted.", err))
 		return
 	}
-	answerJSON := wire.Gone{Config: m.folder, Zones: []wire.GoneZone{}}
+	answerJSON := reconcile.Gone{Config: m.folder, Zones: []reconcile.GoneZone{}}
 	for _, u := range gone {
-		answerJSON.Zones = append(answerJSON.Zones, wire.GoneZone{Name: strings.TrimPrefix(u.Name, zone.UserPrefix), User: u.Name, UID: u.UID, Home: u.Home})
+		answerJSON.Zones = append(answerJSON.Zones, reconcile.GoneZone{Name: strings.TrimPrefix(u.Name, zone.UserPrefix), User: u.Name, UID: u.UID, Home: u.Home})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(answerJSON)
