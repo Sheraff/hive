@@ -15,9 +15,7 @@ import (
 
 	"github.com/Sheraff/hive/internal/assets"
 	"github.com/Sheraff/hive/internal/config"
-	"github.com/Sheraff/hive/internal/inzone"
 	"github.com/Sheraff/hive/internal/testkit"
-	"github.com/Sheraff/hive/internal/zone"
 )
 
 // go test ./internal/plan -update rewrites the golden files. Read the diff
@@ -215,7 +213,7 @@ func TestDropIn(t *testing.T) {
 				t.Errorf("the drop-in of %d does not hold %q", uid, want)
 			}
 		}
-		for _, blank := range []string{"@UID@", "@MEMORY@", "@IMAGE_SCRATCH@"} {
+		for _, blank := range []string{"@UID@", "@MEMORY@"} {
 			if strings.Contains(text, blank) {
 				t.Errorf("the drop-in of %d still has the blank %s", uid, blank)
 			}
@@ -223,40 +221,6 @@ func TestDropIn(t *testing.T) {
 		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
 			t.Errorf("the drop-in of %d does not end with exactly one line break", uid)
 		}
-	}
-}
-
-// The scratch space for image exports is mounted once, by the line of
-// package zone, in [Service], after the empty /run and the zone's runtime
-// directory that it is mounted in. With the socket, the same.
-func TestDropInImageScratch(t *testing.T) {
-	for _, uid := range []int{2000, 2001, 2126} {
-		for _, socket := range []bool{false, true} {
-			text := string(dropIn(uid, "6G", socket))
-			line := zone.ImageScratchSetting(uid)
-			if n := strings.Count(text, "\n"+line+"\n"); n != 1 {
-				t.Errorf("socket %v: the drop-in of %d holds the line of the scratch space %d times:\n%s", socket, uid, n, text)
-				continue
-			}
-			if n := strings.Count(text, "TemporaryFileSystem="+zone.ImageScratchPath(uid)); n != 1 {
-				t.Errorf("socket %v: the drop-in of %d mounts the scratch space %d times", socket, uid, n)
-			}
-			settings := inzone.Settings([]byte(text))
-			at := slices.Index(settings, line)
-			run := slices.Index(settings, "TemporaryFileSystem=/run:ro")
-			runtime := slices.Index(settings, fmt.Sprintf("BindPaths=/run/user/%d", uid))
-			if at < 0 || run < 0 || runtime < 0 || at < run || at < runtime {
-				t.Errorf("socket %v: the settings of %d, in order: %q", socket, uid, settings)
-			}
-			if !strings.HasPrefix(zone.ImageScratchPath(uid), fmt.Sprintf("/run/user/%d/", uid)) {
-				t.Errorf("the scratch space of %d is not in its runtime directory: %s", uid, zone.ImageScratchPath(uid))
-			}
-		}
-	}
-	// A zone with the socket has the drop-in of a zone without, and more.
-	plain := dropIn(2000, "6G", false)
-	if !bytes.HasPrefix(dropIn(2000, "6G", true), plain) {
-		t.Error("the drop-in with the socket does not start with the one without")
 	}
 }
 

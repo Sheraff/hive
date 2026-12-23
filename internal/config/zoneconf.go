@@ -10,14 +10,12 @@ import (
 const zoneConfName = "zone.conf"
 
 // zoneConf reads the owner's optional memory override. Without a memory
-// line the zone inherits the host default. Keep the original bytes for
-// BackupDigest, including an empty file.
+// line the zone inherits the host default.
 func (l *loader) zoneConf(z *Zone, path string) {
 	data, ok := l.readZoneFile(path)
 	if !ok {
 		return
 	}
-	z.zoneConf = data
 	seen := false
 	for i, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)

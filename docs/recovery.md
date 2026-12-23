@@ -136,17 +136,6 @@ zone, or tries to copy that ID again from the owner. It fails if the
 verified identity cannot be recovered. The timer and deployment signals
 always skip local builds.
 
-### Back up a local build
-
-[`hive backup prepare`](backup.md#prepare) archives the image that each
-app runs by its full ID, local builds included, together with the current
-and previous images of each release record. The owner tag is not used:
-after a rebuild it can name a newer image than the one the zone runs.
-[`hive backup restore`](backup.md#restore) loads those images offline and
-restores the release records, so a restored app keeps its verified build
-and its rollback target. A rebuild rarely has the same ID: never replace
-a backed-up image with one.
-
 ## Operate one app
 
 Use a matching client and service. The following owner commands support

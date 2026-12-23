@@ -131,7 +131,7 @@ func TestRealFiles(t *testing.T) {
 		name string
 		want Info
 	}{
-		{"file", Info{Kind: File, Size: 7, Mode: 0o640}},
+		{"file", Info{Kind: File, Mode: 0o640}},
 		{"folder", Info{Kind: Dir, Mode: 0o750}},
 		// A link is described, not followed.
 		{"link", Info{Kind: Link, Mode: 0o777, Target: "/dev/null"}},
@@ -146,7 +146,7 @@ func TestRealFiles(t *testing.T) {
 			t.Errorf("Stat(%s): %v", tt.name, err)
 			continue
 		}
-		if got.Kind != tt.want.Kind || got.Size != tt.want.Size || got.Mode != tt.want.Mode || got.Target != tt.want.Target {
+		if got.Kind != tt.want.Kind || got.Mode != tt.want.Mode || got.Target != tt.want.Target {
 			t.Errorf("Stat(%s) = %+v, want %+v", tt.name, got, tt.want)
 		}
 		if tt.want.Kind != Absent && (got.UID != os.Getuid() || got.ModTime.IsZero()) {

@@ -130,37 +130,6 @@ To check diagnosis and live storage together, select both scenarios. They run in
 go test -tags vm -count=1 -v -run '^(TestDiagnosis|TestLiveStorage)$' ./test/vm
 ```
 
-For backup changes, pick the tests that cover the affected formats, policy,
-protocol or service. Use the [backup and restore drill](../test/recovery/inputs.md)
-for changes to recovery and the [streamed capture drill](../test/recovery/stream-capture/README.md)
-for changes to the receiver protocol or buffering.
-
-For Podman image exports, run the focused scratch test in a guest with
-enough memory for the RAM path. It shrinks the private tmpfs to force a
-disk retry for large OCI and Docker images while a small image still fits.
-It also tests low memory and a hidden mount, then verifies each generation
-offline.
-
-```sh
-HIVE_VM_MEMORY_MB=4096 go test -tags vm -count=1 -v -timeout 30m -run '^TestImageScratch$' ./test/vm
-```
-
-The ordinary tests include the [schema 2 compatibility check](../internal/backup/compatibility_test.go).
-It uses a fixed synthetic manifest, receipt and configuration from the
-format in `e95c983`. No images or app data are stored. Keep the fixture
-unchanged when editing Hive. If the check fails, check the
-[stored types](../internal/backup/schema2.go), config digest and store
-IDs before publishing. See the [compatibility commitment](backup.md#compatibility).
-To exercise the CLI with a local Restic dump, run the optional
-[stream test](../test/recovery/stream-verify/README.md#reproduce).
-
-```sh
-go test ./internal/backup ./internal/portable ./internal/imagearchive ./internal/zonevol \
-  ./internal/config ./internal/cli ./internal/wire ./internal/client ./internal/service ./internal/execute
-bash examples/backup-inventory/test.sh
-go test -tags vm -count=1 -v -timeout 45m -run '^(TestBackup|TestBackupDrills)$' ./test/vm
-```
-
 For a quick check of broken config, missing config and rejected native preflight, use `-run '^TestDiagnosis$'`. With a cached base image this took about 24 seconds once a guest slot was available on the test host. `TestNewApp` creates a real HTTP app, exercises a zone update and verifies rollback.
 
 ## Short integration run
@@ -177,7 +146,6 @@ Lower both limits together on a smaller host, or omit both to use the defaults b
 
 ```sh
 HIVE_VM_MACHINES=2 go test -tags vm -parallel 2 -count=1 -v -timeout 90m ./test/vm
-test/recovery/inputs.sh
 test/recovery/run.sh
 test/recovery/run.sh postgres
 test/recovery/guarded.sh
@@ -218,10 +186,7 @@ Every scenario runs on a separate guest. A failure ends its own sequence. A gues
 | Related services and zone restarts | `TestZoneRestart`, `TestCatalog`, `TestReadingRollout`, `TestGuardedCatalog` |
 | Interrupted work | `TestInterruptedApply`, `TestInterruptedProxy`, `TestGuardedInterruption`, `TestInterruptedFirstRelease` |
 | Release identity and lifecycle | `TestGuardedIndex`, `TestGuardedRecovery`, `TestGuardedTagAdoption`, `TestGuardedExitToNative` |
-| Data and retention | `TestLiveStorage`, `TestVolumeContract`, `TestPruneIdentity`, `TestSharePreview` |
-| Backup, interruption and recovery on fresh guests | `TestBackup`, `TestBackupDrills` |
-| Podman image saves in RAM and disk retries | `TestImageScratch` (set `HIVE_VM_MEMORY_MB=4096`) |
-| Streamed backup, receiver failures and offline recovery | [`TestBackupStream`](../test/recovery/stream-capture/README.md) (opt-in) |
+| Data and retention | `TestLiveStorage`, `TestPruneIdentity`, `TestSharePreview` |
 | New app and broken config | `TestNewApp`, `TestDiagnosis` |
 | Shared folders | `TestFolders`, `TestFoldersChange`, `TestFoldersReboot` |
 | Rights | `TestRights`, `TestRightsReboot` |
@@ -286,10 +251,6 @@ The first run downloads the official Debian image (checksum pinned in `test/vm/v
 | `internal/secret` | The label that says whether a stored secret is still the owner's file |
 | `internal/settings` | `/etc/hive/hive.conf`: reading it, what `hive setup` writes or refuses to change, which nameservers of a `resolv.conf` it takes, how an amount of memory is written, and the optional list of private suffixes |
 | `internal/reconcile` | Shared host model, preview, scope guards, apply and pruning operations |
-| `internal/backup` | Backup plans from config and live storage, generations of archived stores and images, manifests, receipts and their verification, and the owner's side of a restore |
-| `internal/portable` | Store archives, offline verification and import into an empty folder |
-| `internal/zonevol` | Rootless namespace and Podman volume checks, helper commands and space estimates |
-| `internal/imagearchive` | Offline checks of image archives, including image and layer identities |
 | `internal/recovery` | Automatic and manual release records, local image verification, promotion, suppression and rollback |
 | `internal/buildinfo` | Fingerprint of the executable in use, including a service still running after replacement |
 | `internal/program` | Run short-lived programs with explicit environments, output limits and deadlines |

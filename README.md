@@ -101,7 +101,6 @@ workers, port overrides, verification and rollback.
 | How do I restart only this app? | `hive restart --app notes` |
 | How do I restart all installed apps in one zone? | `hive restart --zone shared` |
 | How do I run a command inside it? | `hive shell --app notes -- id` |
-| What would a backup copy and stop? | [`hive backup plan --all`](docs/backup.md) |
 
 **Choose an [update policy](docs/recovery.md).** New registry tags default to
 `automatic`. The timer checks them every half hour. A deployment signal
@@ -113,18 +112,9 @@ An owner can run `hive release update --app notes` under either policy,
 even when automatic checks are on hold.
 If it fails at startup or a deployment is interrupted, review
 `hive release status --app notes` before deciding which build to start. An image rollback
-cannot undo writes. [Back up the data](docs/backup.md) separately.
-
-**Back up app data.** A named volume needs no settings.
-`hive backup prepare --all --allow-stop --output DIR` copies the data
-and images into one verified generation. Hive stops one zone at a time
-while copying its cold data. Classify shared folders, bind mounts and
-exceptions to the default. Your backup system copies the generation,
-the host paths it names and the secrets off the host.
-For independent readback, [verify a folder or a tar stream](docs/backup.md#verify).
-[`hive backup restore`](docs/backup.md#restore) rebuilds a new, isolated
-machine from one generation. Check what Hive would mount and start with
-`hive recovery release --dry-run` before releasing the apps.
+cannot undo writes. Use your host backup system to protect app data.
+Check [storage](docs/storage.md) for shared folders and volumes and
+[rehearse a restore](test/recovery/README.md) before relying on it.
 
 **Upgrading an existing host?** [Update calling scripts](docs/cli.md#upgrading-scripts)
 and [enroll each tagged app](docs/recovery.md#enable-it).
@@ -137,7 +127,6 @@ operations and `hive help rollout` for a deployment walkthrough.
 ## Further reading
 
 - [Operator reference](docs/reference.md) and [command output for automation](docs/automation.md)
-- [Back up and restore app data](docs/backup.md)
 - [Build, tests and source map](docs/development.md)
 - [Inngest with Redis](examples/inngest/README.md), [dashboard monitoring](examples/dashboard/README.md), [delegated actions](examples/control/README.md) and [sign-in feasibility](examples/auth/README.md)
 - [Hive skill](skills/hive/SKILL.md) and [agent exercises](test/skill/README.md)

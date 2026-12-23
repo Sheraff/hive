@@ -50,15 +50,6 @@ func Main(settingsPath, resolvConf string) int {
 		UsersFor: 5 * time.Second,
 	}
 	server.Changer = execute.Real{Sites: server.Sites, Installing: server.updates.installing}
-	// A crash can strand a stopped zone even when the client has gone.
-	// Finish the pending restart before admitting any new requests. A
-	// disaster restore is different: nothing may start until release.
-	if server.Hold.Active() {
-		logger.Print("recovery is held, ordinary changes are blocked")
-	} else if err := server.resumeCapture(ctx); err != nil {
-		logger.Printf("could not bring every app back after an interrupted backup: %v", err)
-		server.retryCapture(ctx)
-	}
 	logger.Print("hive's service answers on its socket")
 	if err := server.Serve(ctx, listener); err != nil {
 		logger.Printf("hive's service stops: %v", err)

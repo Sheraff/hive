@@ -36,7 +36,7 @@ type Env struct {
 	command        string // Resolved public command, for precise usage advice.
 	Stdout, Stderr io.Writer
 	Getenv         func(string) string // Optional terminal hints. Nil means plain output.
-	// Stdin supplies the prune confirmation or a backup tar for verification.
+	// Stdin is where "hive prune" reads the name it asks for.
 	Stdin io.Reader
 	// SettingsPath is the program's settings file.
 	SettingsPath string
@@ -76,10 +76,6 @@ type Env struct {
 	// copy of them. List and validate can ask about separate sites
 	// concurrently. Status asks the service. Nil: Caddy cannot be asked.
 	Adapt proxy.Adapter
-
-	// backup replaces the backup planner, runner, identity and context
-	// in tests. Zero: the real ones.
-	backup backupFuncs
 }
 
 // service returns the way to hive's service, or nil when the service is
@@ -134,22 +130,7 @@ type options struct {
 	lines, since, interval, owner            string
 	revision, timeout, digest, releaseDigest string
 	path, expect                             string
-	output, input, receipt                   string
-	// expectPlan is the planSHA256 that "hive backup prepare" must find.
-	expectPlan string
-	// streamFD and bufferMiB are the inherited channel that "hive backup
-	// prepare" sends a generation to, and its memory buffer.
-	streamFD, bufferMiB string
-	// manifest and expectManifest are the separate manifest, and the
-	// SHA-256 of the manifest, for "hive backup verify --input -".
-	manifest, expectManifest string
-	// allowStop lets "hive backup prepare" stop the apps of a zone while
-	// it copies cold data.
-	allowStop bool
-	// recovery has "hive setup" hold every app until a restore is
-	// released.
-	recovery bool
-	shareAt  string
+	shareAt                                  string
 	// dns is what "hive setup --dns" was given: addresses separated by
 	// spaces. It may be empty on purpose; given says whether it was said.
 	dns string
@@ -187,7 +168,7 @@ var commands = map[string]command{
 	"status":           {status, helpStatus, []string{"--app", "--zone", "--watch", "--json", "--interval"}},
 	"logs":             {logs, helpLogs, []string{"--app", "--zone", "-n", "--since", "-f"}},
 	"check":            {check, helpCheck, []string{"--failures", "--json"}},
-	"setup":            {setup, helpSetup, []string{"--owner", "--config", "--dns", "--memory", "--change", "--recovery"}},
+	"setup":            {setup, helpSetup, []string{"--owner", "--config", "--dns", "--memory", "--change"}},
 	"release":          {nil, helpRelease, nil},
 	"release status":   {releaseCommand("recovery"), helpReleaseStatus, []string{"--app", "--zone", "--json"}},
 	"release hold":     {releaseCommand("hold"), helpReleaseHold, []string{"--app", "--json"}},
@@ -201,13 +182,6 @@ var commands = map[string]command{
 	"release update":   {update, helpReleaseUpdate, []string{"--app", "--signal", "--all", "--zone", "--dry-run", "--config", "--offline", "--json"}},
 	"shell":            {shell, helpShell, []string{"--app"}},
 	"version":          {version, helpVersion, []string{"--service", "--json"}},
-	"backup":           {nil, helpBackup, nil},
-	"backup plan":      {backupPlan, helpBackupPlan, []string{"--app", "--zone", "--all", "--json"}},
-	"backup prepare":   {backupPrepare, helpBackupPrepare, []string{"--app", "--zone", "--all", "--allow-stop", "--expect-plan-sha256", "--output", "--stream-fd", "--buffer-mib", "--json"}},
-	"backup verify":    {backupVerify, helpBackupVerify, []string{"--input", "--expect-manifest-sha256", "--manifest", "--config", "--json"}},
-	"backup restore":   {backupRestore, helpBackupRestore, []string{"--input", "--receipt", "--dry-run", "--json"}},
-	"recovery":         {nil, helpRecovery, nil},
-	"recovery release": {recoveryRelease, helpRecoveryRelease, []string{"--dry-run", "--json"}},
 	// Hidden from the owner index. systemd starts the
 	// service (hive.service), and "hive check" runs the probe inside a
 	// zone, to see what the zone can reach.
@@ -242,7 +216,6 @@ func parse(args []string) (options, error) {
 		"--offline": &o.offline, "--dry-run": &o.dryRun, "--live": &o.live,
 		"--next": &o.next, "--no-dns-check": &o.noDNSCheck, "--refresh": &o.refresh,
 		"--all": &o.all, "--signal": &o.signal, "--writable": &o.writable, "--failures": &o.failures,
-		"--allow-stop": &o.allowStop, "--recovery": &o.recovery,
 	}
 	values := map[string]*string{
 		"--app": &o.appName, "--share": &o.share,
@@ -252,9 +225,6 @@ func parse(args []string) (options, error) {
 		"--after":    &o.app.after,
 		"--revision": &o.revision, "--digest": &o.digest, "--release-digest": &o.releaseDigest, "--timeout": &o.timeout,
 		"--path": &o.path, "--expect": &o.expect, "--at": &o.shareAt,
-		"--output": &o.output, "--input": &o.input, "--receipt": &o.receipt, "--expect-plan-sha256": &o.expectPlan,
-		"--expect-manifest-sha256": &o.expectManifest, "--manifest": &o.manifest,
-		"--stream-fd": &o.streamFD, "--buffer-mib": &o.bufferMiB,
 		"-n": &o.lines, "--since": &o.since, "--interval": &o.interval,
 		"--owner": &o.owner, "--dns": &o.dns, "--memory": &o.memory,
 	}
@@ -395,8 +365,8 @@ func Run(args []string, env Env) int {
 	verb, rest := commandName(o.args)
 	if _, ok := commands[verb]; ok {
 		env.command = verb
-	} else if group, _, ok := strings.Cut(verb, " "); ok && grouped(group) {
-		env.command = group
+	} else if strings.HasPrefix(verb, "release ") {
+		env.command = "release"
 	}
 	if verb == "release update" && o.signal {
 		env.command = "release update --signal"
@@ -410,7 +380,7 @@ func Run(args []string, env Env) int {
 		return usage(env, err.Error())
 	}
 	env.presentation(o, verb)
-	if o.help || verb == "help" || grouped(verb) && len(o.given) == 0 {
+	if o.help || verb == "help" || verb == "release" && len(o.given) == 0 {
 		page, problem := helpPage(o, verb, rest)
 		if problem != "" {
 			if o.json {
@@ -439,15 +409,10 @@ func commandName(words []string) (string, []string) {
 	if len(words) == 0 {
 		return "", nil
 	}
-	if grouped(words[0]) && len(words) > 1 {
-		return words[0] + " " + words[1], words[2:]
+	if words[0] == "release" && len(words) > 1 {
+		return "release " + words[1], words[2:]
 	}
 	return words[0], words[1:]
-}
-
-// grouped says that a command is a group of actions.
-func grouped(word string) bool {
-	return word == "release" || word == "backup" || word == "recovery"
 }
 
 func unknownCommand(verb string) string {
@@ -460,8 +425,8 @@ func unknownCommand(verb string) string {
 	if _, exists := commands["release "+verb]; exists {
 		return fmt.Sprintf("Use hive release %s --help to see the new syntax.", verb)
 	}
-	if group, sub, ok := strings.Cut(verb, " "); ok && grouped(group) {
-		return fmt.Sprintf("Unknown %s action %q. See hive %s --help.", group, sub, group)
+	if sub, ok := strings.CutPrefix(verb, "release "); ok {
+		return fmt.Sprintf("Unknown release action %q. See hive release --help.", sub)
 	}
 	return fmt.Sprintf("There is no command %q.", verb)
 }
@@ -472,7 +437,7 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		return usage(env, unknownCommand(verb))
 	}
 	if c.run == nil {
-		return usage(env, fmt.Sprintf("Choose an action. See hive %s --help.", verb))
+		return usage(env, "Choose an action. See hive release --help.")
 	}
 	if o.offline && verb == "apply" {
 		return usage(env, "Even a preview needs target state. For an isolated file check use hive validate --offline --config DIR.")
@@ -516,10 +481,6 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		if o.appName == "" && o.app.zone == "" && !optional {
 			return usage(env, fmt.Sprintf("hive %s requires --app APP or --zone ZONE.", verb))
 		}
-	case "backup plan", "backup prepare", "backup verify", "backup restore", "recovery release":
-		if len(rest) > 0 {
-			return usage(env, fmt.Sprintf("hive %s takes no arguments. Name the target with options.", verb))
-		}
 	case "prune":
 		if len(rest) > 0 {
 			return usage(env, fmt.Sprintf("Use hive %s --zone ZONE to name a zone.", verb))
@@ -535,17 +496,6 @@ func dispatch(env Env, o options, verb string, rest []string) int {
 		}
 	}
 	return c.run(env, o, rest)
-}
-
-// errRecoveryHeld refuses a change made as root without the service,
-// which would otherwise bypass the recovery hold.
-var errRecoveryHeld = errors.New("Recovery is held. Use hive backup restore and hive recovery release.")
-
-// recoveryHeld says that root acts on the machine directly, without the
-// service, while a restore holds every app. Tests and the service itself
-// (no socket) are not held here: the service checks the hold on its side.
-func recoveryHeld(env Env) bool {
-	return env.Root && env.Socket != "" && (execute.RecoveryHold{}).Active()
 }
 
 func oneSelector(all bool, targets ...string) bool {
@@ -643,9 +593,6 @@ func apply(env Env, o options, _ []string) int {
 	if len(o.newVolumes) > 0 {
 		return failed(env, errors.New("--require-new-volume needs Hive's service to check Podman. No changes were made."))
 	}
-	if !o.dryRun && recoveryHeld(env) {
-		return failed(env, errRecoveryHeld)
-	}
 	env.direct(!o.dryRun)
 	return reconcile.Apply(env.local(), reconcile.Request{Config: o.config, Scope: o.scope, DryRun: o.dryRun, NoDNSCheck: o.noDNSCheck, JSON: o.json})
 }
@@ -655,9 +602,6 @@ func apply(env Env, o options, _ []string) int {
 func prune(env Env, o options, _ []string) int {
 	if c := env.service(); c != nil {
 		return pruneRemote(env, c, o.zones)
-	}
-	if recoveryHeld(env) {
-		return failed(env, errRecoveryHeld)
 	}
 	env.direct(true)
 	return reconcile.Prune(env.local(), o.zones)

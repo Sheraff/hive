@@ -18,7 +18,6 @@ var guides = map[string]string{
 	"quadlet":      guideQuadlet,
 	"rights":       guideRights,
 	"installation": guideInstallation,
-	"backups":      guideBackup,
 }
 
 const guideChecks = `What a host check verifies

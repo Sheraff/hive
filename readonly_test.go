@@ -5,10 +5,8 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,11 +36,8 @@ import (
 //   - Terminals are handled with the Go team's two packages for system
 //     calls: golang.org/x/sys/unix in pty.go, for the terminal it opens,
 //     and golang.org/x/term in the client's terminal.go, for the caller's
-//     own terminal. The archive scanner also uses unix.Flistxattr to
-//     check an open file for attributes. The backup owner can take over
-//     an inherited socket and lock its own anonymous memory for streaming.
-//     No file of the program has
-//     "unsafe" (TestNothingIsUnsafe).
+//     own terminal. No other file may have either, and no file of the
+//     program has "unsafe" (TestNothingIsUnsafe).
 //
 // With the web proxy (part 4), two more things are named:
 //
@@ -64,13 +59,6 @@ import (
 // may use it is limited as os/exec was before it: the executor, and the
 // state reader (internal/state/real.go), whose every command is on the list
 // of TestTheReaderOnlyAsks.
-//
-// Backup generations are published by the owner's command. The service
-// reuses the data model and its pure checks. It cannot publish a generation
-// or extract one to a caller's path. The only other writers are the owner
-// restoring a shared folder and the fixed volume helper in a zone's user
-// namespace. A plan or an offline check cannot start programs, run scripts,
-// or extract an archive.
 
 // writers are the functions of package os that change the machine.
 var writers = map[string]bool{
@@ -98,47 +86,12 @@ const (
 // mayRunInZones is the file of the service that starts programs.
 const mayRunInZones = "internal/service/real.go"
 
-// mayOpenTerminal is the one file of the service that may call os.OpenFile
-// for writing, for a terminal.
+// mayOpenTerminal is the one file that may call os.OpenFile, for a terminal.
 const mayOpenTerminal = "internal/service/pty.go"
 
 // callersTerminal is the one file that changes the terminal of whoever runs
 // "hive shell": raw mode while the shell lasts, and its size.
 const callersTerminal = "internal/client/terminal.go"
-
-// The backup files that do more than read.
-const (
-	backupPackage  = "github.com/Sheraff/hive/internal/backup"
-	backupCommand  = "internal/cli/backup.go"
-	backupReport   = "internal/cli/backup_report.go"
-	backupRunner   = "internal/backup/runner.go"
-	backupRestore  = "internal/backup/restore.go"
-	cliRestore     = "internal/cli/backup_restore.go"
-	portableImport = "internal/portable/import.go"
-	portableScan   = "internal/portable/scan.go"
-	backupManifest = "internal/backup/manifest.go"
-	backupStreamFD = "internal/backup/stream_fd.go"
-)
-
-// The streaming owner may only inspect and set flags on an inherited
-// descriptor, inspect its limit and reserve or release its memory.
-var streamCalls = []string{
-	"GetsockoptInt", "SOL_SOCKET", "SO_TYPE", "SOCK_STREAM", "Getpeername", "SockaddrUnix",
-	"CloseOnExec", "SetNonblock", "Rlimit", "Getrlimit", "RLIMIT_MEMLOCK",
-	"Mmap", "PROT_READ", "PROT_WRITE", "MAP_PRIVATE", "MAP_ANON", "Mlock", "Munmap",
-}
-
-// mayAlsoWrite names, outside the executor, each file that writes and the
-// functions of package os that it may call for that.
-var mayAlsoWrite = map[string][]string{
-	mayOpenTerminal: {"OpenFile"},
-	backupRunner:    {"CreateTemp", "Mkdir", "MkdirTemp", "OpenFile", "Remove", "RemoveAll", "Rename"},
-	backupRestore:   {"Mkdir"},
-}
-
-// readOnlyFlags are the flags of every other OpenFile, of package os or of
-// an os.Root: read only, no link followed, no wait on a pipe.
-var readOnlyFlags = map[string]bool{"O_RDONLY": true, "O_NOFOLLOW": true, "O_NONBLOCK": true}
 
 // allowed lists, for each import that most of the program may not have, the
 // files and folders that may.
@@ -150,18 +103,12 @@ var allowed = map[string][]string{
 		"internal/service/listen.go", "internal/service/run.go",
 		"internal/client/shell.go",
 		"internal/probe/probe.go",
-		backupCommand, backupRunner, backupRestore, backupManifest, portableScan,
 	},
-	"golang.org/x/sys/unix": {mayOpenTerminal, portableScan, backupStreamFD},
+	"golang.org/x/sys/unix": {mayOpenTerminal},
 	"golang.org/x/term":     {callersTerminal},
-	"net":                   {"internal/service/", "internal/client/", "internal/probe/", "internal/wire/backup.go"},
+	"net":                   {"internal/service/", "internal/client/", "internal/probe/"},
 	"crypto/tls":            {"internal/probe/"},
 	"net/http":              {"internal/service/", "internal/client/"},
-	backupPackage: {
-		"internal/backup/", backupCommand, backupReport, cliRestore, "internal/client/backup.go",
-		"internal/service/backup_transport.go", "internal/service/backup_capture.go", "internal/service/backup_capture_live.go",
-		"internal/service/backup_restore.go", "internal/service/backup_image.go",
-	},
 }
 
 func may(path string, list []string) bool {
@@ -205,210 +152,17 @@ func TestOnlyTheExecutorWrites(t *testing.T) {
 			if list, limited := allowed[name]; limited && !may(path, list) {
 				t.Errorf("%s imports %s: only %s may", path, name, strings.Join(list, ", "))
 			}
-			if (path == portableScan || path == backupStreamFD) && name == "golang.org/x/sys/unix" && imp.Name != nil {
-				t.Errorf("%s must use the name unix for the system call check", path)
-			}
 		}
-		used := map[string]bool{}
 		ast.Inspect(file, func(n ast.Node) bool {
-			// OpenFile, of os or of an os.Root, only reads unless the file
-			// is one that writes.
-			if call, ok := n.(*ast.CallExpr); ok {
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "OpenFile" && len(call.Args) == 3 {
-					// The importer can create a new file under its os.Root, never
-					// open an existing file for writing or truncate one.
-					if path == portableImport {
-						root, ok := sel.X.(*ast.SelectorExpr)
-						if !ok || root.Sel.Name != "root" || !exactFlags(call.Args[1], map[string]bool{"O_WRONLY": true, "O_CREATE": true, "O_EXCL": true}) {
-							t.Errorf("%s may only create files exclusively under its root", path)
-						}
-						return true
-					}
-					if !slices.Contains(mayAlsoWrite[path], "OpenFile") && !readOnly(call.Args[1]) {
-						t.Errorf("%s opens a file with flags other than %v", path, slices.Sorted(maps.Keys(readOnlyFlags)))
-					}
-				}
-				return true
-			}
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
-			pkg, ok := sel.X.(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if path == portableScan && pkg.Name == "unix" && sel.Sel.Name != "Flistxattr" {
-				t.Errorf("%s uses unix.%s: only Flistxattr may be used", path, sel.Sel.Name)
-			}
-			if path == backupStreamFD && pkg.Name == "unix" && !slices.Contains(streamCalls, sel.Sel.Name) {
-				t.Errorf("%s uses unix.%s outside the stream socket and memory operations", path, sel.Sel.Name)
-			}
-			if pkg.Name == "os" && writers[sel.Sel.Name] {
-				if slices.Contains(mayAlsoWrite[path], sel.Sel.Name) {
-					used[sel.Sel.Name] = true
+			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "os" && writers[sel.Sel.Name] {
+				if path == mayOpenTerminal && sel.Sel.Name == "OpenFile" {
 					return true
 				}
-				if sel.Sel.Name == "OpenFile" {
-					return true // checked above
-				}
 				t.Errorf("%s calls os.%s: only %s may write", path, sel.Sel.Name, mayWrite)
-			}
-			return true
-		})
-		for _, name := range mayAlsoWrite[path] {
-			if !used[name] {
-				t.Errorf("%s no longer calls os.%s: take it off mayAlsoWrite", path, name)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// readOnly says whether flags are exactly readOnlyFlags, joined with |.
-func readOnly(flags ast.Expr) bool {
-	return exactFlags(flags, readOnlyFlags)
-}
-
-func exactFlags(flags ast.Expr, want map[string]bool) bool {
-	seen := map[string]bool{}
-	var walk func(ast.Expr) bool
-	walk = func(e ast.Expr) bool {
-		switch e := e.(type) {
-		case *ast.BinaryExpr:
-			return e.Op == token.OR && walk(e.X) && walk(e.Y)
-		case *ast.SelectorExpr:
-			pkg, ok := e.X.(*ast.Ident)
-			if !ok || pkg.Name != "os" && pkg.Name != "syscall" && pkg.Name != "unix" || !want[e.Sel.Name] {
-				return false
-			}
-			seen[e.Sel.Name] = true
-			return true
-		}
-		return false
-	}
-	return walk(flags) && maps.Equal(seen, want)
-}
-
-// backupCommandSyscalls are the names of package syscall that the backup
-// command may use: signals, flags to open Git's files read-only, and the
-// two errors that say an output's file system is full or over quota.
-var backupCommandSyscalls = map[string]bool{
-	"SIGTERM": true, "SIGHUP": true,
-	"O_NOFOLLOW": true, "O_NONBLOCK": true,
-	"ENOSPC": true, "EDQUOT": true,
-}
-
-// backupSyscalls lists the names of package syscall that a file uses and
-// the backup command may not.
-func backupSyscalls(file *ast.File) []string {
-	var bad []string
-	ast.Inspect(file, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok {
-			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "syscall" && !backupCommandSyscalls[sel.Sel.Name] {
-				bad = append(bad, sel.Sel.Name)
-			}
-		}
-		return true
-	})
-	return bad
-}
-
-// The check of the backup command's system calls accepts the two errors
-// of a full disk, wrapped or not, and still refuses every other name of
-// package syscall: other errors, flags and calls.
-func TestTheBackupCommandsSyscallsStayFew(t *testing.T) {
-	const src = `package cli
-import ("errors"; "fmt"; "syscall")
-func full(err error) bool {
-	err = fmt.Errorf("writing: %w", err)
-	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
-}
-func other() {
-	_ = syscall.EIO
-	_ = syscall.EACCES
-	_ = syscall.EROFS
-	_ = syscall.O_RDWR
-	_ = syscall.SIGKILL
-	_ = syscall.Kill(1, syscall.SIGTERM)
-	_, _ = syscall.Open("x", syscall.O_NOFOLLOW, 0)
-}
-`
-	file, err := parser.ParseFile(token.NewFileSet(), "probe.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := backupSyscalls(file)
-	want := []string{"EIO", "EACCES", "EROFS", "O_RDWR", "SIGKILL", "Kill", "Open"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("refused %v, want %v", got, want)
-	}
-}
-
-// The data model is shared with the service, but the code that creates a
-// generation or restores to an owner-selected folder must stay on the
-// client. Check references, including functions assigned to variables.
-func TestOnlyTheOwnersCommandBacksUp(t *testing.T) {
-	const portable = "github.com/Sheraff/hive/internal/portable"
-	allowedUses := map[string]map[string][]string{
-		backupPackage: {"Prepare": {backupCommand}, "Restore": {backupCommand}},
-		portable: {
-			"Import": {backupRestore, "internal/execute/backup_volume.go"},
-			"Export": {backupRunner, "internal/execute/backup_volume.go"},
-		},
-	}
-	err := filepath.WalkDir("internal", func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-		if err != nil {
-			return err
-		}
-		imports := map[string]string{}
-		for _, imp := range file.Imports {
-			pkg := importPath(imp)
-			if _, checked := allowedUses[pkg]; !checked {
-				continue
-			}
-			name := filepath.Base(pkg)
-			if imp.Name != nil {
-				name = imp.Name.Name
-				if name == "." {
-					t.Errorf("%s dot-imports %s", path, pkg)
-				}
-			}
-			imports[name] = pkg
-		}
-		if path == backupCommand {
-			for _, name := range backupSyscalls(file) {
-				t.Errorf("%s uses syscall.%s: it may use only %v", path, name, slices.Sorted(maps.Keys(backupCommandSyscalls)))
-			}
-		}
-		passive := (strings.HasPrefix(path, "internal/backup/") || strings.HasPrefix(path, "internal/portable/") ||
-			strings.HasPrefix(path, "internal/imagearchive/") || path == backupCommand || path == backupReport || path == cliRestore) &&
-			path != backupRunner && path != backupRestore && path != portableImport
-		ast.Inspect(file, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok && passive {
-				if fn, ok := call.Fun.(*ast.SelectorExpr); ok && writers[fn.Sel.Name] && fn.Sel.Name != "OpenFile" {
-					t.Errorf("%s calls %s through a file or an os.Root: planning and verifying must be read-only", path, fn.Sel.Name)
-				}
-			}
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			pkg, _ := sel.X.(*ast.Ident)
-			if pkg != nil && pkg.Obj == nil {
-				if only, ok := allowedUses[imports[pkg.Name]][sel.Sel.Name]; ok && !may(path, only) {
-					t.Errorf("%s uses %s.%s: only %v may", path, pkg.Name, sel.Sel.Name, only)
-				}
 			}
 			return true
 		})
@@ -619,17 +373,9 @@ func TestTheReaderOnlyAsks(t *testing.T) {
 
 // Outside "hive apply" and "hive prune", which it hands to the executor as a
 // whole (execute.Machine, execute.Real), the service may ask Caddy to read
-// a copy of the proxy's files and access the fixed release and recovery
-// records. Only the restore operation may prepare zones while held.
+// a copy of the proxy's files and access the fixed release store.
 func TestTheServiceUsesTheExecutorForLittle(t *testing.T) {
-	want := map[string]bool{"Machine": true, "Real": true, "Adapt": true, "ReleaseStore": true, "RecoveryHold": true}
-	only := map[string]string{
-		"RunHeld":        "internal/service/backup_restore.go",
-		"Options":        "internal/service/backup_restore.go",
-		"CaptureJournal": "internal/service/backup_capture.go",
-		"CaptureStop":    "internal/service/backup_capture.go",
-		"CaptureApp":     "internal/service/backup_capture.go",
-	}
+	want := map[string]bool{"Machine": true, "Real": true, "Adapt": true, "ReleaseStore": true}
 	seen := map[string]bool{}
 	files, err := filepath.Glob("internal/service/*.go")
 	if err != nil {
@@ -649,8 +395,8 @@ func TestTheServiceUsesTheExecutorForLittle(t *testing.T) {
 				return true
 			}
 			if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "execute" {
-				if !want[sel.Sel.Name] && only[sel.Sel.Name] != path {
-					t.Errorf("%s uses execute.%s: allowed operations are %v", path, sel.Sel.Name, slices.Sorted(maps.Keys(want)))
+				if !want[sel.Sel.Name] {
+					t.Errorf("%s uses execute.%s: the service may use execute.Machine, execute.Real, execute.Adapt and execute.ReleaseStore only", path, sel.Sel.Name)
 				}
 				seen[sel.Sel.Name] = true
 			}
@@ -658,11 +404,6 @@ func TestTheServiceUsesTheExecutorForLittle(t *testing.T) {
 		})
 	}
 	for name := range want {
-		if !seen[name] {
-			t.Errorf("the service no longer uses execute.%s: take it off the list", name)
-		}
-	}
-	for name := range only {
 		if !seen[name] {
 			t.Errorf("the service no longer uses execute.%s: take it off the list", name)
 		}

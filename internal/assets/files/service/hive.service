@@ -4,8 +4,8 @@
 # It is started by the first connection to its socket (hive.socket) and then
 # stays. It is not enabled by itself: the socket is.
 #
-# Apps run independently of Hive. If a cold backup is interrupted, the
-# service brings the affected zone back before it exits.
+# No app depends on it. When it is stopped, every app keeps running; only
+# the hive command has nobody to ask.
 
 [Unit]
 Description=hive, the service behind the hive command
@@ -20,6 +20,6 @@ RestartSec=1
 # to run inside zones (a followed log, a shell). Only then is the rest of
 # its control group killed.
 KillMode=mixed
-# Allow a running update to finish or an interrupted backup to restart
-# the apps it stopped. Neither can run alongside the other.
+# An update of a zone that is going is not stopped: the service waits for it
+# and stops then. A run has 20 minutes at most, so this is longer.
 TimeoutStopSec=21min

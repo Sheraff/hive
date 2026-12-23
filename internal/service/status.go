@@ -415,39 +415,6 @@ func (l *looker) detail(ctx context.Context, z *plan.Zone, app *plan.App, target
 	return d
 }
 
-// noteRecovery explains a held host even after the connection to the
-// restoring client has gone away. No manifest or host paths are exposed.
-func (s *Server) noteRecovery(status *look.Status) {
-	if !s.Hold.Active() {
-		if s.restartPending.Load() {
-			status.Notes = append(status.Notes, "An interrupted backup has a pending restart. Hive will retry. Check the service log.")
-		}
-		return
-	}
-	state, err := s.Hold.State()
-	phase := state.Phase
-	if err != nil {
-		phase = "unknown"
-	}
-	var note string
-	switch phase {
-	case phaseHeld:
-		note = "Recovery is held. Check the generation and receipt with hive backup restore --dry-run before importing."
-	case phaseImporting:
-		note = "Recovery is importing. If the import was interrupted, restore again on a fresh target."
-	case phaseReady:
-		note = "Recovery is ready and no app has started. Check the restored data, then review hive recovery release --dry-run. Keep the host isolated until hive recovery release succeeds."
-	case phaseReleasing:
-		note = "Recovery is releasing. Some apps may have started. Keep the host isolated, fix what failed and run hive recovery release again."
-	case "unknown":
-		note = "Recovery is held but its state cannot be read. Inspect the Hive service log before continuing."
-	default:
-		return // released between the two reads
-	}
-	status.RecoveryPhase = phase
-	status.Notes = append(status.Notes, note)
-}
-
 // status answers GET /v1/status.
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -465,7 +432,6 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	encoder := json.NewEncoder(w)
-	s.noteRecovery(&first)
 	if q.Get("watch") == "" {
 		encoder.Encode(first)
 		return
@@ -495,7 +461,6 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			// watch and has a problem: the stream ends.
 			return
 		}
-		s.noteRecovery(&status)
 		send(status)
 	}
 }

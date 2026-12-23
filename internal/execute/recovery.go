@@ -108,7 +108,9 @@ func readReleaseAt(d, owner, group int, k recovery.Key, name string) (recovery.R
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxRecordBytes+1))
 	var r recovery.Record
-	if err != nil || len(data) > maxRecordBytes || decodeWhole(data, &r) != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err != nil || len(data) > maxRecordBytes || dec.Decode(&r) != nil || dec.Decode(new(any)) != io.EOF {
 		return zero, false, errors.New("cannot read the recovery record")
 	}
 	if k.Source == "" {
@@ -140,7 +142,19 @@ func publishRelease(dir string, owner, group int, r recovery.Record) (*os.File, 
 	if len(data)+1 > maxRecordBytes {
 		return nil, errors.New("release record is full. No new attempt was permitted")
 	}
-	if err := makeDurableDir(dir, 0711); err != nil {
+	if err := os.Mkdir(dir, 0711); err == nil {
+		if err := os.Chmod(dir, 0711); err != nil {
+			return nil, err
+		}
+		parent, err := os.Open(filepath.Dir(dir))
+		if err != nil {
+			return nil, err
+		}
+		defer parent.Close()
+		if err := parent.Sync(); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
 	d, err := releaseDirectory(dir, owner)

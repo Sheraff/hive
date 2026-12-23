@@ -2,12 +2,10 @@ package inzone
 
 import (
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Sheraff/hive/internal/assets"
-	"github.com/Sheraff/hive/internal/zone"
 )
 
 const dropIn = `# A comment.
@@ -159,123 +157,6 @@ func TestCall(t *testing.T) {
 	t.Run("the settings of the zone are still required", func(t *testing.T) {
 		if _, err := (Call{UID: 2000, DropIn: []byte("[Unit]\n"), Unit: "x"}).Args("podman", "ps"); err == nil {
 			t.Error("a call without the zone's settings was built")
-		}
-	})
-}
-
-// A drop-in that mounts the RAM scratch space of zone uid, as hive writes
-// it.
-func scratchDropIn(uid int) []byte {
-	return []byte("[Service]\nTemporaryFileSystem=/run:ro\n" + zone.ImageScratchSetting(uid) + "\nMemoryMax=4G\n")
-}
-
-var imageSave = []string{"podman", "image", "save", "--quiet", "--format", "oci-archive", "--uncompressed", "$HOME"}
-
-func TestImageScratch(t *testing.T) {
-	t.Run("the save alone gets the scratch, its own folder and a memory cap", func(t *testing.T) {
-		got, err := Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", ImageScratch: true}.Args(imageSave...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []string{
-			"--quiet", "--collect", "--wait", "--pipe", "--expand-environment=no", "--unit=hive-call-0123",
-			"--property=User=2000", "--property=TemporaryFileSystem=/run:ro", "--property=MemoryMax=4G",
-			"--setenv=XDG_RUNTIME_DIR=/run/user/2000",
-			"--", "systemd-run", "--user",
-			"--quiet", "--collect", "--wait", "--pipe", "--expand-environment=no", "--unit=hive-call-0123",
-			"--property=RuntimeDirectory=hive-image/hive-call-0123",
-			"--property=RuntimeDirectoryMode=0700",
-			"--property=MemoryMax=1792M",
-			"--property=MemorySwapMax=0",
-			"--property=OOMScoreAdjust=1000",
-			"--setenv=TMPDIR=/run/user/2000/hive-image/hive-call-0123",
-			"--", "sh", "-c", checkImageScratch + `exec "$@"`, "hive-image-save", "78", "1610612736", "1879048192",
-			"podman", "image", "save", "--quiet", "--format", "oci-archive", "--uncompressed", "$HOME",
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("got  %q\nwant %q", got, want)
-		}
-		if ImageScratchMemoryMax != zone.ImageScratchBytes+256<<20 {
-			t.Errorf("the save's memory cap is %d", ImageScratchMemoryMax)
-		}
-		// No mount of its own on either unit: inside the zone it would keep
-		// Podman from running newuidmap, and outside it is not needed.
-		for _, arg := range got {
-			if strings.HasPrefix(arg, "--property=TemporaryFileSystem=/run/user") {
-				t.Errorf("a unit mounts the scratch itself: %q", arg)
-			}
-		}
-	})
-	t.Run("a Docker archive stays private until Podman finishes", func(t *testing.T) {
-		cmd := []string{"podman", "image", "save", "--quiet", "--format", "docker-archive", "abcd"}
-		call := Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", ImageScratch: true}
-		got, err := call.Args(cmd...)
-		if err != nil || !slices.Contains(got, checkImageScratch+saveDockerArchive) || !slices.Equal(got[len(got)-len(cmd):], cmd) {
-			t.Fatalf("Docker save: %q, %v", got, err)
-		}
-		call.ImageScratch = false
-		got, err = call.Args(cmd...)
-		if err != nil || slices.Contains(got, "sh") || !slices.Equal(got[len(got)-len(cmd):], cmd) {
-			t.Fatalf("disk retry: %q, %v", got, err)
-		}
-	})
-	t.Run("the small unit never mounts the scratch", func(t *testing.T) {
-		for _, command := range [][]string{{"podman", "ps"}, {"systemctl", "--user", "is-active", "x.service"}, imageSave} {
-			got, err := Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123"}.Args(command...)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, arg := range got {
-				if strings.Contains(arg, "hive-image") || strings.Contains(arg, "TMPDIR") || strings.Contains(arg, "MemorySwapMax") || strings.Contains(arg, "RuntimeDirectory") {
-					t.Errorf("%q without ImageScratch has %q", command, arg)
-				}
-			}
-			if !slices.Contains(got, "--property=MemoryMax=4G") {
-				t.Errorf("the zone's other settings are lost: %q", got)
-			}
-		}
-	})
-	t.Run("only a similar line is kept", func(t *testing.T) {
-		other := strings.Replace(zone.ImageScratchSetting(2000), "size=", "size=1", 1)
-		got, err := Call{UID: 2000, DropIn: []byte("[Service]\n" + other + "\n"), Unit: "x"}.Args("podman", "ps")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(got, "--property="+other) {
-			t.Errorf("a line that is not hive's own was dropped: %q", got)
-		}
-		if HasImageScratch(2000, []byte("[Service]\n"+other+"\n")) {
-			t.Error("a different line counts as the scratch")
-		}
-		if HasImageScratch(2001, scratchDropIn(2000)) {
-			t.Error("another zone's line counts as the scratch")
-		}
-		if !HasImageScratch(2000, scratchDropIn(2000)) {
-			t.Error("hive's own line does not count as the scratch")
-		}
-		if HasImageScratch(2000, []byte("[Unit]\n"+zone.ImageScratchSetting(2000)+"\n")) {
-			t.Error("a line outside [Service] counts as the scratch")
-		}
-	})
-	t.Run("refused", func(t *testing.T) {
-		for name, call := range map[string]struct {
-			call    Call
-			command []string
-		}{
-			"with a terminal":         {Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", TTY: true, ImageScratch: true}, imageSave},
-			"another command":         {Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", ImageScratch: true}, []string{"podman", "image", "load"}},
-			"systemctl":               {Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", ImageScratch: true}, []string{"systemctl", "--user", "status"}},
-			"a shell":                 {Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", ImageScratch: true}, []string{"sh", "-c", "podman image save x"}},
-			"no unit":                 {Call{UID: 2000, DropIn: scratchDropIn(2000), ImageScratch: true}, imageSave},
-			"a unit that is a path":   {Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "../x", ImageScratch: true}, imageSave},
-			"a unit with a dot":       {Call{UID: 2000, DropIn: scratchDropIn(2000), Unit: "x.service", ImageScratch: true}, imageSave},
-			"no scratch in the zone":  {Call{UID: 2000, DropIn: []byte("[Service]\nTemporaryFileSystem=/run:ro\n"), Unit: "hive-call-0123", ImageScratch: true}, imageSave},
-			"another zone's scratch":  {Call{UID: 2001, DropIn: scratchDropIn(2000), Unit: "hive-call-0123", ImageScratch: true}, imageSave},
-			"the scratch and nothing": {Call{UID: 2000, DropIn: []byte("[Service]\n" + zone.ImageScratchSetting(2000) + "\n"), Unit: "x"}, []string{"podman", "ps"}},
-		} {
-			if got, err := call.call.Args(call.command...); err == nil {
-				t.Errorf("%s: built %q", name, got)
-			}
 		}
 	})
 }

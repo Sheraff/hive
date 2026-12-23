@@ -95,15 +95,3 @@ func TestZoneConfRefuses(t *testing.T) {
 		t.Errorf("a folder named zone.conf: got %q", problems)
 	}
 }
-
-// A config without zone.conf has the digest it had before zone.conf was
-// read: hive config digest v1 of valid(), worked out by hand.
-func TestBackupDigestWithoutZoneConf(t *testing.T) {
-	cfg, problems := Load(valid())
-	if len(problems) > 0 {
-		t.Fatal(problems)
-	}
-	if got, want := cfg.BackupDigest(), "4577813b3bc3b021d6f5347bb49967e7c6978a0d29bac597892473fc473561ed"; got != want {
-		t.Errorf("digest = %s, want %s", got, want)
-	}
-}

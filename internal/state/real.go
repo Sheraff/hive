@@ -74,7 +74,6 @@ func (Real) Stat(path string) (Info, error) {
 	switch {
 	case fi.Mode().IsRegular():
 		info.Kind = File
-		info.Size = fi.Size()
 	case fi.IsDir():
 		info.Kind = Dir
 	case fi.Mode()&fs.ModeSymlink != 0:

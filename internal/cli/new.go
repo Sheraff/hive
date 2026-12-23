@@ -323,7 +323,6 @@ func newCommand(env Env, o options, _ []string) int {
 			note("--volume %s now defaults to %s. Use --volume-name %s-data to keep the previous name.", volumes[0].Target, volumes[0].Name, name)
 		}
 		note("Podman reuses %s if already present in zone %s. Check hive storage --live on the target.", strings.Join(preview.NewVolumes, ", "), opt.zone)
-		note("Backups copy %s cold by default: hive backup prepare stops the apps of zone %s while it copies. No backup script or [backup] line is needed. See hive help backups.", strings.Join(preview.NewVolumes, ", "), opt.zone)
 		if !newZone && !createNetwork {
 			note("For fresh data, keep%s on both preview and apply.", preview.ScopeFlags())
 		}

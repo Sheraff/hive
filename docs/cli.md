@@ -72,7 +72,6 @@ For several apps in the same zone, choose the view that fits the question.
 | Which releases did Hive try in this zone? | `hive history --zone shared` |
 | What release state is saved for each installed app? | `hive release status --zone shared` |
 | Is any volume left behind in this zone? | `hive storage --zone shared --live` |
-| What would a backup of this zone copy and stop? | [`hive backup plan --zone shared`](backup.md) |
 | Do the apps pass their individual checks? | `hive diagnose --zone shared` |
 | Are all declared apps ready in the same observation? | `hive wait --zone shared --timeout 2m` |
 
@@ -175,11 +174,11 @@ build. Update the CLI, service, timer and calling scripts together.
 Positional app and zone names, implicit full applies and the former
 top-level release commands are no longer accepted.
 
-Switch the [backup job](backup.md#feed-your-backup-system) and app
-config together. Hive refuses legacy `backup.sh`, `verify.sh` and
-`script` policies when loading the config. Prepare now needs
-`--allow-stop` for any planned interruption. Only schema 2 generations
-can be verified and restored with this version.
+Use your host backup system for backups and restores. Remove `[backup]`
+sections from app settings and delete any zone-level `backup.conf`.
+The first apply removes the temporary image export mount by restarting
+each zone that has it. Review `hive apply --all --dry-run` and plan
+for the interruption.
 
 For scripts that generate `proxy.caddy`, include the
 [internal path guard](reference.md#internal-paths-on-public-sites) first in

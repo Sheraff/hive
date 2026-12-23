@@ -352,7 +352,7 @@ func start(t *testing.T, first bool) *machine {
 		}
 		m.vm("stop").Run()
 	})
-	m.freshGuest(t, 1000)
+	m.freshGuest(t)
 	if first {
 		setup(t, m)
 	} else {
@@ -372,8 +372,7 @@ func start(t *testing.T, first bool) *machine {
 }
 
 // freshGuest starts a new disk with the test clock, helpers and accounts.
-// A replacement guest can have a different owner UID.
-func (m *machine) freshGuest(t *testing.T, owner int) {
+func (m *machine) freshGuest(t *testing.T) {
 	t.Helper()
 	here := filepath.Dir(m.script)
 	binary, err := program()
@@ -386,8 +385,7 @@ func (m *machine) freshGuest(t *testing.T, owner int) {
 	// the step measures: the chains that push images wait for a tick that
 	// is near to pass (clearOfTick), up to two minutes. So the machine is
 	// started with its clock a minute after the next half hour: it has 29
-	// minutes without a tick. The timer
-	// is as "hive setup" installs it; nothing of it is changed. The
+	// minutes without a tick. The timer is as "hive setup" installs it. The
 	// machine's own time synchronisation is switched off, as the first
 	// thing done in it, so that nothing puts the clock back; had it done so
 	// already, the clock is set from the hardware clock once more.
@@ -440,7 +438,7 @@ date +%s`)
 	// The IDs are given: once zones exist, useradd would pick the next
 	// free ID after theirs, inside the zones' own range.
 	// (The proxy's file as its package installs it is kept, to compare.)
-	m.must(t, fmt.Sprintf(`mkdir -p %s && useradd -u %d -m -s /bin/bash owner && useradd -u 1001 -m -s /bin/bash bob && cp /etc/caddy/Caddyfile /root/Caddyfile.package`, configDir, owner))
+	m.must(t, `mkdir -p `+configDir+` && useradd -u 1000 -m -s /bin/bash owner && useradd -u 1001 -m -s /bin/bash bob && cp /etc/caddy/Caddyfile /root/Caddyfile.package`)
 }
 
 // program builds hive, once for the run: every chain sends the same program
@@ -625,7 +623,7 @@ func (m *machine) containers(t *testing.T, zone string) string {
 	return m.must(t, `in-zone `+zone+` podman ps --all --sort names --format '{{.Names}} {{.Status}}'`)
 }
 
-// settled waits for normal boot or a backup restart. It observes the
+// settled waits for the units to finish starting. It observes the
 // precise container set and the user units without starting anything.
 func (m *machine) settled(t *testing.T, what string, within time.Duration, zone string, names ...string) {
 	t.Helper()

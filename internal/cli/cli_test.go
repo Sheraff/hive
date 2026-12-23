@@ -210,12 +210,6 @@ func TestHelpNamesEveryVerb(t *testing.T) {
 		if sub, ok := strings.CutPrefix(verb, "release "); ok {
 			index, item = helpRelease, sub
 		}
-		if sub, ok := strings.CutPrefix(verb, "backup "); ok {
-			index, item = helpBackup, sub
-		}
-		if sub, ok := strings.CutPrefix(verb, "recovery "); ok {
-			index, item = helpRecovery, sub
-		}
 		present := strings.Contains(index, "\n  "+item+" ")
 		hidden := verb == "serve" || verb == "probe" || verb == "select-release"
 		if present == hidden {
@@ -308,6 +302,10 @@ func TestUsage(t *testing.T) {
 	}{
 		{[]string{"--json"}, "Name a command"},
 		{[]string{"deploy"}, `There is no command "deploy".`},
+		{[]string{"backup", "plan", "--all"}, `There is no command "backup".`},
+		{[]string{"recovery", "release"}, `There is no command "recovery".`},
+		{[]string{"setup", "--recovery"}, "Unknown option --recovery."},
+		{[]string{"__zone-volume"}, `There is no command "__zone-volume".`},
 		{[]string{"help", "deploy"}, `There is no command "deploy".`},
 		{[]string{"apply", "--force"}, "Unknown option --force."},
 		{[]string{"apply", "--dry-run", "shared"}, "Choose exactly one target"},

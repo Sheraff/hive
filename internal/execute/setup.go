@@ -37,8 +37,6 @@ type Setup struct {
 	Settings settings.Settings
 	// SettingsPath is where that file is.
 	SettingsPath string
-	// Recovery is only for an isolated, empty restore target.
-	Recovery bool
 }
 
 // Install sets hive up on the machine, or sets it up again with a newer
@@ -69,24 +67,6 @@ func Install(s Setup, say func(line string)) error {
 	if info, err := os.Stat(s.Settings.Config); err != nil || !info.IsDir() {
 		return fmt.Errorf("the config folder %s does not exist or is not a folder", s.Settings.Config)
 	}
-	hold := RecoveryHold{}
-	if s.Recovery {
-		if owner == "root" {
-			return errors.New("recovery requires a non-root Hive owner")
-		}
-		if err := recoverySettings(s.SettingsPath); err != nil {
-			return err
-		}
-		if err := emptyRecoveryTarget(plan.HomesDir, plan.QuadletsDir, plan.FoldersDir); err != nil {
-			return err
-		}
-		if err := hold.Begin(); err != nil {
-			return fmt.Errorf("cannot put Hive into recovery: %w", err)
-		}
-		say("Recovery is held. Restore a verified generation before starting any applications.")
-	} else if hold.Active() {
-		return errors.New("this host is held for recovery. Use hive backup restore and hive recovery release")
-	}
 
 	// The program: the one that runs now, copied to its place.
 	self, err := os.Executable()
@@ -101,7 +81,7 @@ func Install(s Setup, say func(line string)) error {
 
 	// Its settings.
 	if err := os.Mkdir(plan.EtcDir, 0o755); err == nil {
-		// A rescue shell can have umask 077. Zones must be able to
+		// Setup can run with umask 077. Zones must be able to
 		// traverse this directory to read the installed common files.
 		if err := os.Chmod(plan.EtcDir, 0o755); err != nil {
 			return err
@@ -176,11 +156,7 @@ func Install(s Setup, say func(line string)) error {
 	if err := run(systemctl, "enable", "--quiet", "--now", plan.UpdateTimer); err != nil {
 		return fmt.Errorf("%w. See: systemctl status %s", err, plan.UpdateTimer)
 	}
-	if s.Recovery {
-		say(plan.UpdateTimer + " is enabled. Its update service skips every run while recovery is held.")
-	} else {
-		say(plan.UpdateTimer + " is enabled and runs: every half hour, hive looks for newer images in every zone.")
-	}
+	say(plan.UpdateTimer + " is enabled and runs: every half hour, hive looks for newer images in every zone.")
 	return nil
 }
 

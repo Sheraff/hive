@@ -23,7 +23,7 @@ func Apply(env Env, o Request) int {
 	}
 	code := applyForReal(env, o, &summary)
 	summary.OK = code == exitDone
-	if !summary.OK && summary.Code == "" {
+	if !summary.OK {
 		summary.failureAdvice(o)
 	}
 	if !o.JSON {
@@ -263,12 +263,6 @@ func applyForReal(env Env, o Request, summary *applyResult) int {
 		return exitRefused
 	}
 	summary.Config = m.Folder
-	if o.RecoveryConfigSHA256 != "" && m.Config.BackupDigest() != o.RecoveryConfigSHA256 {
-		summary.Code = "config_changed"
-		summary.Error = "The installed configuration changed during recovery. Nothing was started."
-		fmt.Fprintln(env.Stderr, summary.Error)
-		return exitRefused
-	}
 	result, err := diff.Compare(m.Desired, env.State)
 	if err != nil {
 		unreadable(env, err)

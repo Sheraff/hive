@@ -10,8 +10,12 @@ These are declarations and expected locations. Hive reads config and local
 accounts. It does not open the data, inspect a running container or test
 permissions. A missing row cannot prove that data is unused. Check older
 config, current mounts and backups before removing an app or pruning a zone.
-To see what a backup copies and stops, see [Back up and restore app data](backup.md).
 Pruning a zone deletes its home, including retained volumes.
+
+The host backup system owns snapshots and restores. Check that it covers
+the zone homes and the original paths of shared folders and bind mounts.
+A folder view under `/var/lib/hive/folders` exposes the original files.
+Image rollback leaves data changes in place.
 
 ## Give a new app persistent data
 
@@ -31,11 +35,7 @@ needs a fresh start. Avoid adding [Podman's U option](https://docs.podman.io/en/
 as a workaround. It recursively changes ownership of the source.
 Omit `--dry-run` to
 write the app folder. Review `hive storage --app notes` and `hive apply --app notes --dry-run`
-before applying. The new volume needs no backup settings:
-`hive backup plan --zone shared` shows it copied while the zone is stopped,
-as described in [Back up and restore app data](backup.md#add-an-app-with-a-volume). Test an update
-against a backup when the app migrates data. An image rollback leaves data
-changes in place.
+before applying. Test data migrations on a separate copy first.
 
 ### Mount several volumes
 

@@ -58,11 +58,6 @@ func TestMay(t *testing.T) {
 	}
 	nothing := map[Action]bool{}
 	update := map[Action]bool{Update: true}
-	// Root may ask everything but what is the owner's alone.
-	root := map[Action]bool{}
-	for _, a := range Actions {
-		root[a] = a != Backup
-	}
 	// What the installed config gives: one zone may ask for an update.
 	table := Table{"hooks": {Update}, "quiet": {}}
 	tests := []struct {
@@ -71,7 +66,7 @@ func TestMay(t *testing.T) {
 		may    map[Action]bool
 		why    string // part of every refusal
 	}{
-		{"root", Caller{Kind: Root}, root, "hive refuses root: only the owner of this machine's hive may ask for \"backup\"."},
+		{"root", Caller{Kind: Root}, everything, ""},
 		{"the owner", Caller{Kind: Owner, UID: 1000, Name: "ada"}, everything, ""},
 		{"another user", Caller{Kind: Other, UID: 1001, Name: "bob"}, nothing, "hive refuses the user bob (ID 1001): only root and the owner"},
 		{"a zone", Caller{Kind: Zone, UID: 2000, Zone: "alpha"}, nothing, `hive refuses the zone alpha (ID 2000): the zone alpha may not ask for`},
@@ -98,32 +93,6 @@ func TestMay(t *testing.T) {
 				t.Errorf("%s, %s: refused with %q, want it to say %q", tt.name, a, why, tt.why)
 			}
 		}
-	}
-}
-
-// A backup is the owner's alone: root, a zone, and a table that would give
-// it to a zone are all refused, and no config can give it.
-func TestABackupIsTheOwners(t *testing.T) {
-	if !reflect.DeepEqual(OwnerOnly, []Action{Backup}) {
-		t.Errorf("unexpected owner-only actions %v", OwnerOnly)
-	}
-	table := Table{"hooks": {Backup, Update}}
-	for _, c := range []Caller{
-		{Kind: Root, UID: 0, Name: "root"},
-		{Kind: Zone, UID: 2005, Zone: "hooks"},
-		{Kind: Zone, UID: 131400679, Zone: "hooks", SubID: true},
-		{Kind: Other, UID: 1001, Name: "bob"},
-		{Kind: Other, UID: -1},
-	} {
-		if ok, why := May(c, Backup, table); ok || why == "" {
-			t.Errorf("%s may ask for a backup", c)
-		}
-	}
-	if ok, _ := May(Caller{Kind: Owner, UID: 1000, Name: "ada"}, Backup, nil); !ok {
-		t.Error("the owner may not ask for a backup")
-	}
-	if _, problems := ParseTable([]byte("hooks = backup\n")); len(problems) != 1 {
-		t.Errorf("a table gives a backup: %q", problems)
 	}
 }
 

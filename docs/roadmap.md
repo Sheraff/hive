@@ -53,5 +53,5 @@ available today, see the [operator reference](reference.md).
   short CPU and memory history, per-app limits and a scheduled isolation
   check if the host needs them. Measure their cost on an idle system.
 - **Maintenance.** Keep CLI, service and timer upgrades together. Rehearse
-  [backup and recovery](../test/recovery/README.md) before changing retention,
-  volume cleanup or upgrade automation.
+  [upgrades and rollback](../test/recovery/README.md) before changing
+  retention, volume cleanup or upgrade automation.

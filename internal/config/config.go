@@ -7,11 +7,10 @@
 //	    <zone>/                 one folder per zone
 //	      zone.network          optional: the network that apps of this zone may join
 //	      zone.conf             optional: the owner's settings for this zone (zoneconf.go)
-//	      backup.conf           optional: retained volumes that no app mounts (backup.go)
 //	      <app>/                one folder per app
 //	        <app>.container     what Podman runs
 //	        proxy.caddy         optional: the app's hostname block
-//	        hive.conf           optional: shared folders, updates, rights and backup policy
+//	        hive.conf           optional: shared folders, updates and rights
 //
 // Whether a published port is inside the block of its zone depends on the
 // zone's user ID, which only the machine knows: package plan checks that.
@@ -53,13 +52,8 @@ type Zone struct {
 	Name    string
 	Apps    []App  // sorted by name
 	Network []byte // zone.network, byte for byte; nil when the zone has none
-	// Retained is the [retained] section of backup.conf: named volumes that
-	// the zone keeps without an app, by name. Nil without the section.
-	Retained map[string]string
 	// Memory overrides the host default. Empty means inherit.
-	Memory     string
-	backupConf []byte // backup.conf, byte for byte; nil when absent
-	zoneConf   []byte // zone.conf, byte for byte; nil when absent
+	Memory string
 }
 
 // App is one folder under zones/<zone>/.
@@ -88,10 +82,6 @@ type App struct {
 	// its container the way to the service's socket (socket.go).
 	May    []rights.Action
 	Socket bool
-	// Backup is the [backup] section of its hive.conf: a class for each
-	// named volume, folder:NAME or bind:/target. Nil without the section:
-	// its named volumes are then cold, and any other mount unclassified.
-	Backup map[string]string
 }
 
 // ContainerPath is where the app's .container file is in the config folder.
@@ -212,17 +202,13 @@ func (l *loader) zone(name string) Zone {
 				z.Network = data
 				l.networkFile(path, data)
 			}
-		case entry.Name() == backupConfName:
-			l.backupConf(&z, path)
-		case entry.Name() == backupScriptName || entry.Name() == verifyScriptName:
-			l.problem(path, noScripts)
 		case entry.Name() == zoneConfName:
 			l.zoneConf(&z, path)
 		case strings.HasSuffix(entry.Name(), ".container") && !entry.IsDir():
 			app := strings.TrimSuffix(entry.Name(), ".container")
 			l.problem(path, "an app has a folder of its own. Move this file to %s/%s/%s.", dir, app, entry.Name())
 		case !entry.IsDir():
-			l.problem(path, "only folders belong in a zone's folder, one per app, apart from zone.network, zone.conf and %s. Move or delete it.", backupConfName)
+			l.problem(path, "only folders belong in a zone's folder, one per app, apart from zone.network and zone.conf. Move or delete it.")
 		case !zone.ValidName(entry.Name()):
 			l.problem(path, "an app name is made of %s. Rename the folder.", zone.NameRule)
 		default:
@@ -276,12 +262,10 @@ func (l *loader) app(zoneName, name string) (App, bool) {
 			for _, p := range problems {
 				l.problems = append(l.problems, path+", "+p)
 			}
-			a.Folders, a.May, a.Policy, a.Backup = conf.Folders, conf.May, conf.Policy, conf.Backup
+			a.Folders, a.May, a.Policy = conf.Folders, conf.May, conf.Policy
 			badConf = !ok || len(problems) > 0
-		case backupScriptName, verifyScriptName:
-			l.problem(path, noScripts)
 		default:
-			l.problem(path, "hive does not read this file, so nothing would be installed for it. An app's folder holds %s, for a site %s, and for what the app asks of hive (shared folders, rights, backup policy) %s. Move or delete it.", containerName, proxyName, hiveConfName)
+			l.problem(path, "hive does not read this file, so nothing would be installed for it. An app's folder holds %s, for a site %s, and for what the app asks of hive (shared folders, rights) %s. Move or delete it.", containerName, proxyName, hiveConfName)
 		}
 	}
 	// A hive.conf with a problem says nothing sure about which folders and
@@ -432,8 +416,7 @@ func (l *loader) readPlain(path string) ([]byte, bool) {
 
 const maxZoneFile = 1 << 20
 
-// readZoneFile bounds zone.conf and backup.conf. These files control the
-// zone's resources and retained volumes, so refuse world-writable files.
+// readZoneFile bounds zone.conf and refuses world-writable settings.
 func (l *loader) readZoneFile(path string) ([]byte, bool) {
 	info := l.plain(path)
 	switch {
@@ -460,9 +443,6 @@ func (l *loader) readZoneFile(path string) ([]byte, bool) {
 	case len(data) > maxZoneFile:
 		l.problem(path, "this file is larger than %d bytes. Keep it short: hive reads it whole.", maxZoneFile)
 		return nil, false
-	case len(data) == 0:
-		// BackupDigest distinguishes a present but empty file from an absent one.
-		return []byte{}, true
 	}
 	return data, true
 }

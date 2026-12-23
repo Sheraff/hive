@@ -96,11 +96,7 @@ func (f *Fake) Stat(path string) (Info, error) {
 		return Info{}, err
 	}
 	if node, ok := f.Nodes[path]; ok {
-		info := node.Info
-		if info.Kind == File {
-			info.Size = int64(len(node.Content))
-		}
-		return info, nil
+		return node.Info, nil
 	}
 	return Info{Kind: Absent}, nil
 }

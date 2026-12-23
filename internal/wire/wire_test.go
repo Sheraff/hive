@@ -18,18 +18,10 @@ func TestFrames(t *testing.T) {
 		{FrameStdout, bytes.Repeat([]byte{0, 255, '\n'}, 5000)},
 		{FrameExit, ExitStatus(7)},
 	}
-	var reused bytes.Buffer
-	var buf frameBuffer
 	for _, f := range sent {
 		if err := WriteFrame(&conn, f.kind, f.payload); err != nil {
 			t.Fatal(err)
 		}
-		if err := buf.write(&reused, f.kind, f.payload); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if !bytes.Equal(conn.Bytes(), reused.Bytes()) {
-		t.Fatal("reusing the send buffer changed the frames")
 	}
 	for i, want := range sent {
 		kind, payload, err := ReadFrame(&conn)

@@ -53,9 +53,8 @@ func (c *Client) Present() bool {
 // Refused is an answer of the service that is not a success: what it said,
 // for the person who asked.
 type Refused struct {
-	Status        int
-	Message       string
-	RecoveryPhase string
+	Status  int
+	Message string
 }
 
 func (r *Refused) Error() string { return r.Message }
@@ -104,7 +103,7 @@ func refusal(resp *http.Response) error {
 		// An unrelated or truncated HTTP body is not an operator diagnostic.
 		said.Error = fmt.Sprintf("Hive's service returned HTTP %d without a readable error. Check hive version --service.", resp.StatusCode)
 	}
-	return &Refused{Status: resp.StatusCode, Message: said.Error, RecoveryPhase: said.RecoveryPhase}
+	return &Refused{Status: resp.StatusCode, Message: said.Error}
 }
 
 // JSON sends a request and reads the answer into v.

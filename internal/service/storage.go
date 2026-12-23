@@ -41,29 +41,12 @@ func (s *Server) storage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.storageScan.Unlock()
-	result, err := s.liveStorage(r.Context())
+	users, _, err := s.accounts()
 	if err != nil {
 		answer(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
-}
-
-// storageBudget is how much Podman metadata one inventory reads in all.
-const storageBudget = 4 << 20
-
-// liveStorage is one bounded inventory of the volumes of every zone account
-// and of the mounted host views, as GET /v1/storage answers it. The caller
-// holds storageScan. Only an unreadable list of accounts is an error; what
-// a zone cannot answer is said in its row, and the result is then not
-// Complete.
-func (s *Server) liveStorage(ctx context.Context) (look.LiveStorage, error) {
-	users, _, err := s.accounts()
-	if err != nil {
-		return look.LiveStorage{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	result := look.LiveStorage{Source: "podman", Time: s.Now(), Complete: true, Zones: []look.StorageZone{}}
 	result.ViewSource = "mountinfo"
@@ -82,41 +65,34 @@ func (s *Server) liveStorage(ctx context.Context) (look.LiveStorage, error) {
 		}
 		slices.SortFunc(result.Views, func(a, b look.LiveView) int { return strings.Compare(a.View, b.View) })
 	}
-	left := storageBudget
+	left := 4 << 20
 	for _, u := range users {
 		name, ok := u.ZoneName()
 		if !ok {
 			continue
 		}
-		z := s.zoneStorage(ctx, name, u.UID, &left)
+		z := look.StorageZone{Zone: name}
+		if ctx.Err() != nil || left <= 0 {
+			z.Problem = "Inventory budget exhausted."
+		} else {
+			out, _, code, err := s.askFor(ctx, 5*time.Second, u.UID, true, "sh", "-c", storageScript, "hive-storage")
+			left -= len(out)
+			switch {
+			case errors.Is(err, ErrZoneStopped):
+				z.Problem = "Zone stopped. No live observations."
+			case err != nil || code != 0 || left < 0:
+				z.Problem = "Cannot read bounded Podman metadata. Retry after updates settle."
+			default:
+				if err := z.ParseVolumes(out); err != nil {
+					z.Problem = err.Error()
+				}
+			}
+		}
 		result.Complete = result.Complete && z.Problem == ""
 		result.Zones = append(result.Zones, z)
 	}
-	return result, nil
-}
-
-// zoneStorage lists the named volumes of one zone account and every
-// container that references them, from the zone's own Podman, without
-// waking a stopped zone. left is what remains of the inventory's budget.
-func (s *Server) zoneStorage(ctx context.Context, name string, uid int, left *int) look.StorageZone {
-	z := look.StorageZone{Zone: name}
-	if ctx.Err() != nil || *left <= 0 {
-		z.Problem = "Inventory budget exhausted."
-		return z
-	}
-	out, _, code, err := s.askFor(ctx, 5*time.Second, uid, true, "sh", "-c", storageScript, "hive-storage")
-	*left -= len(out)
-	switch {
-	case errors.Is(err, ErrZoneStopped):
-		z.Problem = "Zone stopped. No live observations."
-	case err != nil || code != 0 || *left < 0:
-		z.Problem = "Cannot read bounded Podman metadata. Retry after updates settle."
-	default:
-		if err := z.ParseVolumes(out); err != nil {
-			z.Problem = err.Error()
-		}
-	}
-	return z
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
 }
 
 // A named volume may be anonymous, unused or left behind by a deleted

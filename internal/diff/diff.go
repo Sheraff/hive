@@ -153,20 +153,11 @@ type comparer struct {
 	restartManagers   bool // a file that every user manager reads has changed
 	restartContainers bool // the Podman settings of the zones have changed
 	reloadUnits       bool // the units that exist for zones only have changed
-
-	// held compares for a held recovery (CompareHeld): no app is
-	// installed or started, and the web proxy is left alone. releasing
-	// says that its release began: apps may be installed and run.
-	held, releasing bool
 }
 
 // Compare lists what must change for the machine behind r to match d.
 func Compare(d *plan.Desired, r state.Reader) (*Result, error) {
-	return compare(d, r, false, false)
-}
-
-func compare(d *plan.Desired, r state.Reader, held, releasing bool) (*Result, error) {
-	c := &comparer{r: r, users: map[string]state.User{}, units: map[string]state.Unit{}, planned: map[string]bool{}, held: held, releasing: releasing}
+	c := &comparer{r: r, users: map[string]state.User{}, units: map[string]state.Unit{}, planned: map[string]bool{}}
 	users, err := r.Users()
 	if err != nil {
 		return nil, err
@@ -185,11 +176,7 @@ func compare(d *plan.Desired, r state.Reader, held, releasing bool) (*Result, er
 	c.firewall(&d.Firewall)
 	c.shared(&d.Shared)
 	// A site goes before its app goes, and comes after its app has come.
-	// A held recovery has no app to serve: the proxy waits for the release.
-	pending := ""
-	if !c.held {
-		pending = c.proxyRemovals(&d.Proxy, c.pendingProxy(&d.Proxy))
-	}
+	pending := c.proxyRemovals(&d.Proxy, c.pendingProxy(&d.Proxy))
 	c.dir(Zones, &d.HomesDir)
 	if len(d.Folders()) > 0 {
 		c.dir(Zones, &d.FoldersDir)
@@ -198,9 +185,7 @@ func compare(d *plan.Desired, r state.Reader, held, releasing bool) (*Result, er
 		c.zone(&d.Zones[i])
 	}
 	c.strayFolders(d)
-	if !c.held {
-		c.proxy(&d.Proxy, pending)
-	}
+	c.proxy(&d.Proxy, pending)
 	c.leftovers(d, users)
 
 	if c.err != nil {

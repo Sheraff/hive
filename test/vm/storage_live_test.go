@@ -33,8 +33,14 @@ func checkLiveStorage(t *testing.T, m *machine) {
 		}
 		return volumes
 	}
-	if got := read(true); len(got) != 1 || got["alpha/api-data"].Comparison != "matching" {
-		t.Fatalf("installed: %+v", got)
+	installed := read(true)
+	api := installed["alpha/api-data"]
+	claim := look.VolumeUse{Container: "api", Target: "/data", Access: "rw"}
+	live := claim
+	live.State = "running"
+	if len(installed) != 1 || !api.Present || api.Comparison != "matching" ||
+		len(api.Claims) != 1 || api.Claims[0] != claim || len(api.References) != 1 || api.References[0] != live {
+		t.Fatalf("installed: %+v", installed)
 	}
 	if out, code := m.sh("setpriv --reuid 2000 --regid 2000 --clear-groups hive storage --live 2>&1"); code == 0 || !strings.Contains(out, "may not ask for") {
 		t.Fatalf("zone: %s", out)
@@ -85,7 +91,10 @@ exit 1`)
 	}
 	m.must(t, "sed -i 's|^Volume=replacement:|Volume=api-data:|' "+configDir+"/zones/alpha/api/api.container")
 	got = read(true)
-	if got["alpha/api-data"].Comparison != "different" || got["alpha/future"].Comparison != "missing" {
+	api = got["alpha/api-data"]
+	claim.Target, claim.Access = "/changed", "ro"
+	if api.Comparison != "different" || got["alpha/future"].Comparison != "missing" ||
+		len(api.Claims) != 1 || api.Claims[0] != claim || len(api.References) != 1 || api.References[0] != live {
 		t.Fatalf("pending: %+v", got)
 	}
 	m.must(t, "printf '[Container]\nPublishPort=invalid\n' >"+configDir+"/zones/alpha/web/web.container")

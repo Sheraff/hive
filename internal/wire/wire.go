@@ -24,10 +24,6 @@
 //	POST /v2/apply   ?intent= &scope= &new-volume= &json=1 &no-dns-check=1   apply
 //	GET  /v1/prune                                the zones whose folder is gone, as JSON
 //	POST /v1/prune    ?zone=...                   a stream
-//	POST /v2/backup/capture                      101, then a backup session (owner alone, backup.go)
-//	POST /v2/backup/restore                      101, then a backup session (owner alone)
-//	GET  /v2/recovery/release                    preview only, backup.RecoveryResult (owner alone)
-//	POST /v2/recovery/release                    backup.RecoveryResult (owner alone)
 //
 // "arg" is one word of the command of a shell, and "zone" one zone to
 // delete; each is there as often as it takes. "config" is another config
@@ -103,8 +99,6 @@ func TextOperation(path string, q url.Values) bool {
 // Error is the body of an answer that is not a success.
 type Error struct {
 	Error string `json:"error"`
-	// A refused recovery release can have started applications already.
-	RecoveryPhase string `json:"recoveryPhase,omitempty"`
 }
 
 // Event is one line of a stream: something the command printed, or, last,
@@ -168,27 +162,13 @@ const frameMax = 1 << 20
 
 // WriteFrame writes one frame.
 func WriteFrame(w io.Writer, kind byte, payload []byte) error {
-	var buf frameBuffer
-	return buf.write(w, kind, payload)
-}
-
-// frameBuffer keeps the space for the largest frame so far. Each call
-// writes the whole frame immediately, including its five-byte header.
-type frameBuffer []byte
-
-func (b *frameBuffer) write(w io.Writer, kind byte, payload []byte) error {
 	if len(payload) > frameMax {
 		return errors.New("a frame is too long")
 	}
-	size := 5 + len(payload)
-	if len(*b) < size {
-		*b = make([]byte, size)
-	}
-	buf := (*b)[:size]
+	buf := make([]byte, 5, 5+len(payload))
 	buf[0] = kind
 	binary.BigEndian.PutUint32(buf[1:], uint32(len(payload)))
-	copy(buf[5:], payload)
-	_, err := w.Write(buf)
+	_, err := w.Write(append(buf, payload...))
 	return err
 }
 

@@ -5,11 +5,10 @@
 // that number into a kind of caller, and May says what that caller may do.
 // Both only compute.
 //
-// Root and the owner may do everything but what is the owner's alone
-// (OwnerOnly). A zone may do what the config gives it, which is written
-// per app (the line "may" of an app's hive.conf) and installed by "hive
-// apply" as one table for the service to read (Table). Nobody else may do
-// anything.
+// Root and the owner may do everything. A zone may do what the config
+// gives it, which is written per app (the line "may" of an app's hive.conf)
+// and installed by "hive apply" as one table for the service to read
+// (Table). Nobody else may do anything.
 //
 // A right is a zone's, never one app's: the kernel names a caller by its
 // user ID, and every container of a zone is the same caller.
@@ -40,21 +39,15 @@ const (
 	DryRun   Action = "dry-run"  // what "hive apply" would change
 	Apply    Action = "apply"    // make the machine match the config
 	Prune    Action = "prune"    // delete zones whose folder is gone
-	Backup   Action = "backup"   // capture or restore a backup, release a recovery
 )
 
 // Actions lists every action, for tests and for messages.
-var Actions = []Action{Hello, Status, Storage, History, Logs, Check, Recovery, Restart, Update, Shell, DryRun, Apply, Prune, Backup}
+var Actions = []Action{Hello, Status, Storage, History, Logs, Check, Recovery, Restart, Update, Shell, DryRun, Apply, Prune}
 
 // Grantable lists the actions that the config can give to an app, and so to
 // its zone (the line "may" of an app's hive.conf). Everything else is for
 // root and the owner alone, whatever a config says.
 var Grantable = []Action{Update}
-
-// OwnerOnly lists the actions of the owner alone: not root's, whose files
-// would not be the owner's, and never a zone's. A backup is written and
-// read by the owner's own command, as the owner.
-var OwnerOnly = []Action{Backup}
 
 // Kind is what a caller is to hive.
 type Kind int
@@ -140,12 +133,7 @@ type Table map[string][]Action
 // and for what reason, in one sentence.
 func May(c Caller, a Action, zones Table) (ok bool, why string) {
 	switch c.Kind {
-	case Owner:
-		return true, ""
-	case Root:
-		if slices.Contains(OwnerOnly, a) {
-			return false, fmt.Sprintf("hive refuses root: only the owner of this machine's hive may ask for %q. Run the command as the owner, without sudo.", a)
-		}
+	case Root, Owner:
 		return true, ""
 	case Zone:
 		var may []Action
@@ -154,7 +142,7 @@ func May(c Caller, a Action, zones Table) (ok bool, why string) {
 		}
 		// The table is written by "hive apply", and is read here as if it
 		// were not: an action that no config can give is given by no table.
-		if slices.Contains(may, a) && slices.Contains(Grantable, a) && !slices.Contains(OwnerOnly, a) {
+		if slices.Contains(may, a) && slices.Contains(Grantable, a) {
 			return true, ""
 		}
 		has := "No right on hive is given to it."
