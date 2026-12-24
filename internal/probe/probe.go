@@ -187,20 +187,44 @@ func verdict(err error, took time.Duration) string {
 	return "error: " + err.Error()
 }
 
-// Run tries every target at the same time and prints one line for each, in
-// the order given: the target, a space, the verdict.
+// Run prints one line per target in the order given, even when attempts
+// finish out of order.
 func Run(w io.Writer, targets []string) {
-	verdicts := make([]string, len(targets))
-	var wg sync.WaitGroup
-	for i, target := range targets {
-		wg.Go(func() {
-			verdicts[i] = Try(target)
-		})
-	}
-	wg.Wait()
+	verdicts := run(targets, Try)
 	for i, target := range targets {
 		fmt.Fprintf(w, "%s %s\n", target, verdicts[i])
 	}
+}
+
+// Each zone runs its own probe. A burst across zones can exhaust Linux's
+// ICMP reply budget and delay a firewall rejection past atOnce. Space the
+// starts of IP probes, leaving DNS, registry names, paths and listeners
+// free to run immediately. Each attempt still gets its full timeout.
+func run(targets []string, try func(string) string) []string {
+	const spacing = 16 * time.Millisecond
+	verdicts := make([]string, len(targets))
+	var wg sync.WaitGroup
+	start := func(i int) {
+		wg.Go(func() { verdicts[i] = try(targets[i]) })
+	}
+	var spaced []int
+	for i, target := range targets {
+		kind, rest, _ := strings.Cut(target, "/")
+		host, _, _ := strings.Cut(rest, "/")
+		if (kind == "tcp" || kind == "udp") && net.ParseIP(host) != nil {
+			spaced = append(spaced, i)
+		} else {
+			start(i)
+		}
+	}
+	for n, i := range spaced {
+		if n > 0 {
+			time.Sleep(spacing)
+		}
+		start(i)
+	}
+	wg.Wait()
+	return verdicts
 }
 
 // Parse reads what Run printed: the verdict of each target.

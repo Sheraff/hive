@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -112,6 +114,45 @@ func TestRunAndParse(t *testing.T) {
 	}
 	if got := Parse(out.String()); !reflect.DeepEqual(got, map[string]string{absent: Absent, open: Open}) {
 		t.Errorf("read back as %v", got)
+	}
+}
+
+func TestStaggerIPProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		targets := []string{
+			TCP("127.0.0.1", 22), UDP("::1", 22), Path("/run/hive"),
+			TCP("192.0.2.1", 80), UDP("2001:db8::1", 22),
+			DNS("example.org"), TCP("example.org", 443), Listen("127.0.0.1", 61000),
+		}
+		want := map[string]time.Duration{
+			targets[1]: 16 * time.Millisecond,
+			targets[3]: 32 * time.Millisecond,
+			targets[4]: 48 * time.Millisecond,
+		}
+		began := time.Now()
+		got := run(targets, func(target string) string {
+			if at := time.Since(began); at != want[target] {
+				t.Errorf("%s started after %s, want %s", target, at, want[target])
+			}
+			if target == targets[0] {
+				time.Sleep(patience) // A slow first attempt must not hold up the others.
+			}
+			return target
+		})
+		if !reflect.DeepEqual(got, targets) || time.Since(began) != patience {
+			t.Errorf("results %v after %s", got, time.Since(began))
+		}
+	})
+}
+
+func TestProhibitedRequiresPromptRejection(t *testing.T) {
+	for _, err := range []error{syscall.EHOSTUNREACH, syscall.EACCES, syscall.EPERM} {
+		if verdict(err, time.Second-time.Nanosecond) != Prohibited || verdict(err, time.Second) != Unreachable {
+			t.Errorf("wrong rejection timing for %v", err)
+		}
+	}
+	if verdict(syscall.ENETUNREACH, 0) != Unreachable {
+		t.Error("a missing route is not a firewall rejection")
 	}
 }
 
