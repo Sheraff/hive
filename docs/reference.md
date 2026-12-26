@@ -241,6 +241,10 @@ Changing this setting alone leaves the apps running. The service checks
 the installed rule before opening a terminal or running a single command.
 An unfinished edit or missing checkout leaves the installed rule in force.
 
+`hive list` shows which zones declare the restriction. `hive status` shows
+where Hive enforces it now. Both summarize the affected zones below the
+table. `hive status --app APP` shows the rule in the app's runtime details.
+
 The owner can explicitly authorize a command with
 `sudo hive shell --app webmail -- id`. It still runs as the container's
 configured user. To restore ordinary owner access, remove the line and

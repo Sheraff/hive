@@ -20,6 +20,11 @@ and `command` fields. Hive omits either field when its list is empty.
 For `list`, `ports`, `storage` and `status`, choose `--app APP`, `--zone ZONE`
 or omit both for the whole host. A zone name can equal an app name.
 
+For [root-only shell access](reference.md#zone-shell-access), look for
+`"shell": "root-only"` on the zone, including when using `--app`.
+`hive list --json` reports the declaration and `hive status --json` reports
+the installed rule. Both omit `shell` for unrestricted zones.
+
 | Command with `--json` | What it reads | Useful fields |
 |---|---|---|
 | `hive version [--service]` | Current executable and optionally the running service | `client.sha256`, optional `service.sha256`, `match`, revision and modified flag when available |
@@ -183,7 +188,7 @@ hive check --json
 
 Status shows observed state and health. Ports, hostnames, volume declarations and secret names come from config. `quadlet` compares the installed file with the plan. `matching` and `changed` compare bytes only. `desired-only` and `installed-only` mean one side is missing. `unverified` means the configuration could not be loaded. A matching file cannot tell you whether systemd has reloaded it.
 
-When available, trusted installed files let the owner ask for status, logs or a shell despite a broken config. Look for `configError` even after a successful status request. Ambiguous duplicate installations require intervention. Mutations still require valid config. A shell can change data. Use it only when the intended command is authorized.
+When available, trusted installed files let the owner ask for status, logs or a shell despite a broken config. Installed shell restrictions still apply. Look for `configError` even after a successful status request. Ambiguous duplicate installations require intervention. Mutations still require valid config. A shell can change data. Use it only when the intended command is authorized.
 
 Check the Hive exit code before parsing stdout. Empty output from a failed command cannot establish that the host has no apps.
 

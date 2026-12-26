@@ -60,7 +60,9 @@ func (s *Server) installed(whole string) ([]plan.Zone, error) {
 				return nil, &problem{http.StatusConflict, fmt.Sprintf("Cannot verify the installed Quadlet of %s/%s. No restart requested.", name, app)}
 			}
 		}
-		if len(z.Apps) > 0 {
+		// Status can also show the shell policy of an empty zone. A
+		// whole-zone restart still needs at least one installed app.
+		if len(z.Apps) > 0 || whole == "" && z.RootOnlyShell != nil {
 			zones = append(zones, z)
 		}
 	}
@@ -127,6 +129,7 @@ type snapshot struct {
 	*machine
 	configError string
 	quadlets    map[string]quadlet // by installed path
+	shell       map[string]string  // installed policy by zone, independent of the draft
 }
 
 // quadlet is one app's file as this look found it. The comparison with the
@@ -150,7 +153,7 @@ func (l *looker) snapshot(name string) (snapshot, error) {
 	if err != nil {
 		return snapshot{}, err
 	}
-	p := snapshot{machine: m, quadlets: map[string]quadlet{}}
+	p := snapshot{machine: m, quadlets: map[string]quadlet{}, shell: map[string]string{}}
 	if loadErr != nil {
 		conf, err := l.s.settings()
 		if err != nil || len(zones) == 0 || (name != "" && selected == nil) {
@@ -168,6 +171,12 @@ func (l *looker) snapshot(name string) (snapshot, error) {
 		}
 	}
 	for _, z := range zones {
+		if z.RootOnlyShell != nil {
+			p.shell[z.Name] = look.ShellRootOnly
+		}
+		if len(z.Apps) == 0 {
+			continue
+		}
 		i := slices.IndexFunc(p.desired.Zones, func(w plan.Zone) bool { return w.Name == z.Name })
 		if i < 0 {
 			i = len(p.desired.Zones)

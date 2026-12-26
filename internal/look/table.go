@@ -28,9 +28,12 @@ func Table(w io.Writer, s Status) {
 	}
 	_, interactive := w.(Terminal)
 	var next, explore []Suggestion
-	var manual []string
+	var manual, restricted []string
 	var hasApps, declared, storage bool
 	for _, z := range s.Zones {
+		if z.Shell == ShellRootOnly {
+			restricted = append(restricted, z.Name)
+		}
 		switch z.State {
 		case ZoneMissing:
 			note := fmt.Sprintf("Zone %s has no account %s.", z.Name, z.User)
@@ -125,9 +128,16 @@ func Table(w io.Writer, s Status) {
 	if len(manual) > 0 {
 		fmt.Fprintln(w, Muted(w, Prose(w, "Manual updates only for "+strings.Join(manual, ", ")+".", 0)))
 	}
+	shellAccess(w, restricted)
 	under(w, notes)
 	PrintSuggestions(w, next)
 	printGroup(w, "Explore", explore)
+}
+
+func shellAccess(w io.Writer, zones []string) {
+	if len(zones) > 0 {
+		fmt.Fprintln(w, Muted(w, Prose(w, "Root-only shell access in "+strings.Join(zones, ", ")+".", 0)))
+	}
 }
 
 // LiveAppHint points to a single app's status, using APP in overviews.
@@ -369,6 +379,9 @@ func One(w io.Writer, s Status) {
 	}
 	page := appView{a, d, s.Time.Location(), interactive}
 	service, build := page.service(), page.build()
+	if s.Zones[0].Shell == ShellRootOnly {
+		service.add("Shell access", "Root only")
+	}
 	network, podman := page.networks()
 	health, memory, access := page.health(), page.memory(), page.access()
 

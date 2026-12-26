@@ -43,6 +43,54 @@ func (w *world) statusJSON(args ...string) look.Status {
 	return picture
 }
 
+func TestStatusInstalledShell(t *testing.T) {
+	w := diagnosisWorld(t)
+	conf := filepath.Join(w.folder, "zones/folio/zone.conf")
+	if err := os.WriteFile(conf, []byte("shell = root-only\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A draft alone grants no protection. A damaged installed marker
+	// still blocks shell access, even if the whole draft disappears.
+	if out, _, code := w.hive("status", "--json"); code != 0 || strings.Contains(out, `"shell"`) {
+		t.Fatal(code, out)
+	}
+	w.state.PutFile(plan.QuadletsDir+"/2000/"+plan.RootOnlyShellFile, 0o644, 0, 0, nil)
+	if err := os.Remove(conf); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {"--zone", "folio"}, {"--app", "portfolio"}} {
+		p := w.statusJSON(args...)
+		if len(p.Zones) != 1 || p.Zones[0].Shell != "root-only" {
+			t.Fatal(args, p)
+		}
+	}
+	if err := os.Rename(w.folder, w.folder+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if p := w.statusJSON("--app", "plain"); p.ConfigError == "" || p.Zones[0].Shell != "root-only" {
+		t.Fatal(p)
+	}
+}
+
+// Removing the last app leaves the installed zone policy in place.
+// The marker alone must never make this a target for logs or restart.
+func TestShellPolicyWithoutInstalledApps(t *testing.T) {
+	w := start(t)
+	const dir = plan.QuadletsDir + "/2000/"
+	w.state.Remove(dir + "demo-clock.container")
+	w.state.Remove(dir + "demo-graph.container")
+	w.state.PutFile(dir+plan.RootOnlyShellFile, 0o644, 0, 0, nil)
+	if p := w.statusJSON("--zone", "shared"); p.Zones[0].Shell != "root-only" {
+		t.Fatal(p)
+	}
+	before := len(w.zones.commands())
+	for _, cmd := range []string{"logs", "restart"} {
+		if _, _, code := w.hive(cmd, "--zone", "shared"); code != 1 || len(w.zones.commands()) != before {
+			t.Fatalf("%s reached an empty zone", cmd)
+		}
+	}
+}
+
 func TestDiagnoseWithBrokenConfig(t *testing.T) {
 	w := diagnosisWorld(t)
 	bad := filepath.Join(w.folder, "zones/folio/plain/plain.container")

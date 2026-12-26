@@ -708,6 +708,9 @@ func listCommand(env Env, o options, _ []string) int {
 			continue
 		}
 		listed := look.ListedZone{Name: z.Name, Apps: []look.ListedApp{}}
+		if z.RootOnlyShell {
+			listed.Shell = look.ShellRootOnly
+		}
 		for _, a := range z.Apps {
 			if o.appName != "" && a.Name != o.appName {
 				continue

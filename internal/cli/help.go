@@ -87,6 +87,7 @@ const helpStatus = `hive status [--app APP | --zone ZONE] [--watch [--interval S
 Show live state, restarts and container health. A successful query can
 still show a failed or missing app. Ports, hostnames and expected networks
 come from your configuration. If they don't fit, use hive list --app APP.
+Shell restrictions reflect the installed policy, even during a config edit.
 
 With --json, Hive resolves the dev.sheraff.hive.prometheus label against
 live loopback ports. Look for zones[].apps[].metrics.prometheus.
@@ -208,6 +209,7 @@ const helpList = `hive list [--app APP | --zone ZONE] [--config DIR] [--json]
 Read declared apps, images, networks, ports and hostnames from your files.
 Hive does not query running apps. Use --config DIR to read another folder.
 Use --app APP to show one app's row without abbreviations.
+Shell restrictions come from zone.conf. Use hive status for the active rule.
 
   ?          A proxy file exists but its hostnames could not be read
   -          No declaration

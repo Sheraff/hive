@@ -12,6 +12,40 @@ import (
 	"github.com/Sheraff/hive/internal/wire"
 )
 
+func TestListDeclaredShell(t *testing.T) {
+	dir := testkit.Config(t, map[string]string{
+		"Caddyfile":                           "import sites/*.caddy\n",
+		"zones/empty/zone.conf":               "shell = root-only\n",
+		"zones/mail/zone.conf":                "memory = 8G\nshell = root-only\n",
+		"zones/mail/inbox/inbox.container":    "[Container]\nImage=x/mail:main\n",
+		"zones/mail/outbox/outbox.container":  "[Container]\nImage=x/mail:main\n",
+		"zones/music/player/player.container": "[Container]\nImage=x/music:main\n",
+	})
+	list := func(args ...string) string {
+		t.Helper()
+		out, diag, code := runEnv(t, Env{}, append([]string{"list", "--offline", "--config", dir}, args...)...)
+		if code != 0 || diag != "" {
+			t.Fatalf("list %v: exit %d: %s %s", args, code, out, diag)
+		}
+		return out
+	}
+	if out := list(); strings.Count(out, "Root-only shell access in empty, mail.") != 1 {
+		t.Fatal(out)
+	}
+	if out := list("--app", "inbox"); !strings.Contains(out, "Root-only shell access in mail.") || strings.Contains(out, "empty") {
+		t.Fatal(out)
+	}
+	if out := list("--zone", "music"); strings.Contains(out, "Root-only") {
+		t.Fatal(out)
+	}
+	var l look.Listing
+	if out := list("--json"); json.Unmarshal([]byte(out), &l) != nil || len(l.Zones) != 3 ||
+		l.Zones[0].Shell != "root-only" || l.Zones[1].Shell != "root-only" || l.Zones[2].Shell != "" ||
+		strings.Count(out, `"shell"`) != 2 {
+		t.Fatal(out)
+	}
+}
+
 func TestAppListAndPortMap(t *testing.T) {
 	env := listEnv(t, converged(t))
 	for _, verb := range []string{"list", "ports"} {

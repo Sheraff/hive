@@ -51,12 +51,16 @@ const (
 	ZoneUnknown = "unknown" // it could not be asked
 )
 
-// Zone is one zone of the config.
+// ShellRootOnly is the only non-default zone shell policy.
+const ShellRootOnly = "root-only"
+
+// Zone is a zone in the live picture.
 type Zone struct {
 	Name  string `json:"name"`
 	User  string `json:"user"`
 	UID   int    `json:"uid"`
 	State string `json:"state"`
+	Shell string `json:"shell,omitempty"` // installed policy
 	// Note says what is wrong with the zone, when something is.
 	Note string `json:"note,omitempty"`
 	Apps []App  `json:"apps"`

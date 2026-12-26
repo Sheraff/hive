@@ -26,8 +26,9 @@ type Listing struct {
 
 // ListedZone is one zone of the config.
 type ListedZone struct {
-	Name string      `json:"name"`
-	Apps []ListedApp `json:"apps"`
+	Name  string      `json:"name"`
+	Shell string      `json:"shell,omitempty"` // declared policy
+	Apps  []ListedApp `json:"apps"`
 }
 
 // ListedApp is one app of the config.
@@ -53,8 +54,12 @@ type ListedApp struct {
 // whether the terminal overview shortened details that --app can show.
 func List(w io.Writer, l Listing) bool {
 	networks := optionalColumn{}
+	var restricted []string
 	rows := [][]string{{"ZONE", "APP", "IMAGE", "PORT", "HOSTNAME"}}
 	for _, z := range l.Zones {
+		if z.Shell == ShellRootOnly {
+			restricted = append(restricted, z.Name)
+		}
 		if len(z.Apps) == 0 {
 			rows = append(rows, []string{z.Name, "-", "-", "-", "-"})
 		}
@@ -82,6 +87,7 @@ func List(w io.Writer, l Listing) bool {
 	} else {
 		reduced = overview(w, rows, true)
 	}
+	shellAccess(w, restricted)
 	under(w, l.Notes)
 	return reduced
 }

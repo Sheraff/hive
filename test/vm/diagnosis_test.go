@@ -26,7 +26,18 @@ func TestDiagnosis(t *testing.T) {
 func rootOnlyShell(t *testing.T, m *machine) {
 	const policy = configDir + "/zones/alpha/zone.conf"
 	web, api := m.started(t, "alpha", "web"), m.started(t, "alpha", "api")
-	m.must(t, asOwner+"echo shell = root-only >"+policy+" && owner hive apply --zone alpha")
+	m.must(t, "echo shell = root-only >"+policy)
+	checkPolicy := func(declared, installed bool) {
+		t.Helper()
+		for cmd, want := range map[string]bool{"list": declared, "status": installed} {
+			out := m.must(t, asOwner+"owner hive "+cmd+" --zone alpha")
+			if strings.Contains(out, "Root-only shell access in alpha.") != want {
+				t.Fatalf("hive %s expected root-only %t: %s", cmd, want, out)
+			}
+		}
+	}
+	checkPolicy(true, false)
+	m.must(t, asOwner+"owner hive apply --zone alpha")
 	refuse := func(cmd, reason string) {
 		t.Helper()
 		out, code := m.sh(asOwner + cmd + " </dev/null")
@@ -40,9 +51,11 @@ func rootOnlyShell(t *testing.T, m *machine) {
 	m.must(t, asOwner+"owner hive shell --app site -- id </dev/null && hive shell --app web -- id </dev/null")
 
 	m.must(t, "rm "+policy)
+	checkPolicy(false, true)
 	refuse("owner hive apply --all", "Only root can remove shell = root-only")
 	refuse("owner hive shell --app api", denied)
 	m.must(t, asOwner+"hive apply --zone alpha && owner hive shell --app web -- id </dev/null")
+	checkPolicy(false, false)
 	if m.started(t, "alpha", "web") != web || m.started(t, "alpha", "api") != api {
 		t.Error("changing shell access restarted an app")
 	}

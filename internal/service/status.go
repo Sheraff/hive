@@ -239,10 +239,12 @@ func (l *looker) lookAt(ctx context.Context, m snapshot, appName string) (look.S
 	}
 	status := look.Build(s.Now(), m.folder, of, answers)
 	status.Zone = l.zoneName
-	if len(releases) > 0 {
-		for _, z := range status.Zones {
-			for i := range z.Apps {
-				app := &z.Apps[i]
+	for i := range status.Zones {
+		z := &status.Zones[i]
+		z.Shell = m.shell[z.Name]
+		if len(releases) > 0 {
+			for j := range z.Apps {
+				app := &z.Apps[j]
 				if r, ok := releases[[2]string{z.Name, app.Name}]; ok {
 					app.Release = describeRelease(r, *app)
 				}

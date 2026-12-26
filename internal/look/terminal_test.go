@@ -235,6 +235,38 @@ func TestTerminalTableAdvice(t *testing.T) {
 	}
 }
 
+func TestRootOnlyShellDisplay(t *testing.T) {
+	s := oneApp(t)
+	s.Zones[0].Shell = ShellRootOnly
+	zones := []Zone{s.Zones[0], {Name: "beta"}, {Name: "gamma", Shell: ShellRootOnly}}
+	l := Listing{}
+	for _, z := range zones {
+		l.Zones = append(l.Zones, ListedZone{Name: z.Name, Shell: z.Shell})
+	}
+	for _, tty := range []bool{false, true} {
+		var b bytes.Buffer
+		var w io.Writer = &b
+		if tty {
+			w = Terminal{Writer: &b, Width: 32, Color: true}
+		}
+		check := func(want string) {
+			t.Helper()
+			got := strings.Join(strings.Fields(sgr.ReplaceAllString(b.String(), "")), " ")
+			if strings.Count(got, want) != 1 || strings.Contains(got, "! Root-only") {
+				t.Fatal(got)
+			}
+			b.Reset()
+		}
+		const summary = "Root-only shell access in alpha, gamma."
+		List(w, l)
+		check(summary)
+		Table(w, Status{Zones: zones})
+		check(summary)
+		One(w, s)
+		check("Shell access Root only")
+	}
+}
+
 func TestTableGroupsManualUpdates(t *testing.T) {
 	manual := &Release{Policy: "manual"}
 	s := Status{Zones: []Zone{
