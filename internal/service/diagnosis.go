@@ -42,6 +42,11 @@ func (s *Server) installed(whole string) ([]plan.Zone, error) {
 		}
 		z := plan.Zone{Name: name, User: u.Name, UID: u.UID, Manager: zone.Manager(u.UID)}
 		for _, file := range files {
+			// Presence alone restricts access, even if the marker is damaged.
+			if file == plan.RootOnlyShellFile {
+				z.RootOnlyShell = &plan.File{Path: dir + "/" + file}
+				continue
+			}
 			app, ok := strings.CutSuffix(file, ".container")
 			if !ok || !zone.ValidName(app) {
 				continue

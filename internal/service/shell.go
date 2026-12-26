@@ -67,6 +67,10 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) {
 		answer(w, err)
 		return
 	}
+	if z.RootOnlyShell != nil && peerOf(r).uid != 0 {
+		fail(w, http.StatusForbidden, fmt.Sprintf("REFUSED   %s\n\nShell access to this zone requires root.\nAsk the owner for explicit permission before proceeding.", z.Name))
+		return
+	}
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
 		fail(w, http.StatusInternalServerError, "this connection cannot carry a shell")

@@ -5,8 +5,9 @@
 // that number into a kind of caller, and May says what that caller may do.
 // Both only compute.
 //
-// Root and the owner may do everything. A zone may do what the config
-// gives it, which is written per app (the line "may" of an app's hive.conf)
+// Root and the owner may request every action. The service also checks
+// zone-specific shell restrictions on shell and apply. A zone may do what
+// the config gives it, written per app (the line "may" of an app's hive.conf)
 // and installed by "hive apply" as one table for the service to read
 // (Table). Nobody else may do anything.
 //

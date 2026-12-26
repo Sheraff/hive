@@ -116,7 +116,7 @@ The direct dry run needs sudo because the firewall tables, the zones' homes and 
   zones/
     <zone>/                 one folder per zone; becomes the user hive-<zone>
       zone.network          optional bridge for apps of this zone
-      zone.conf             optional memory limit for this zone
+      zone.conf             optional memory limit and shell policy for this zone
       <app>/                one folder per app; app names are unique on the machine
         <app>.container     what Podman runs (a Quadlet file)
         proxy.caddy         optional: the app's hostname block
@@ -198,9 +198,9 @@ memory = 8G
 ```
 
 Use a positive whole number followed by `M`, `G` or `T` for MiB, GiB or
-TiB. The file accepts one `memory` line, blank lines and lines beginning
-with `#`. Use a regular file of at most 1 MiB, with no write access for
-others. Omit the line or remove the file to inherit the current default.
+TiB. The file accepts one `memory` line, one [`shell` line](#zone-shell-access),
+blank lines and lines beginning with `#`. Use a regular file of at most 1 MiB,
+with no write access for others. Omit `memory` to inherit the current default.
 
 Preview the change and check which apps will restart. Apply the same
 target once you have reviewed the plan.
@@ -226,11 +226,34 @@ zones on upgrade.
 Review any existing files before upgrading. Run `./hive validate` with
 the new build.
 
+## Zone shell access
+
+The configured owner and root can normally run `hive shell`. To require
+root for every app in a zone, add this line to its `zone.conf`.
+
+```ini
+shell = root-only
+```
+
+For example, edit `zones/webmail/zone.conf`, review the plan with
+`hive apply --zone webmail --dry-run` and run `hive apply --zone webmail`.
+Changing this setting alone leaves the apps running. The service checks
+the installed rule before opening a terminal or running a single command.
+An unfinished edit or missing checkout leaves the installed rule in force.
+
+The owner can explicitly authorize a command with
+`sudo hive shell --app webmail -- id`. It still runs as the container's
+configured user. To restore ordinary owner access, remove the line and
+have root preview and apply the change.
+
+This prevents accidental shell access by callers working as the owner.
+It leaves logs, deployment rights and existing root access unchanged.
+
 ## The service
 
 `hive.socket` is a systemd socket unit: systemd makes `/run/hive/hive.sock` at boot and keeps it, and starts `hive.service` (`hive serve`, as root) when the first command connects. The service then stays. Restarting or upgrading it does not touch the socket or its folder.
 
-**Who may ask.** The socket is open to every user (mode 0666), and the service decides by the user ID that the kernel gives for the other end of each connection (`SO_PEERCRED`). It reads that ID once, when the connection is accepted. Root and the owner named in `/etc/hive/hive.conf` may ask everything. Every other user is refused with a sentence. A zone is refused too, for everything but what the config gives it (see "A right on hive, for an app"): a caller whose ID is a zone's user or in a zone's block of sub-IDs is named as that zone, in the refusal and in the service's journal. Zones do not see the socket at all, apart from a zone that is given it: their view of `/run` is empty. The rule is one small function, `rights.May`, and the table of what each zone may ask, which `hive apply --all` installs.
+**Who may ask.** The socket is open to every user (mode 0666), and the service decides by the user ID that the kernel gives for the other end of each connection (`SO_PEERCRED`). It reads that ID once, when the connection is accepted. Root and the owner named in `/etc/hive/hive.conf` may request every action. Only root can enter a [protected zone](#zone-shell-access) with `hive shell` or remove its shell restriction. Every other user is refused with a sentence. A zone is refused too, for everything but what the config gives it (see "A right on hive, for an app"): a caller whose ID is a zone's user or in a zone's block of sub-IDs is named as that zone, in the refusal and in the service's journal. Zones do not see the socket at all, apart from a zone that is given it: their view of `/run` is empty. The rule is one small function, `rights.May`, and the table of what each zone may ask, which `hive apply --all` installs.
 
 Hive authorizes each request using the socket peer and the requested action.
 The service caches the list of users from `getent passwd` for five seconds.

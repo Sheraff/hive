@@ -16,10 +16,36 @@ import (
 func TestDiagnosis(t *testing.T) {
 	chain(t,
 		step{"a machine with its apps", installed},
+		step{"restrict shell access without restarting either app", rootOnlyShell},
 		step{"diagnose through a broken edit", diagnose},
 		step{"native preview catches bad Quadlet options", previewQuadlet},
 		step{"owner diagnostic route checks", diagnoseRoutes},
 	)
+}
+
+func rootOnlyShell(t *testing.T, m *machine) {
+	const policy = configDir + "/zones/alpha/zone.conf"
+	web, api := m.started(t, "alpha", "web"), m.started(t, "alpha", "api")
+	m.must(t, asOwner+"echo shell = root-only >"+policy+" && owner hive apply --zone alpha")
+	refuse := func(cmd, reason string) {
+		t.Helper()
+		out, code := m.sh(asOwner + cmd + " </dev/null")
+		if code != 1 || !strings.Contains(out, reason) {
+			t.Fatalf("%s: expected refusal %q, got %d: %s", cmd, reason, code, out)
+		}
+	}
+	const denied = "Shell access to this zone requires root."
+	refuse("owner hive shell --app web -- id", denied)
+	refuse("script -qec 'setpriv --reuid owner --regid owner --init-groups -- hive shell --app api' /dev/null", denied)
+	m.must(t, asOwner+"owner hive shell --app site -- id </dev/null && hive shell --app web -- id </dev/null")
+
+	m.must(t, "rm "+policy)
+	refuse("owner hive apply --all", "Only root can remove shell = root-only")
+	refuse("owner hive shell --app api", denied)
+	m.must(t, asOwner+"hive apply --zone alpha && owner hive shell --app web -- id </dev/null")
+	if m.started(t, "alpha", "web") != web || m.started(t, "alpha", "api") != api {
+		t.Error("changing shell access restarted an app")
+	}
 }
 
 func diagnose(t *testing.T, m *machine) {

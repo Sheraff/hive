@@ -416,6 +416,9 @@ Open sh in a running container, or pass a command and all its arguments
 after --. The program must exist in the image. It runs as the container's
 user in its working directory. Changes can affect live data.
 
+A zone with shell = root-only requires root on the host for both forms.
+Ask the owner for explicit permission before proceeding. See hive help zones.
+
 Check the user inside the container.
   hive shell --app APP -- id
 

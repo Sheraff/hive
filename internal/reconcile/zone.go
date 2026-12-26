@@ -91,6 +91,8 @@ func checkZoneScope(d *plan.Desired, changes []diff.Change, scope, name string) 
 		case ch.Kind == diff.CreateUser, ch.Kind == diff.AddSubIDs, ch.Kind == diff.DenyCron,
 			ch.Kind == diff.EnableLinger, ch.Kind == diff.RegistryLogin:
 		case ch.Kind == diff.CreateDir && dirs[ch.Dir]:
+		case ch.Kind == diff.InstallFile && ch.File != nil && ch.File == z.RootOnlyShell:
+		case removesShellRestriction(ch):
 		case ch.Kind == diff.InstallFile && system[ch.File]:
 			systemChanged = true
 		case ch.Kind == diff.ReloadSystemd && systemChanged && (ch.Folder == nil || mounts[ch.Folder.UnitName] == ch.Folder):
@@ -115,4 +117,9 @@ func checkZoneScope(d *plan.Desired, changes []diff.Change, scope, name string) 
 		}
 	}
 	return g, nil
+}
+
+func removesShellRestriction(ch diff.Change) bool {
+	return ch.Kind == diff.Remove && ch.Zone != nil && ch.Zone.RootOnlyShell == nil &&
+		ch.Path == ch.Zone.QuadletDir.Path+"/"+plan.RootOnlyShellFile
 }

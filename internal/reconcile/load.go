@@ -47,6 +47,7 @@ type Request struct {
 	Config, Scope             string
 	NewVolumes                []string
 	NoDNSCheck, JSON, Refresh bool
+	Root                      bool // supplied by the service from the connection's peer
 	changes                   bool
 }
 

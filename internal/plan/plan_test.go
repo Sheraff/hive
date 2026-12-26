@@ -87,6 +87,9 @@ func files(d *Desired) []File {
 	all := []File{d.Rights, d.Firewall.Table, d.Firewall.Unit, d.Shared.Hosts, d.Shared.Containers}
 	for _, z := range d.Zones {
 		all = append(all, z.DropIn)
+		if z.RootOnlyShell != nil {
+			all = append(all, *z.RootOnlyShell)
+		}
 		if z.Network != nil {
 			all = append(all, *z.Network)
 		}

@@ -32,8 +32,8 @@ func TestZoneConf(t *testing.T) {
 // A zone.conf sets its own zone and no other.
 func TestZoneConfScope(t *testing.T) {
 	f := valid()
-	f["zones/big/zone.conf"] = file("memory = 1T\n")
-	f["zones/inherit/zone.conf"] = file("# no memory line\n")
+	f["zones/big/zone.conf"] = file("memory = 1T\nshell = root-only\n")
+	f["zones/inherit/zone.conf"] = file("# no memory line\nshell=root-only\n")
 	f["zones/plain/.gitkeep"] = file("")
 	cfg, problems := Load(f)
 	if len(problems) > 0 {
@@ -42,6 +42,9 @@ func TestZoneConfScope(t *testing.T) {
 	got := map[string]string{}
 	for _, z := range cfg.Zones {
 		got[z.Name] = z.Memory
+		if z.RootOnlyShell != (z.Name == "big" || z.Name == "inherit") {
+			t.Errorf("zone %s: root-only shell %v", z.Name, z.RootOnlyShell)
+		}
 	}
 	want := map[string]string{"big": "1T", "inherit": "", "plain": "", "shared": ""}
 	for name, memory := range want {
@@ -66,6 +69,9 @@ func TestZoneConfRefuses(t *testing.T) {
 		{"no unit", file("memory = 8589934592\n"), []string{path + `, line 1: memory: "8589934592"`}},
 		{"a zero", file("memory = 0G\n"), []string{path + `, line 1: memory: "0G"`}},
 		{"a duplicate", file("memory = 8G\nmemory = 8G\n"), []string{path + `, line 2: "memory" is set twice.`}},
+		{"duplicate shell", file("shell = root-only\nmemory = 8G\nshell = root-only\n"), []string{path + `, line 3: "shell" is set twice.`}},
+		{"unknown shell rule", file("shell = root\n"), []string{path + ", line 1: write shell = root-only"}},
+		{"empty shell rule", file("shell =\n"), []string{path + ", line 1: write shell = root-only"}},
 		{"a section", file("[zone]\nmemory = 8G\n"), []string{path + ", line 1: zone.conf has no sections."}},
 		{"a broken header", file("[zone\n"), []string{path + ", line 1: zone.conf has no sections."}},
 		{"every problem, each with its line", file("memory = 8G\ncpu = 2\nmemory = 4G\n"), []string{

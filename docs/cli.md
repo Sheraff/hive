@@ -139,6 +139,8 @@ fix its startup problem and use `--app` to retry just that app.
 
 Use `hive shell --app notes` for a shell or `hive shell --app notes -- id -u`
 for one command. Arguments after `--` go to the container.
+In a [zone with `shell = root-only`](reference.md#zone-shell-access), both
+forms require root. Ask the owner for explicit permission before proceeding.
 
 To check a configured image tag, choose the intended update policy.
 Add `--dry-run` to see which declarations qualify. A preview skips

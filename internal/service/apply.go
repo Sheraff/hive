@@ -73,6 +73,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 	}
 	preview := r.URL.Path == wire.PreviewApply
 	req := reconcile.Request{
+		Root: peerOf(r).uid == 0,
 		JSON: q.Has(wire.JSON), NoDNSCheck: q.Has(wire.NoDNSCheck),
 		Config: q.Get("config"), Scope: q.Get("scope"), NewVolumes: q["new-volume"],
 	}

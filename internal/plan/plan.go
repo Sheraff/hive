@@ -48,6 +48,9 @@ const (
 	// "hive apply" writes it from the config, and the service reads it.
 	RightsFile = EtcDir + "/zone-rights"
 
+	// This marker lives beside the installed containers. Quadlet ignores it.
+	RootOnlyShellFile = "hive-shell-root-only"
+
 	// The program of the web proxy.
 	Caddy = "/usr/bin/caddy"
 
@@ -152,14 +155,15 @@ type Zone struct {
 
 	// Memory is the effective zone limit. Both the user manager and
 	// "hive check" use this value.
-	Memory     string
-	DropInDir  Dir
-	DropIn     File   // the settings of its systemd user manager
-	Manager    string // the unit of that manager
-	Linger     string // the file that says its manager runs with nobody logged in
-	QuadletDir Dir    // hive owns the whole folder, like Shared's units
-	Network    *File  // zone.network, if any
-	Apps       []App
+	Memory        string
+	DropInDir     Dir
+	DropIn        File   // the settings of its systemd user manager
+	Manager       string // the unit of that manager
+	Linger        string // the file that says its manager runs with nobody logged in
+	QuadletDir    Dir    // hive owns the whole folder, like Shared's units
+	RootOnlyShell *File  // if present, only root may use hive shell
+	Network       *File  // zone.network, if any
+	Apps          []App
 	// RegistryFile is the zone's login to its registries, for private
 	// images: a file that "podman login --authfile" writes, placed by the
 	// owner. RegistryFor is where Podman reads it in the zone.
@@ -384,6 +388,10 @@ func buildZone(zc config.Zone, uid int, defaultMemory string, sharing Sharing) (
 	}
 	if sharing.Owner.Found {
 		z.LocalOwnerUID = sharing.Owner.UID
+	}
+	if zc.RootOnlyShell {
+		policy := rootFile(z.QuadletDir.Path+"/"+RootOnlyShellFile, []byte("shell = root-only\n"))
+		z.RootOnlyShell = &policy
 	}
 	if zc.Network != nil {
 		network := rootFile(z.QuadletDir.Path+"/"+NetworkFile, zc.Network)

@@ -9,14 +9,13 @@ import (
 
 const zoneConfName = "zone.conf"
 
-// zoneConf reads the owner's optional memory override. Without a memory
-// line the zone inherits the host default.
+// zoneConf reads the optional settings for one zone.
 func (l *loader) zoneConf(z *Zone, path string) {
 	data, ok := l.readZoneFile(path)
 	if !ok {
 		return
 	}
-	seen := false
+	seen := map[string]bool{}
 	for i, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -28,19 +27,30 @@ func (l *loader) zoneConf(z *Zone, path string) {
 		switch {
 		case strings.HasPrefix(line, "["):
 			l.problem(where, "zone.conf has no sections. Write memory = 8G on its own line.")
+			continue
 		case !found:
 			l.problem(where, "write a setting as \"name = value\", for example memory = 8G.")
-		case key != "memory":
-			l.problem(where, "there is no setting %q. The only setting in zone.conf is memory.", key)
-		case seen:
-			l.problem(where, "\"memory\" is set twice.")
-		default:
-			seen = true
+			continue
+		case seen[key]:
+			l.problem(where, "%q is set twice.", key)
+			continue
+		}
+		seen[key] = true
+		switch key {
+		case "memory":
 			if _, wrong := hivesettings.ParseMemory(value); wrong != "" {
 				l.problem(where, "memory: %s", wrong)
 				continue
 			}
 			z.Memory = value
+		case "shell":
+			if value != "root-only" {
+				l.problem(where, "write shell = root-only or omit the shell setting.")
+				continue
+			}
+			z.RootOnlyShell = true
+		default:
+			l.problem(where, "there is no setting %q. The settings in zone.conf are memory and shell.", key)
 		}
 	}
 }

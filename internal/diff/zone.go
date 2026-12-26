@@ -240,6 +240,11 @@ func (c *comparer) zoneSecrets(z *plan.Zone) (renewed map[string]bool, stale []p
 func (c *comparer) containerFiles(z *plan.Zone) (changed map[string]bool, reload bool) {
 	c.dir(z.Name, &z.QuadletDir)
 	planned := map[string]bool{}
+	// Only hive reads the shell policy. Changing it needs no unit reload.
+	if z.RootOnlyShell != nil {
+		planned[z.RootOnlyShell.Path] = true
+		c.file(z.Name, z.RootOnlyShell)
+	}
 	for _, a := range z.Apps {
 		planned[a.Container.Path] = true
 	}
@@ -251,6 +256,10 @@ func (c *comparer) containerFiles(z *plan.Zone) (changed map[string]bool, reload
 	for _, name := range c.list(z.QuadletDir.Path) {
 		path := z.QuadletDir.Path + "/" + name
 		if planned[path] {
+			continue
+		}
+		if name == plan.RootOnlyShellFile {
+			c.add(Change{Kind: Remove, Scope: z.Name, Path: path, Text: "allow the owner to use hive shell in zone " + z.Name})
 			continue
 		}
 		if name == plan.NetworkFile {

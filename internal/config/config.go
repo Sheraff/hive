@@ -54,6 +54,8 @@ type Zone struct {
 	Network []byte // zone.network, byte for byte; nil when the zone has none
 	// Memory overrides the host default. Empty means inherit.
 	Memory string
+	// RootOnlyShell restricts hive shell for every app in this zone.
+	RootOnlyShell bool
 }
 
 // App is one folder under zones/<zone>/.

@@ -119,6 +119,14 @@ func checkScope(d *plan.Desired, changes []diff.Change, scope string) (*Guard, e
 // a missing service with its Quadlet already on disk. Reload before
 // starting it, even when a plain comparison would only ask for a start.
 func (o Request) guardPlan(d *plan.Desired, result *diff.Result) (*Guard, error) {
+	// A stale checkout must not silently open shells on an ordinary apply.
+	if !o.Root {
+		for _, ch := range result.Changes {
+			if removesShellRestriction(ch) {
+				return nil, fmt.Errorf("Only root can remove shell = root-only from zone %s. Restore the setting in zone.conf or ask the owner to review the change.", ch.Zone.Name)
+			}
+		}
+	}
 	if o.Refresh && (!zone.ValidName(o.Scope) || o.Config != "" || len(o.NewVolumes) != 0 || o.NoDNSCheck) {
 		return nil, fmt.Errorf("--refresh needs one app and the installed configuration")
 	}

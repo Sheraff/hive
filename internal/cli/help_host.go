@@ -182,6 +182,16 @@ Memory
   processes at the limit. An app can set a lower MemoryMax= under
   [Service] in its .container file. Use hive check to verify the limits.
 
+Shell access
+  By default the owner and root can use hive shell. To require root
+  for all apps in a zone, add this line to zones/ZONE/zone.conf.
+
+    shell = root-only
+
+  Preview and apply with hive apply --zone ZONE. This covers interactive
+  shells and single commands. Changing it alone leaves apps running.
+  To restore owner access, remove the line and have root apply the change.
+
 Remove a zone
   Revoke shares while the zone is still declared. Check live storage,
   verify backups and confirm the zone account. Removing its folder from

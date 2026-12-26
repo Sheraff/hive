@@ -994,6 +994,71 @@ func TestShellJournalOmitsCommand(t *testing.T) {
 	}
 }
 
+func TestRootOnlyShell(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(fixture)); err != nil {
+		t.Fatal(err)
+	}
+	d := desired(t, dir)
+	f, err := statetest.Converged(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := startIn(t, dir, f, d)
+	goodVerdicts(w.zones, d)
+	var calls atomic.Int32
+	w.zones.exec = func(context.Context, Run) (int, error) {
+		calls.Add(1)
+		return 0, nil
+	}
+	command := func(want int, contains string, args ...string) {
+		t.Helper()
+		out, diag, code := w.hive(args...)
+		if code != want || !strings.Contains(out+diag, contains) {
+			t.Fatalf("%v: exit %d, stdout %q, stderr %q", args, code, out, diag)
+		}
+	}
+	path := filepath.Join(dir, "zones/sso/zone.conf")
+	if err := os.WriteFile(path, []byte("shell = root-only\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	command(0, plan.RootOnlyShellFile, "apply", "--zone", "sso", "--dry-run")
+	command(0, "", "shell", "--app", "sso")
+	command(1, "outside", "apply", "--app", "sso")
+	command(0, "", "apply", "--zone", "sso")
+	if len(w.changer.Done) != 1 || !strings.Contains(w.changer.Done[0], plan.RootOnlyShellFile) {
+		t.Fatalf("expected just the policy install, got %v", w.changer.Done)
+	}
+	const denied = "REFUSED   sso\n\nShell access to this zone requires root."
+	command(1, denied, "shell", "--app", "sso")
+	command(1, "Ask the owner for explicit permission", "shell", "--app", "worker", "--", "private-argument")
+	w.dial().send("POST " + wire.Shell + "?app=sso&tty=1&arg=private-argument HTTP/1.1\r\nHost: hive\r\n\r\n").head(403)
+	if calls.Load() != 1 || strings.Contains(w.log.String(), "private-argument") {
+		t.Fatal("a refused command reached the zone or appeared in the service log")
+	}
+	command(0, "", "shell", "--app", "demo-clock", "--", "id")
+	// The draft can be broken or rolled back without opening shell access.
+	if err := os.WriteFile(path, []byte("shell = invalid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	command(1, denied, "shell", "--app", "worker")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	const requiresRoot = "Only root can remove shell = root-only"
+	command(1, requiresRoot, "apply", "--zone", "sso", "--dry-run")
+	command(1, requiresRoot, "apply", "--all")
+	command(1, denied, "shell", "--app", "sso")
+	w.caller.Store(rootID)
+	command(0, "", "shell", "--app", "worker", "--", "id")
+	command(0, "", "apply", "--zone", "sso")
+	w.caller.Store(ownerID)
+	command(0, "", "shell", "--app", "sso")
+	if calls.Load() != 4 || len(w.changer.Done) != 2 {
+		t.Fatalf("got %d execs and changes %v", calls.Load(), w.changer.Done)
+	}
+}
+
 func TestShell(t *testing.T) {
 	w := start(t)
 	var got Run
