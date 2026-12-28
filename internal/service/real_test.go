@@ -15,6 +15,47 @@ import (
 	"time"
 )
 
+func TestPreviewRecognizesOnlyLiveCalls(t *testing.T) {
+	w := start(t)
+	calls := &zoneCalls{Reader: w.state}
+	w.set(func(s *Server) { s.State = calls })
+	const (
+		unit       = "hive-call-0123456789abcdef"
+		dir        = "/run/user/2000/systemd/transient/"
+		live       = dir + unit + ".service"
+		lookalike  = dir + "hive-call-abcdef0123456789.service"
+		otherZone  = "/run/user/2001/systemd/transient/" + unit + ".service"
+		persistent = "/run/user/2000/systemd/user/" + unit + ".service"
+	)
+	for _, path := range []string{live, lookalike, persistent} {
+		w.state.PutFile(path, 0o644, sharedID, sharedID, nil)
+	}
+	w.state.PutFile(otherZone, 0o644, ssoID, ssoID, nil)
+	preview := func(visible bool) {
+		t.Helper()
+		out, diag, code := w.hive("apply", "--zone", "sso", "--dry-run")
+		if code != 0 || strings.Contains(out, live) != visible {
+			t.Fatalf("want live path visible=%t, exit %d: %s %s", visible, code, out, diag)
+		}
+		for _, path := range []string{lookalike, otherZone, persistent} {
+			if !strings.Contains(out, path) {
+				t.Fatalf("missing warning for %s: %s", path, out)
+			}
+		}
+	}
+	preview(true)
+	done := calls.track(sharedID, unit)
+	preview(false)
+	w.state.PutLink(live, lookalike)
+	preview(true)
+	w.state.PutFile(live, 0o644, otherID, otherID, nil)
+	preview(true)
+	w.state.PutFile(live, 0o644, sharedID, sharedID, nil)
+	preview(false)
+	done()
+	preview(true)
+}
+
 // buffer is what a command printed, read while the command may still write.
 type buffer struct {
 	mu   sync.Mutex

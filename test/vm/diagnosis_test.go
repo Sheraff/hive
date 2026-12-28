@@ -16,11 +16,37 @@ import (
 func TestDiagnosis(t *testing.T) {
 	chain(t,
 		step{"a machine with its apps", installed},
+		step{"preview during a live Hive call in another zone", previewDuringCall},
 		step{"restrict shell access without restarting either app", rootOnlyShell},
 		step{"diagnose through a broken edit", diagnose},
 		step{"native preview catches bad Quadlet options", previewQuadlet},
 		step{"owner diagnostic route checks", diagnoseRoutes},
 	)
+}
+
+// A followed log holds a real transient unit open for the entire scan.
+// The same overlap with a status sample depends on sub-second timing.
+func previewDuringCall(t *testing.T, m *machine) {
+	out := m.must(t, asOwner+`set -eu
+setpriv --reuid owner --regid owner --init-groups -- hive logs --app web -f </dev/null >/dev/null 2>&1 &
+client=$!
+trap 'kill "$client" 2>/dev/null || true; wait "$client" 2>/dev/null || true' EXIT
+for attempt in {1..50}; do
+	set -- /run/user/2000/systemd/transient/hive-call-*.service
+	[ -f "$1" ] && break
+	sleep 0.1
+done
+test -f "$1"
+owner hive apply --zone beta --dry-run --json
+test -f "$1"
+`)
+	var preview struct{ Notes []string }
+	if err := json.Unmarshal([]byte(out), &preview); err != nil {
+		t.Fatal(err, out)
+	}
+	if strings.Contains(strings.Join(preview.Notes, "\n"), "hive-call-") {
+		t.Fatal("preview warned about the running log request", out)
+	}
 }
 
 func rootOnlyShell(t *testing.T, m *machine) {

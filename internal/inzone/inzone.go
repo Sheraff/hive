@@ -86,6 +86,10 @@ type Call struct {
 // TTY: without it, systemd-run writes a window title to the terminal.
 const TTYEnv = "SYSTEMD_ADJUST_TERMINAL_TITLE=0"
 
+// UsesUserManager reports whether a call creates a second transient unit
+// inside the zone. systemctl can talk to the manager from the outer unit.
+func UsesUserManager(program string) bool { return program != "systemctl" }
+
 // Args returns the arguments of systemd-run (Program) for the call.
 func (c Call) Args(command ...string) ([]string, error) {
 	if len(command) == 0 {
@@ -117,7 +121,7 @@ func (c Call) Args(command ...string) ([]string, error) {
 		args = append(args, "--setenv="+TTYEnv)
 	}
 	args = append(args, "--")
-	if command[0] != "systemctl" {
+	if UsesUserManager(command[0]) {
 		args = append(append(append(args, "systemd-run", "--user"), how...), "--")
 	}
 	return append(args, command...), nil

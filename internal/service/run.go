@@ -24,7 +24,8 @@ func Main(settingsPath, resolvConf string) int {
 		logger.Print(err)
 		return 1
 	}
-	machine := Real{}
+	calls := &zoneCalls{Reader: state.Real{}}
+	machine := Real{calls: calls}
 	// What a service that was killed left running in the zones.
 	if found := machine.Sweep(); found > 0 {
 		logger.Printf("stopped what an earlier run of the service had left running for its callers (units: %d)", found)
@@ -35,7 +36,7 @@ func Main(settingsPath, resolvConf string) int {
 		SettingsPath: settingsPath,
 		RightsPath:   plan.RightsFile,
 		ResolvConf:   resolvConf,
-		State:        state.Real{},
+		State:        calls,
 		Machine:      machine,
 		Releases:     execute.ReleaseStore{},
 		LocalImages:  execute.Real{}.LocalImages,

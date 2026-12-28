@@ -99,6 +99,8 @@ type Info struct {
 	// paths with the same pair are the same file or folder, as a folder
 	// and a second mount of it are.
 	Dev, Ino uint64
+	// HiveCall marks a transient service file for a live Hive request.
+	HiveCall bool
 }
 
 // Mount is what is mounted at a path, as the kernel lists it.

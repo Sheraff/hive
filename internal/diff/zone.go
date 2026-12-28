@@ -441,15 +441,19 @@ func (c *comparer) ownUnits(z *plan.Zone) {
 	c.res.Notes = append(c.res.Notes, b.String())
 }
 
-// walk adds to found every file and link below dir, without following links.
+// walk lists files and links without following links. The service marks
+// the exact transient files of live calls when it reads their metadata.
 func (c *comparer) walk(dir string, found []string) []string {
 	for _, name := range c.list(dir) {
 		path := dir + "/" + name
-		switch c.stat(path).Kind {
+		info := c.stat(path)
+		switch info.Kind {
 		case state.Dir:
 			found = c.walk(path, found)
 		case state.File, state.Link:
-			found = append(found, path)
+			if !info.HiveCall {
+				found = append(found, path)
+			}
 		}
 	}
 	return found

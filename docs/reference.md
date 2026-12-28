@@ -363,6 +363,13 @@ Different zones can progress concurrently. An apply or prune can wait
 for active operations while refusing new ones. Restart checks the installed
 release and cannot implicitly resolve an interrupted deployment.
 
+**Temporary units during a preview.** A concurrent `hive status` or
+`hive logs` request can create a temporary `hive-call-ID.service` in a zone.
+Hive excludes the exact file of a running request from its warning about
+unexpected units. If a name appears in the warning, check whether it
+persists after the request ends. The prefix alone cannot establish who
+created the file.
+
 **What happens during a deployment.** Podman pulls into the zone's local
 store. Hive checks the image identity against the saved decision, retains
 verified images, records the trial and asks systemd to restart the named

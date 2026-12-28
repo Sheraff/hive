@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -28,7 +29,32 @@ import (
 
 // Real runs commands in the zones of the machine it runs on. It must run
 // as root.
-type Real struct{}
+type Real struct {
+	calls *zoneCalls
+}
+
+// zoneCalls shares the names issued by this service with concurrent
+// comparisons. A zone controls its transient directory, so a name prefix
+// alone cannot identify our units.
+type zoneCalls struct {
+	state.Reader
+	active sync.Map // exact transient unit path -> zone UID
+}
+
+func (c *zoneCalls) track(uid int, unit string) func() {
+	path := fmt.Sprintf("/run/user/%d/systemd/transient/%s.service", uid, unit)
+	c.active.Store(path, uid)
+	return func() { c.active.Delete(path) }
+}
+
+func (c *zoneCalls) Stat(path string) (state.Info, error) {
+	// Match at the time of the read. A short call can end before the
+	// comparison has finished walking the directory.
+	uid, running := c.active.Load(path)
+	info, err := c.Reader.Stat(path)
+	info.HiveCall = running && info.Kind == state.File && info.UID == uid
+	return info, err
+}
 
 // A program gets an environment of its own: the service runs as root, and
 // nothing of a caller's environment reaches it.
@@ -56,7 +82,7 @@ func zoneGroups(uid int, unit string) string {
 // the zone's own systemd (package inzone says why). systemd owns both, so
 // ending the program that asked for them stops neither. That is why the
 // units have names: when ctx ends, the service kills what runs in them.
-func (Real) InZone(ctx context.Context, uid int, run Run) (int, error) {
+func (m Real) InZone(ctx context.Context, uid int, run Run) (int, error) {
 	if !zone.IsUID(uid) {
 		return -1, fmt.Errorf("%d is not the ID of a zone", uid)
 	}
@@ -76,6 +102,10 @@ func (Real) InZone(ctx context.Context, uid int, run Run) (int, error) {
 	args, err := inzone.Call{UID: uid, DropIn: dropIn, Unit: unit, TTY: run.Terminal != nil, Silent: run.Silent}.Args(run.Command...)
 	if err != nil {
 		return -1, ErrZoneStopped // a drop-in with no settings
+	}
+	if m.calls != nil && inzone.UsesUserManager(run.Command[0]) {
+		done := m.calls.track(uid, unit)
+		defer done()
 	}
 	return carry(ctx, exec.CommandContext(ctx, inzone.Program, args...), run, func() { stopCall(uid, unit) })
 }
